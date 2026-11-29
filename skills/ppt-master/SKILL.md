@@ -5,6 +5,9 @@ description: >
   (PDF/DOCX/URL/Markdown) into high-quality SVG pages and exports to PPTX through
   multi-role collaboration. Use when user asks to "create PPT", "make presentation",
   "生成PPT", "做PPT", "制作演示文稿", or mentions "ppt-master".
+  Bundled edition ships the chunk icon library only; the full tabler sets
+  (tabler-filled/tabler-outline) require cloning ppt-master-skill and
+  pointing PPM_SKILL_DIR at it — when absent, lock icon families to chunk.
 ---
 
 # PPT Master Skill

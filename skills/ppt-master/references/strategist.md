@@ -115,8 +115,8 @@ Built-in library contains 6700+ icons across three libraries:
 | Library | Style | Count | Prefix | When to use |
 |---------|-------|-------|--------|-------------|
 | `chunk` | fill · straight-line geometry (sharp corners, rectilinear) | 640 | `chunk/` | ✅ **Default** — most scenarios |
-| `tabler-filled` | fill · bezier-curve forms (smooth, rounded contours) | 1000+ | `tabler-filled/` | When design calls for smooth, rounded, organic icon forms |
-| `tabler-outline` | stroke/line | 5000+ | `tabler-outline/` | Screen-only decks needing a light, elegant aesthetic |
+| `tabler-filled(捆绑版缺失,见 SKILL.md 图标说明)` | fill · bezier-curve forms (smooth, rounded contours) | 1000+ | `tabler-filled/` | When design calls for smooth, rounded, organic icon forms |
+| `tabler-outline(捆绑版缺失,见 SKILL.md 图标说明)` | stroke/line | 5000+ | `tabler-outline/` | Screen-only decks needing a light, elegant aesthetic |
 
 > **Mandatory rules when choosing C**:
 > 1. **Lock icon library first** — default to `chunk`; switch to `tabler-filled` only when the design calls for smooth, rounded, organic icon forms; use `tabler-outline` only for screen-only light aesthetic decks:

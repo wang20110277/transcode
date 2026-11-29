@@ -68,3 +68,5 @@ ls skills/ppt-master/templates/icons/tabler-outline/ | grep chart
 | `tabler-outline` | Screen-only decks needing a light, elegant aesthetic |
 
 ⚠️ Do **not** mix icons from different libraries in the same presentation — pick one and use it consistently throughout.
+
+> 捆绑版仅含 chunk/;tabler-filled 与 tabler-outline 需克隆 ppt-master-skill 并设 PPM_SKILL_DIR 后可用。

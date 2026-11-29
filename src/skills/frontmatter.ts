@@ -52,7 +52,9 @@ export function parseSkillFile(raw: string): ParsedFrontmatter | null {
         if (!next.startsWith('  ') && !next.startsWith('\t')) break;
         const stripped = next.replace(/^(\t| {1,8})/, '');
         if (indent === -1) indent = next.length - next.trimStart().length;
-        if (next.trim() === '---' && next.length - next.trimStart().length <= indent) break;
+        // A '---' at a STRICTLY smaller indent ends the frontmatter; at
+        // the block's own indent it is block content (M1).
+        if (next.trim() === '---' && next.length - next.trimStart().length < indent) break;
         collected.push(stripped);
       }
       i = j - 1;
@@ -62,7 +64,7 @@ export function parseSkillFile(raw: string): ParsedFrontmatter | null {
           .replace(/\s+/g, ' ')
           .trim();
       } else {
-        fields[key] = collected.join('\n').replace(/\n+$/, '');
+        fields[key] = collected.join('\n').replace(/\r/g, '').replace(/\n+$/, '');
       }
       continue;
     }

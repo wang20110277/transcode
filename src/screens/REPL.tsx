@@ -829,7 +829,9 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
             createdAt: Date.now(),
             titled: false,
           };
-          conversationTitleRef.current = text.replace(/\s+/g, ' ').trim().slice(0, 24) || '新对话';
+          // Display string, never the expansion — a /skill turn's text is
+          // a 16k body (I4).
+          conversationTitleRef.current = (display ?? text).replace(/\s+/g, ' ').trim().slice(0, 24) || '新对话';
         }
         const conversation = conversationRef.current;
         const persist = () =>
@@ -847,7 +849,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
         persist();
         if (!conversation.titled && provider) {
           conversation.titled = true;
-          const firstUserText = text;
+          const firstUserText = display ?? text;
           void (async () => {
             try {
               conversationTitleRef.current = await generateTitle(
@@ -1413,6 +1415,9 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
         commitInput('');
         setHistoryIndex(-1);
         setSavedInput('');
+        // Register as loaded: the model must not re-invoke the skill tool
+        // for a body already in context as this turn's input (I3).
+        toolSessionRef.current.loadedSkills.add(skill.name);
         const expanded = expandSkill(skill, args.length > 0 ? args.join(' ') : undefined);
         await runChat(expanded, trimmed);
         return;
@@ -1420,6 +1425,10 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
     }
 
     if (cmd) {
+      // Same-named skill exists but the builtin wins — say so once (M4).
+      if (skillCmds.some((candidate) => candidate.name === cmdName)) {
+        addHistory({ input: '', output: `(同名技能 /${cmdName} 被内置命令遮蔽,重命名技能目录可直调)` });
+      }
       const result = await executeCommand(cmd, args, ctx);
 
       if (result.exit) {

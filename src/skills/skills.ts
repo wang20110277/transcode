@@ -7,10 +7,11 @@
  * header and substitutes ${SKILL_DIR}/$ARGUMENTS/$1..$N — the body rides
  * the tool-result channel, never the system prompt.
  */
-import { promises as fs } from 'node:fs';
+import { promises as fs, type Dirent } from 'node:fs';
 import path from 'node:path';
 import { contextAncestors, gitRootOf } from '../agent/context-files.js';
 import { parseSkillFile } from './frontmatter.js';
+import { bundledSkills } from './bundled.js';
 
 export type SkillSource = 'bundled' | 'user' | 'project' | 'compat';
 
@@ -51,13 +52,24 @@ function parseBoolean(value: string | undefined, fallback: boolean): boolean {
 
 /** Scan one skills directory (shared with the bundled registry). */
 export async function loadSkillDir(dir: string, source: SkillSource): Promise<SkillEntry[]> {
-  let names: string[];
+  let dirents: Dirent[];
   try {
-    names = (await fs.readdir(dir, { withFileTypes: true }))
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name);
+    dirents = await fs.readdir(dir, { withFileTypes: true });
   } catch {
     return [];
+  }
+  // stat (not Dirent) so symlinked skill directories register too (M2) —
+  // the dotfiles-repo layout symlinks ~/.transcode/skills into place.
+  const names: string[] = [];
+  for (const dirent of dirents) {
+    if (!dirent.isDirectory()) {
+      try {
+        if (!(await fs.stat(path.join(dir, dirent.name))).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+    }
+    names.push(dirent.name);
   }
   const entries: SkillEntry[] = [];
   for (const name of names.sort()) {
@@ -111,8 +123,10 @@ function userSkillsRoot(): string {
  */
 export async function discoverSkills(
   cwd: string,
-  bundled: SkillEntry[] = [],
+  bundled?: SkillEntry[] | null,
 ): Promise<SkillEntry[]> {
+  // undefined → auto-load the bundled registry (every caller wants it);
+  // null → caller-managed isolation (tests).
   const gitRoot = await gitRootOf(cwd);
   const ancestors = await contextAncestors(cwd, gitRoot); // nearest → root
 
@@ -127,7 +141,9 @@ export async function discoverSkills(
     scanDirs.push({ dir: path.join(dir, '.agents', 'skills'), source: 'compat' });
   }
 
-  const tiers: SkillEntry[][] = [bundled];
+  const bundledTier =
+    bundled === undefined ? await bundledSkills() : (bundled ?? []);
+  const tiers: SkillEntry[][] = [bundledTier];
   for (const { dir, source } of scanDirs) {
     tiers.push(await loadSkillDir(dir, source));
   }
@@ -165,13 +181,16 @@ export function expandSkill(entry: SkillEntry, args?: string): string {
   let content = parsed?.body ?? body;
 
   const positional = (args ?? '').split(/\s+/).filter(Boolean);
+  // Placeholder detection is BODY-only (I2): a frontmatter mention must
+  // not mark the skill templated.
+  const hasPlaceholder = /\$ARGUMENTS|\$[1-9](?!\d)/.test(content);
   content = content.replaceAll('${SKILL_DIR}', entry.baseDir);
-  content = content.replaceAll('$ARGUMENTS', args ?? '');
-  for (let i = 1; i <= 9; i++) {
-    content = content.replaceAll(`$${i}`, positional[i - 1] ?? '');
-  }
-  const hasPlaceholder =
-    body.includes('$ARGUMENTS') || /\$[1-9]/.test(body.replace('$ARGUMENTS', ''));
+  // Single pass (I1): $10 stays literal ($1 not followed by a digit) and
+  // inserted args are never re-scanned for $N.
+  content = content.replace(/\$ARGUMENTS|\$([1-9])(?!\d)/g, (match, digit: string) => {
+    if (match === '$ARGUMENTS') return args ?? '';
+    return positional[Number(digit) - 1] ?? '';
+  });
   if (!hasPlaceholder && args && args.trim()) {
     content += `\n\nARGUMENTS: ${args}`;
   }

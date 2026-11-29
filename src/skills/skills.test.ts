@@ -66,7 +66,7 @@ describe('discoverSkills', () => {
     expect(isValidSkillName('skills')).toBe(false);
     expect(isValidSkillName('a/b')).toBe(false);
     expect(isValidSkillName('fine')).toBe(true);
-    const found = await discoverSkills(workspace);
+    const found = await discoverSkills(workspace, null);
     expect(found.map((entry) => entry.name)).toEqual(['ok-skill']);
   });
 
@@ -74,7 +74,7 @@ describe('discoverSkills', () => {
     const userDir = process.env.TRANSCODE_SKILLS_HOME!;
     putSkill(userDir, 'nodesc', 'user-invocable: false\ndisable-model-invocation: true', '# First heading line');
     putSkill(userDir, 'flagged', 'description: d\nuser-invocable: true');
-    const found = await discoverSkills(workspace);
+    const found = await discoverSkills(workspace, null);
     const nodesc = found.find((entry) => entry.name === 'nodesc')!;
     expect(nodesc.description.startsWith('First heading line')).toBe(true);
     expect(nodesc.userInvocable).toBe(false);
@@ -127,5 +127,14 @@ describe('expandSkill', () => {
     const out = expandSkill(big);
     expect(out.length).toBeLessThan(17_500);
     expect(out).toContain('(skill body truncated)');
+  });
+});
+
+describe('discoverSkills 捆绑默认', () => {
+  test('undefined 自动并入捆绑层(null 隔离)', async () => {
+    const auto = await discoverSkills(workspace);
+    expect(auto.some((entry) => entry.source === 'bundled')).toBe(true);
+    const isolated = await discoverSkills(workspace, null);
+    expect(isolated.some((entry) => entry.source === 'bundled')).toBe(false);
   });
 });

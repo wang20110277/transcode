@@ -4,7 +4,6 @@ import { loadConfig } from '../config.js';
 import { normalizeWebSearchConfig } from '../provider/web-search.js';
 import { loadHierarchyContext } from './context-files.js';
 import { discoverSkills } from '../skills/skills.js';
-import { bundledSkills } from '../skills/bundled.js';
 
 /** Prompt behind /init: agent analyzes the project and writes TRANS.md. */
 export const INIT_PROMPT = `Analyze this project and create a TRANS.md file at the workspace root that records the project background and working rules, like CLAUDE.md does for Claude Code.
@@ -127,7 +126,7 @@ export async function loadProjectContext(cwd: string): Promise<ProjectContext> {
     loadHierarchyContext(cwd),
     gitBranch(cwd),
     loadUserMemory(),
-    discoverSkills(cwd, bundledSkills()),
+    discoverSkills(cwd),
   ]);
   return { cwd, gitBranch: branch, projectFiles, userMemory, skills };
 }
