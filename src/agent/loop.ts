@@ -86,6 +86,8 @@ export interface AgentLoopOptions {
   requestPermission?: RequestPermission;
   /** Session state shared across tool calls (shell cwd, read files). Created when absent. */
   toolSession?: ToolSession;
+  /** Spec of the run's model; stamped onto the tool session (never clobbers a switched value) so file-defined dispatch roles can default to it. */
+  modelSpec?: string;
   /** Plan mode: read-only exploration; mutating tools are denied with guidance. */
   planMode?: boolean;
   /**
@@ -352,6 +354,10 @@ export async function runAgentLoop(
   const envTurns = Number(process.env.TRANSCODE_MAX_TURNS);
   const maxTurns = options.maxTurns ?? (Number.isFinite(envTurns) && envTurns > 0 ? envTurns : 200);
   const toolSession = options.toolSession ?? createToolSession(options.cwd);
+  // The session's current model spec: REPL/ACP pass theirs every run, so a
+  // mid-session /models switch propagates to later dispatch defaults. A run
+  // without a spec (nested loops manage their own sessions) keeps the value.
+  if (options.modelSpec) toolSession.modelSpec = options.modelSpec;
   // A rule may only name tools this run can call.
   const ruleToolNames = (options.tools ?? AGENT_TOOLS).map((item) => item.name);
   if (!options.model) throw new Error('No model configured for the agent loop');

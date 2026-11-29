@@ -797,6 +797,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
         const turnBudget = resolveContextTokens(ctx.modelId);
         const result = await runAgentLoop({
           model: provider?.model,
+          modelSpec: ctx.modelId,
           cwd: process.cwd(),
           messages: loopMessages,
           systemPrompt,

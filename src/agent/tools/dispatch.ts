@@ -6,6 +6,29 @@ import type { AgentTool } from './types.js';
 import { createToolSession } from './session.js';
 import { createModel, getRouting } from '../../provider/provider.js';
 import { resolveContextTokens } from '../../sessions/compact.js';
+import { discoverAgentFiles, type AgentFileEntry } from '../../custom/agents.js';
+import { parseSkillFile } from '../../skills/frontmatter.js';
+
+/**
+ * A file-defined role's system prompt: the file body (read fresh, capped)
+ * carries the author's instructions; the report-contract tail keeps the
+ * dispatch context contract (task in → self-contained report out) intact
+ * whatever the custom prompt says.
+ */
+function fileRolePrompt(entry: AgentFileEntry): string {
+  let raw = '';
+  try {
+    raw = require('node:fs').readFileSync(entry.filePath, 'utf8');
+  } catch {
+    raw = '';
+  }
+  const content = parseSkillFile(raw)?.body ?? raw;
+  const capped =
+    content.length > BODY_MAX_CHARS
+      ? `${content.slice(0, BODY_MAX_CHARS)}\n... (body truncated)`
+      : content;
+  return `${capped}\n\n${SUBAGENT_REPORT_CONTRACT}`;
+}
 
 export interface DispatchDeps {
   runLoop?: (options: AgentLoopOptions) => Promise<AgentLoopResult>;
@@ -17,8 +40,10 @@ export interface DispatchDeps {
 
 const DEFAULT_WHITELIST = ['read_file', 'glob', 'grep'];
 const MAX_REPORT_CHARS = 30_000;
+const BODY_MAX_CHARS = 16_000;
 
-const SUBAGENT_SYSTEM_PROMPT =
+/** The dispatch context contract: task text in → final report out. /route roles use it alone; file-defined roles append it after their custom prompt body. */
+const SUBAGENT_REPORT_CONTRACT =
   'You are a sub-agent. Complete the assigned task using the tools provided, then reply ' +
   'with a final, self-contained report in the same language as the task. The report is the ' +
   'only thing the dispatcher sees — include findings, evidence (file:line) and conclusions; ' +
@@ -38,10 +63,12 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
     name: 'dispatch_agent',
     description:
       'Dispatch a self-contained sub-task to a sub-agent running a routed role model ' +
-      '(configured via /route). The sub-agent explores with the whitelisted tools in its ' +
+      '(roles come from /route or agent files: ~/.transcode/agents, .transcode/agents). ' +
+      'The sub-agent explores with the whitelisted tools in its ' +
       'own loop and returns one final report; it does NOT see this conversation, so the ' +
       'task must carry all needed context (files, constraints, expected output). ' +
-      'tools defaults to the read-only set (read_file, glob, grep). Use for multi-step ' +
+      'tools defaults to the read-only set (read_file, glob, grep); roles defined in agent ' +
+      'files may pin a fixed whitelist that cannot be overridden. Use for multi-step ' +
       'research/investigation; use ask_model for single-shot expert questions.',
     kind: 'execute',
     isMutating: true,
@@ -61,13 +88,26 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
       const task = String(input.task ?? '').trim();
       if (!role || !task) throw new Error('Both role and task are required.');
 
+      // Role resolution: /route config first (explicit runtime config beats
+      // static files), then file-defined agents (lazy discovery per call —
+      // dispatches are rare and user-authorized).
       const routing = getRouting();
       const profile = routing[role];
+      let agentFile: AgentFileEntry | undefined;
       if (!profile) {
-        const names = Object.keys(routing).join(', ');
-        throw new Error(
-          `Unknown role "${role}". Configured roles: ${names || '(none — set one with /route)'}`,
-        );
+        const files = await discoverAgentFiles(ctx.session.cwd);
+        agentFile = files.find((file) => file.name === role && !file.shadowedBy);
+        if (!profile && !agentFile) {
+          const names = Object.keys(routing).join(', ');
+          const fileNames = files
+            .filter((file) => !file.shadowedBy)
+            .map((file) => file.name)
+            .join(', ');
+          throw new Error(
+            `Unknown role "${role}". Configured roles (/route): ${names || '(none — set one with /route)'}; ` +
+              `agent files: ${fileNames || '(none — create .transcode/agents/<name>.md or ~/.transcode/agents/<name>.md)'}`,
+          );
+        }
       }
 
       const poolTools = pool;
@@ -77,7 +117,26 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
         ? (input.tools as string[]).map((name) => String(name))
         : undefined;
       let requested: string[];
-      if (explicit) {
+      if (agentFile?.tools) {
+        // A pinned whitelist is the author's contract: the caller cannot
+        // widen (or narrow) it — an explicit tools argument is an error, not
+        // a silent override.
+        if (explicit) {
+          throw new Error(
+            `Role "${role}" has a fixed tool whitelist (${agentFile.tools.join(', ')}); omit the tools argument.`,
+          );
+        }
+        const missing = agentFile.tools.filter(
+          (name) => !poolTools.some((item) => item.name === name),
+        );
+        if (missing.length > 0) {
+          throw new Error(
+            `Unknown or forbidden tools: ${missing.join(', ')}. ` +
+              `Available: ${poolTools.map((item) => item.name).join(', ')}`,
+          );
+        }
+        requested = agentFile.tools;
+      } else if (explicit) {
         const missing = explicit.filter((name) => !poolTools.some((item) => item.name === name));
         if (missing.length > 0) {
           throw new Error(
@@ -94,12 +153,23 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
       }
       const selected = poolTools.filter((item) => requested.includes(item.name));
 
+      // Model: the routed profile, or for file roles the frontmatter model
+      // with the session's current model as the default.
+      const spec = profile ?? agentFile!.modelSpec ?? ctx.session.modelSpec;
+      if (!spec) {
+        throw new Error(
+          `Role "${role}" has no model: add frontmatter \`model\` to its agent file, or run with a session model.`,
+        );
+      }
+
+      const systemPrompt = agentFile ? fileRolePrompt(agentFile) : SUBAGENT_REPORT_CONTRACT;
+
       const model =
         typeof deps.model === 'function'
-          ? deps.model(profile)
+          ? deps.model(spec)
           : deps.model
             ? deps.model
-            : createModel(profile).model;
+            : createModel(spec).model;
 
       const envTurns = Number(process.env.TRANSCODE_SUBAGENT_MAX_TURNS);
       const maxTurns = Number.isFinite(envTurns) && envTurns > 0 ? envTurns : 25;
@@ -111,8 +181,11 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
         model,
         cwd: ctx.session.cwd,
         messages: [new HumanMessage(task)],
-        systemPrompt: SUBAGENT_SYSTEM_PROMPT,
+        systemPrompt,
         tools: selected,
+        // The nested session learns THIS sub-agent's spec, so a dispatch
+        // inside it defaults correctly too.
+        modelSpec: spec,
         maxTurns,
         ...(budget.enabled && budget.tokens > 0 ? { contextTokens: budget.tokens } : {}),
         toolSession: createToolSession(ctx.session.cwd),

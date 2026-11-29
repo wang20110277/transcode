@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
@@ -153,5 +153,126 @@ describe('dispatch_agent', () => {
     await expect(
       tool.execute({ role: 'research', task: 'x' }, { cwd: '/tmp', session }),
     ).rejects.toThrow(/报告|report/i);
+  });
+});
+
+describe('dispatch_agent 文件式角色', () => {
+  let agentsDir: string;
+  const profiles: string[] = [];
+  const recordingModel = (profile: string): BaseChatModel => {
+    profiles.push(profile);
+    return noopModel;
+  };
+
+  beforeEach(() => {
+    agentsDir = mkdtempSync(path.join(tmpdir(), 'transcode-dispatch-agents-'));
+    process.env.TRANSCODE_AGENT_FILES_HOME = agentsDir;
+    profiles.length = 0;
+  });
+  afterEach(() => {
+    delete process.env.TRANSCODE_AGENT_FILES_HOME;
+    rmSync(agentsDir, { recursive: true, force: true });
+  });
+
+  function putAgentFile(file: string, raw: string): void {
+    writeFileSync(path.join(agentsDir, file), raw);
+  }
+
+  function fileTool() {
+    return createDispatchAgentTool({ runLoop: runLoopStub, tools: pool, model: recordingModel });
+  }
+
+  test('角色命中文件:正文+契约尾段,frontmatter model 生效', async () => {
+    putAgentFile(
+      'auditor.md',
+      '---\ndescription: 审查代码\ntools: read_file\nmodel: glmc\n---\n你是安全审查员。',
+    );
+    const tool = fileTool();
+    const session = createToolSession('/tmp');
+    const report = await tool.execute(
+      { role: 'auditor', task: '审查 x' },
+      { cwd: '/tmp', session },
+    );
+    expect(report).toBe('调查结论：风险 A 和 B');
+    expect(profiles).toEqual(['glmc']);
+    const prompt = runs[0]!.systemPrompt!;
+    expect(prompt).toContain('你是安全审查员。');
+    expect(prompt).toContain('final, self-contained report');
+    expect(runs[0]!.tools?.map((t) => t.name)).toEqual(['read_file']);
+    // 嵌套 loop 带上解析出的 spec,嵌套 dispatch 的缺省不丢
+    expect(runs[0]!.modelSpec).toBe('glmc');
+  });
+
+  test('/route 同名赢,文件正文不进系统提示', async () => {
+    putAgentFile('research.md', '---\ndescription: 文件角色\nmodel: glmc\n---\n文件正文。');
+    const tool = fileTool();
+    const session = createToolSession('/tmp');
+    await tool.execute({ role: 'research', task: 'x' }, { cwd: '/tmp', session });
+    expect(profiles).toEqual(['deepseek']);
+    expect(runs[0]!.systemPrompt).not.toContain('文件正文');
+  });
+
+  test('文件 pinned tools + 调用显式传 tools 报错列固定白名单', async () => {
+    putAgentFile(
+      'pinned.md',
+      '---\ndescription: d\ntools: read_file, glob\n---\nbody',
+    );
+    const tool = fileTool();
+    const session = createToolSession('/tmp');
+    await expect(
+      tool.execute(
+        { role: 'pinned', task: 'x', tools: ['read_file', 'bash'] },
+        { cwd: '/tmp', session },
+      ),
+    ).rejects.toThrow(/fixed tool whitelist.*read_file, glob|read_file, glob.*fixed tool whitelist/s);
+  });
+
+  test('pinned tools 含池外名,派发时报错列可用工具', async () => {
+    putAgentFile(
+      'badpool.md',
+      '---\ndescription: d\ntools: read_file, nuclear_launch\n---\nbody',
+    );
+    const tool = fileTool();
+    const session = createToolSession('/tmp');
+    await expect(
+      tool.execute({ role: 'badpool', task: 'x' }, { cwd: '/tmp', session }),
+    ).rejects.toThrow(/nuclear_launch.*Available:.*read_file/s);
+  });
+
+  test('文件无 model 时缺省会话模型 spec', async () => {
+    putAgentFile('nomodel.md', '---\ndescription: d\n---\n正文');
+    const tool = fileTool();
+    const session = createToolSession('/tmp');
+    session.modelSpec = 'glmc';
+    await tool.execute({ role: 'nomodel', task: 'x' }, { cwd: '/tmp', session });
+    expect(profiles).toEqual(['glmc']);
+  });
+
+  test('model 双缺时报错含角色名', async () => {
+    putAgentFile('orphan.md', '---\ndescription: d\n---\n正文');
+    const tool = fileTool();
+    const session = createToolSession('/tmp');
+    await expect(
+      tool.execute({ role: 'orphan', task: 'x' }, { cwd: '/tmp', session }),
+    ).rejects.toThrow(/orphan.*model|model.*orphan/i);
+  });
+
+  test('17K 正文截断后契约段仍在', async () => {
+    putAgentFile('big.md', `---\ndescription: d\nmodel: glmc\n---\n${'长'.repeat(20_000)}`);
+    const tool = fileTool();
+    const session = createToolSession('/tmp');
+    await tool.execute({ role: 'big', task: 'x' }, { cwd: '/tmp', session });
+    const prompt = runs[0]!.systemPrompt!;
+    expect(prompt.length).toBeLessThan(17_500);
+    expect(prompt).toContain('truncated');
+    expect(prompt).toContain('final, self-contained report');
+  });
+
+  test('未知角色报错列两来源', async () => {
+    const tool = fileTool();
+    const session = createToolSession('/tmp');
+    await expect(
+      tool.execute({ role: 'ghost', task: 'x' }, { cwd: '/tmp', session }),
+    ).rejects.toThrow(/Unknown role "ghost".*(\/route|agent file).*(\/route|agent file)/s);
   });
 });

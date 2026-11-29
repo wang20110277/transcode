@@ -284,6 +284,7 @@ export class AcpSession {
       const budget = resolveContextTokens(this.modelSpec);
       const result = await runAgentLoop({
         model: provider?.model,
+        modelSpec: this.modelSpec,
         cwd: this.cwd,
         messages: this.messages,
         systemPrompt,

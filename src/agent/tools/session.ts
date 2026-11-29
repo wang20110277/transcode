@@ -40,6 +40,8 @@ export interface ToolSession {
   todos: TodoItem[];
   /** Background shell tasks (bash run_in_background), keyed by id. */
   bgTasks: Map<string, BackgroundTask>;
+  /** The session's current model spec (registry id / provider:model / gw:model); the default model for file-defined dispatch roles without their own `model`. */
+  modelSpec?: string;
 }
 
 export function createToolSession(rootCwd: string): ToolSession {
