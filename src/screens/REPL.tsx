@@ -1,5 +1,7 @@
 import { Box, Static, Text, useInput, useApp, useStdout } from 'ink';
 import { useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import path from 'node:path';
 import {
   executeCommand,
@@ -9,6 +11,15 @@ import {
   type CommandContext,
 } from '../commands.js';
 import { expandSkill } from '../skills/skills.js';
+import {
+  canDeleteSkill,
+  detailLines,
+  flipPage,
+  moveCursor,
+  pageSlice,
+  SKILLS_PAGE_SIZE,
+  type PickerState,
+} from './skills-picker.js';
 import {
   getAvailableModels,
   createModel,
@@ -124,6 +135,8 @@ type PromptPhase =
   | 'model_check'
   | 'permission'
   | 'session_select'
+  | 'skills_select'
+  | 'skills_detail'
   | 'search_provider'
   | 'search_apikey'
   | 'search_check'
@@ -315,6 +328,11 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   const lastSessionsRef = useRef<string[]>([]);
   // Snapshot for the /resume arrow-key picker (set together with the phase).
   const sessionPickerRef = useRef<SessionRecord[]>([]);
+  // /skills picker: discovered snapshot + navigation + detail/delete state.
+  const skillsListRef = useRef<import('../skills/skills.js').SkillEntry[]>([]);
+  const [skillsPicker, setSkillsPicker] = useState<PickerState>({ cursor: 0, page: 0 });
+  const [skillsDetail, setSkillsDetail] = useState(0);
+  const [skillsDeleteArmed, setSkillsDeleteArmed] = useState(false);
   /** Load a record into the live conversation; shared by /resume arg and picker paths. */
   const applyResume = useCallback(
     (record: SessionRecord, _inputLine: string) => {
@@ -1255,6 +1273,18 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       return;
     }
 
+    if (cmdName === 'skills' && args.length === 0) {
+      // Interactive picker; /skills install … keeps the text flow.
+      const { discoverSkills } = await import('../skills/skills.js');
+      const entries = await discoverSkills(process.cwd());
+      skillsListRef.current = entries;
+      setSkillsPicker({ cursor: 0, page: 0 });
+      setSkillsDeleteArmed(false);
+      setPhase('skills_select');
+      commitInput('');
+      return;
+    }
+
     if (cmdName === 'sessions') {
       const keyword = args.join(' ');
       const found = keyword.trim() ? searchSessions(keyword) : listSessions();
@@ -1789,6 +1819,89 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       return;
     }
 
+    if (phase === 'skills_detail') {
+      if (key.escape || key.return) {
+        setPhase('skills_select');
+        return;
+      }
+      return;
+    }
+
+    if (phase === 'skills_select') {
+      const entries = skillsListRef.current;
+      if (entries.length === 0) {
+        setPhase('idle');
+        return;
+      }
+      if (skillsDeleteArmed) {
+        const entry = entries[skillsPicker.cursor];
+        if ((key.return || input === 'y' || input === 'Y') && entry && canDeleteSkill(entry)) {
+          const target = entry.baseDir;
+          try {
+            rmSync(target, { recursive: true, force: true });
+            void (async () => {
+              const { discoverSkills } = await import('../skills/skills.js');
+              skillsListRef.current = await discoverSkills(process.cwd());
+            })();
+            addHistory({ input: '/skills', output: `已删除技能 ${entry.name}(${target})` });
+          } catch (error) {
+            addHistory({
+              input: '/skills',
+              output: `删除失败:${error instanceof Error ? error.message : String(error)}`,
+            });
+          }
+          setSkillsDeleteArmed(false);
+          setSkillsPicker({ cursor: 0, page: 0 });
+          const remaining = entries.filter((item) => item.baseDir !== target);
+          if (remaining.length === 0) {
+            setPhase('idle');
+            return;
+          }
+          skillsListRef.current = remaining;
+        } else {
+          setSkillsDeleteArmed(false);
+        }
+        commitInput('');
+        return;
+      }
+      if (key.escape) {
+        setPhase('idle');
+        return;
+      }
+      if (key.return) {
+        setSkillsDetail(skillsPicker.cursor);
+        setPhase('skills_detail');
+        return;
+      }
+      if (key.upArrow) {
+        setSkillsPicker(prev => moveCursor(prev, -1, entries.length, SKILLS_PAGE_SIZE));
+        return;
+      }
+      if (key.downArrow) {
+        setSkillsPicker(prev => moveCursor(prev, 1, entries.length, SKILLS_PAGE_SIZE));
+        return;
+      }
+      if (key.leftArrow) {
+        setSkillsPicker(prev => flipPage(prev, -1, entries.length, SKILLS_PAGE_SIZE));
+        return;
+      }
+      if (key.rightArrow) {
+        setSkillsPicker(prev => flipPage(prev, 1, entries.length, SKILLS_PAGE_SIZE));
+        return;
+      }
+      if (input === 'd' || input === 'D') {
+        const entry = entries[skillsPicker.cursor];
+        if (entry && !canDeleteSkill(entry)) {
+          addHistory({ input: '/skills', output: `${entry.name}(${entry.source})不可删除:捆绑资产或非胜出条目` });
+        } else {
+          setSkillsDeleteArmed(true);
+        }
+        commitInput('');
+        return;
+      }
+      return;
+    }
+
     if (phase === 'session_select') {
       const picker = sessionPickerRef.current;
       if (picker.length === 0) return;
@@ -2208,6 +2321,50 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
           <Text color="gray" dimColor>↑↓ 选择搜索商 · Enter 下一步 · Esc 取消</Text>
         </Box>
       )}
+
+      {phase === 'skills_select' && skillsListRef.current.length > 0 && (
+        <Box flexDirection="column" marginLeft={2}>
+          <Text color="gray" dimColor>
+            技能(↑↓ 选择 · ←→ 翻页 · Enter 详情 · d 删除 · Esc 退出)第 {skillsPicker.page + 1}/
+            {Math.max(1, Math.ceil(skillsListRef.current.length / SKILLS_PAGE_SIZE))} 页
+          </Text>
+          {pageSlice(skillsListRef.current, skillsPicker, SKILLS_PAGE_SIZE).map(({ item, index }) => (
+            <Box key={`${item.source}-${item.name}`}>
+              <Text color={index === skillsPicker.cursor ? 'cyan' : undefined}>
+                {index === skillsPicker.cursor ? '❯ ' : '  '}
+                {item.name} ({item.source}{item.shadowedBy ? `→被 ${item.shadowedBy} 遮蔽` : ''}){'  '}
+                {item.description.slice(0, 60)}
+              </Text>
+            </Box>
+          ))}
+          {skillsDeleteArmed && (
+            <Text color="red">确认删除 {skillsListRef.current[skillsPicker.cursor]?.name}?(y/Enter 确认,其他键取消 — 目录可能被其他 agent 共享)</Text>
+          )}
+        </Box>
+      )}
+
+      {phase === 'skills_select' && skillsListRef.current.length === 0 && (
+        <Box marginLeft={2}>
+          <Text color="gray" dimColor>{'暂无技能。/skills install <目录 | git URL> [--project] 安装(任意键退出)'}</Text>
+        </Box>
+      )}
+
+      {phase === 'skills_detail' && (() => {
+        const entry = skillsListRef.current[skillsDetail];
+        if (!entry) return null;
+        let preview: string[] = [];
+        try {
+          preview = readFileSync(join(entry.baseDir, 'SKILL.md'), 'utf8').split('\n').slice(0, 20);
+        } catch {}
+        return (
+          <Box flexDirection="column" marginLeft={2}>
+            {detailLines(entry, preview).map((line, i) => (
+              <Text key={i} color={i === 0 ? 'cyan' : undefined}>{line}</Text>
+            ))}
+            <Text color="gray" dimColor>(Esc 返回列表)</Text>
+          </Box>
+        );
+      })()}
 
       {phase === 'session_select' && (
         <Box flexDirection="column" marginLeft={2}>

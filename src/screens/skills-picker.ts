@@ -80,3 +80,11 @@ export function detailLines(entry: SkillEntry, bodyPreview: string[]): string[] 
     ...bodyPreview,
   ];
 }
+
+/** Deletion guard: winners on disk only — bundled assets are package-owned,
+ *  shadowed entries are not the directory that serves the name. */
+export function canDeleteSkill(entry: SkillEntry): boolean {
+  if (entry.source === 'bundled') return false;
+  if (entry.shadowedBy) return false;
+  return true;
+}

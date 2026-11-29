@@ -54,3 +54,17 @@ describe('skills-picker 导航', () => {
     expect(joined).toContain('# Body');
   });
 });
+
+describe('canDeleteSkill 删除守卫', () => {
+  test('bundled 拒删;被遮蔽不可删;user/project/compat 胜者可删', async () => {
+    const { canDeleteSkill } = await import('./skills-picker.js');
+    const base = {
+      displayName: 'x', description: 'd', userInvocable: true,
+      modelInvocable: true, baseDir: '/x', name: 'x',
+    };
+    expect(canDeleteSkill({ ...base, source: 'bundled' } as never)).toBe(false);
+    expect(canDeleteSkill({ ...base, source: 'user', shadowedBy: undefined } as never)).toBe(true);
+    expect(canDeleteSkill({ ...base, source: 'user', shadowedBy: 'y' } as never)).toBe(false);
+    expect(canDeleteSkill({ ...base, source: 'compat' } as never)).toBe(true);
+  });
+});
