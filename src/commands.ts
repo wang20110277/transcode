@@ -155,7 +155,10 @@ const commands: Command[] = [
 
       const entries = await discoverSkills(process.cwd());
       if (entries.length === 0) {
-        return { output: '暂无技能。放置 <name>/SKILL.md 于 ~/.transcode/skills 或 .transcode/skills。' };
+        return {
+          output:
+            '暂无技能。/skills install <目录 | SKILL.md 路径 | git URL> [--project] 安装外部技能(默认装到 ~/.agents/skills,跨工具共享)。',
+        };
       }
       const lines = entries.map((entry) => {
         const flags = [

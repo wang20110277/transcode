@@ -38,7 +38,7 @@ describe('skill_install 工具', () => {
 
   test('title 截断来源', () => {
     expect(skillInstallTool.title({ source: '/very/long/' + 'x'.repeat(60) })).toBe(
-      `install skill: /very/long/${'x'.repeat(28)}…`,
+      `install skill: /very/long/${'x'.repeat(18)}…`,
     );
   });
 });

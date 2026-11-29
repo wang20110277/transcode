@@ -25,7 +25,7 @@ export const skillInstallTool: AgentTool = {
   }),
   title: (input) => {
     const source = String(input.source ?? '');
-    return `install skill: ${source.length > 40 ? `${source.slice(0, 39)}…` : source}`;
+    return `install skill: ${source.length > 30 ? `${source.slice(0, 29)}…` : source}`;
   },
   async execute(input, ctx) {
     const source = String(input.source ?? '').trim();
