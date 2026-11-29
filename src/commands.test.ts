@@ -211,3 +211,34 @@ describe('技能命令面', () => {
     }
   });
 });
+
+describe('/skills install 子命令', () => {
+  test('安装 fixture 并逐项输出;缺参给用法;/skills 尾部有提示', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const sandbox = mkdtempSync(path.join(os.tmpdir(), 'tc-cmdinstall-'));
+    const agentsHome = path.join(sandbox, 'agents');
+    process.env.TRANSCODE_AGENTS_HOME = path.join(agentsHome, '.agents', 'skills');
+    const src = path.join(sandbox, 'cmd-skill');
+    mkdirSync(src, { recursive: true });
+    writeFileSync(path.join(src, 'SKILL.md'), '---\ndescription: via command\n---\nbody');
+    try {
+      const { executeCommand, findCommand } = await import('./commands.js');
+      const ctx = { modelId: 'glmc', setModelId: () => {} };
+      const installCmd = findCommand('skills');
+      const result = await executeCommand(installCmd!, ['install', src], ctx);
+      expect(result.output).toContain('cmd-skill');
+      expect(result.output).toContain(agentsHome);
+
+      const noArgs = await executeCommand(installCmd!, ['install'], ctx);
+      expect(noArgs.output).toContain('用法');
+
+      const listing = await executeCommand(installCmd!, [], ctx);
+      expect(listing.output).toContain('/skills install');
+    } finally {
+      delete process.env.TRANSCODE_AGENTS_HOME;
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+});

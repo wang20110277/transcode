@@ -133,9 +133,26 @@ const commands: Command[] = [
   },
   {
     name: 'skills',
-    description: 'List available skills (name, origin, description)',
-    execute: async () => {
+    description: 'List skills, or install: /skills install <src> [--project]',
+    execute: async (args) => {
       const { discoverSkills } = await import('./skills/skills.js');
+      const { installSkill: install } = await import('./skills/install.js');
+
+      if (args[0] === 'install') {
+        const source = args.slice(1).find((arg) => !arg.startsWith('--'));
+        if (!source) {
+          return {
+            output: '用法:/skills install <目录 | SKILL.md 路径 | git URL> [--project]\n默认装到 ~/.agents/skills(跨工具共享);--project 装到当前项目 .agents/skills。',
+          };
+        }
+        const project = args.includes('--project');
+        const outcomes = await install(source, { project });
+        const lines = outcomes.map(
+          (o) => `${o.ok ? '✓' : '✗'} ${o.name}${o.ok ? ` → ${o.to}` : `:${o.message}`}`,
+        );
+        return { output: lines.join('\n') };
+      }
+
       const entries = await discoverSkills(process.cwd());
       if (entries.length === 0) {
         return { output: '暂无技能。放置 <name>/SKILL.md 于 ~/.transcode/skills 或 .transcode/skills。' };
@@ -150,7 +167,11 @@ const commands: Command[] = [
         const hint = entry.argumentHint ? ` <${entry.argumentHint}>` : '';
         return `/${entry.name}${hint} — ${flags}\n    ${entry.description.slice(0, 80)}`;
       });
-      return { output: `Skills (${entries.length}):\n${lines.join('\n')}` };
+      return {
+        output:
+          `Skills (${entries.length}):\n${lines.join('\n')}` +
+          '\n(/skills install <src> [--project] 安装外部技能,目标 ~/.agents/skills 共享)',
+      };
     },
   },
   {
