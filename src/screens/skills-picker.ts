@@ -26,9 +26,8 @@ export function moveCursor(
   if (total <= 0) return { cursor: 0, page: 0 };
   const next = state.cursor + delta;
   if (next < 0) {
-    const lastPage = pageCount(total, pageSize) - 1;
     const lastCursor = total - 1;
-    return { cursor: lastCursor, page: Math.floor(lastCursor / pageSize) === lastPage ? lastPage : lastPage };
+    return { cursor: lastCursor, page: pageCount(total, pageSize) - 1 };
   }
   if (next >= total) return { cursor: 0, page: 0 };
   return { cursor: next, page: Math.floor(next / pageSize) };

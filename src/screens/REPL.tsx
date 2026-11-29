@@ -333,6 +333,19 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   const [skillsPicker, setSkillsPicker] = useState<PickerState>({ cursor: 0, page: 0 });
   const [skillsDetail, setSkillsDetail] = useState(0);
   const [skillsDeleteArmed, setSkillsDeleteArmed] = useState(false);
+  // Ref writes alone never repaint; every list mutation bumps this.
+  const [skillsVersion, setSkillsVersion] = useState(0);
+  const skillsPageSize = Math.max(3, Math.min(SKILLS_PAGE_SIZE, (stdout?.rows ?? 24) - 8));
+  const refreshSkillsList = useCallback(async () => {
+    const { discoverSkills } = await import('../skills/skills.js');
+    skillsListRef.current = await discoverSkills(process.cwd());
+    const total = skillsListRef.current.length;
+    setSkillsVersion(v => v + 1);
+    setSkillsPicker(p => ({
+      cursor: Math.min(p.cursor, Math.max(0, total - 1)),
+      page: Math.min(p.page, Math.max(0, Math.ceil(total / skillsPageSize) - 1)),
+    }));
+  }, [skillsPageSize]);
   /** Load a record into the live conversation; shared by /resume arg and picker paths. */
   const applyResume = useCallback(
     (record: SessionRecord, _inputLine: string) => {
@@ -399,24 +412,37 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   // Skill names join the slash popup (argument-hint as the description
   // line); discovered once per session — skills rarely change mid-session.
   const [skillCmds, setSkillCmds] = useState<SlashCommand[]>([]);
+  // Refresh on every popup OPEN (null → non-null transition), not just at
+  // mount: skills installed or deleted mid-session must appear/vanish here.
+  // The trailing closure guard keeps a stale async write from clobbering.
+  const prevSlashPrefix = useRef<string | null>(null);
   useEffect(() => {
+    const opened = prevSlashPrefix.current === null && slashPrefix !== null;
+    prevSlashPrefix.current = slashPrefix;
+    if (!opened) return;
+    let cancelled = false;
     void (async () => {
       const { discoverSkills } = await import('../skills/skills.js');
       try {
         const entries = await discoverSkills(process.cwd());
+        if (cancelled) return;
         setSkillCmds(
           entries
             .filter((entry) => entry.userInvocable && !entry.shadowedBy)
             .map((entry) => ({
               name: entry.name,
-              description: entry.argumentHint ?? entry.description,
+              // Popup rows are one line: descriptions cap hard, hints win.
+              description: (entry.argumentHint ?? entry.description).slice(0, 60),
             })),
         );
       } catch {
         // completion is best-effort; /name still resolves on submit
       }
     })();
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [slashPrefix]);
 
   const slashCandidates = useMemo(
     () =>
@@ -1276,11 +1302,13 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
     if (cmdName === 'skills' && args.length === 0) {
       // Interactive picker; /skills install … keeps the text flow.
       const { discoverSkills } = await import('../skills/skills.js');
-      const entries = await discoverSkills(process.cwd());
-      skillsListRef.current = entries;
+      skillsListRef.current = await discoverSkills(process.cwd());
       setSkillsPicker({ cursor: 0, page: 0 });
       setSkillsDeleteArmed(false);
+      setSkillsVersion(v => v + 1);
       setPhase('skills_select');
+      addHistory({ input: '/skills', output: '技能选择器:↑↓ 选择 · ←→ 翻页 · Enter 详情 · d 删除 · Esc 退出' });
+      dragFlush();
       commitInput('');
       return;
     }
@@ -1542,6 +1570,13 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       dragFlush();
     }
     // Esc closes the panel first; only with it closed does Esc mean the rest.
+    // Skills picker Esc returns ONE level (detail → list → idle); the
+    // generic non-idle Esc cascade below would skip straight to idle.
+    if (key.escape && (phase === 'skills_select' || phase === 'skills_detail')) {
+      setPhase(phase === 'skills_detail' ? 'skills_select' : 'idle');
+      if (phase === 'skills_select') setSkillsDeleteArmed(false);
+      return;
+    }
     if (key.escape && expansionIndex !== null) {
       setExpansion(null);
       dragFlush();
@@ -1820,7 +1855,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
     }
 
     if (phase === 'skills_detail') {
-      if (key.escape || key.return) {
+      if (key.return) {
         setPhase('skills_select');
         return;
       }
@@ -1839,10 +1874,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
           const target = entry.baseDir;
           try {
             rmSync(target, { recursive: true, force: true });
-            void (async () => {
-              const { discoverSkills } = await import('../skills/skills.js');
-              skillsListRef.current = await discoverSkills(process.cwd());
-            })();
+            void refreshSkillsList();
             addHistory({ input: '/skills', output: `已删除技能 ${entry.name}(${target})` });
           } catch (error) {
             addHistory({
@@ -1864,29 +1896,25 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
         commitInput('');
         return;
       }
-      if (key.escape) {
-        setPhase('idle');
-        return;
-      }
       if (key.return) {
         setSkillsDetail(skillsPicker.cursor);
         setPhase('skills_detail');
         return;
       }
       if (key.upArrow) {
-        setSkillsPicker(prev => moveCursor(prev, -1, entries.length, SKILLS_PAGE_SIZE));
+        setSkillsPicker(prev => moveCursor(prev, -1, entries.length, skillsPageSize));
         return;
       }
       if (key.downArrow) {
-        setSkillsPicker(prev => moveCursor(prev, 1, entries.length, SKILLS_PAGE_SIZE));
+        setSkillsPicker(prev => moveCursor(prev, 1, entries.length, skillsPageSize));
         return;
       }
       if (key.leftArrow) {
-        setSkillsPicker(prev => flipPage(prev, -1, entries.length, SKILLS_PAGE_SIZE));
+        setSkillsPicker(prev => flipPage(prev, -1, entries.length, skillsPageSize));
         return;
       }
       if (key.rightArrow) {
-        setSkillsPicker(prev => flipPage(prev, 1, entries.length, SKILLS_PAGE_SIZE));
+        setSkillsPicker(prev => flipPage(prev, 1, entries.length, skillsPageSize));
         return;
       }
       // The typed character arrives as `ch`; the `input` STATE has not
@@ -2328,10 +2356,10 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
         <Box flexDirection="column" marginLeft={2}>
           <Text color="gray" dimColor>
             技能(↑↓ 选择 · ←→ 翻页 · Enter 详情 · d 删除 · Esc 退出)第 {skillsPicker.page + 1}/
-            {Math.max(1, Math.ceil(skillsListRef.current.length / SKILLS_PAGE_SIZE))} 页
+            {Math.max(1, Math.ceil(skillsListRef.current.length / skillsPageSize))} 页
           </Text>
-          {pageSlice(skillsListRef.current, skillsPicker, SKILLS_PAGE_SIZE).map(({ item, index }) => (
-            <Box key={`${item.source}-${item.name}`}>
+          {pageSlice(skillsListRef.current, skillsPicker, skillsPageSize).map(({ item, index }) => (
+            <Box key={item.baseDir}>
               <Text color={index === skillsPicker.cursor ? 'cyan' : undefined}>
                 {index === skillsPicker.cursor ? '❯ ' : '  '}
                 {item.name} ({item.source}{item.shadowedBy ? `→被 ${item.shadowedBy} 遮蔽` : ''}){'  '}
