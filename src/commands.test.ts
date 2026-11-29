@@ -1,5 +1,15 @@
-import { afterEach, describe, expect, test } from 'bun:test';
-import { executeCommand, findCommand, getCommands, type Command } from './commands.js';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import {
+  executeCommand,
+  findCommand,
+  getCommands,
+  resolveCustomCommand,
+  resolveSkillCommand,
+  type Command,
+} from './commands.js';
 import { getPermissionMode, resetPermissionMode, setPermissionMode } from './agent/permission.js';
 
 afterEach(() => {
@@ -240,5 +250,91 @@ describe('/skills install 子命令', () => {
       delete process.env.TRANSCODE_AGENTS_HOME;
       rmSync(sandbox, { recursive: true, force: true });
     }
+  });
+});
+
+describe('commands command', () => {
+  let home: string;
+  let workspace: string;
+  beforeEach(() => {
+    home = mkdtempSync(path.join(tmpdir(), 'tc-commands-cmd-'));
+    workspace = mkdtempSync(path.join(tmpdir(), 'tc-commands-ws-'));
+    process.env.TRANSCODE_COMMANDS_HOME = path.join(home, 'commands');
+    mkdirSync(process.env.TRANSCODE_COMMANDS_HOME, { recursive: true });
+    process.env.TRANSCODE_CLAUDE_COMMANDS_HOME = path.join(home, 'claude-commands');
+    mkdirSync(process.env.TRANSCODE_CLAUDE_COMMANDS_HOME, { recursive: true });
+    process.env.TRANSCODE_SKILLS_HOME = path.join(home, 'skills');
+    mkdirSync(process.env.TRANSCODE_SKILLS_HOME, { recursive: true });
+    process.env.TRANSCODE_AGENTS_HOME = path.join(home, 'agents-empty');
+    mkdirSync(process.env.TRANSCODE_AGENTS_HOME, { recursive: true });
+    process.env.TRANSCODE_CLAUDE_HOME = path.join(home, 'claude-empty');
+    mkdirSync(process.env.TRANSCODE_CLAUDE_HOME, { recursive: true });
+    process.env.TRANSCODE_CODEX_HOME = path.join(home, 'codex-empty');
+    mkdirSync(process.env.TRANSCODE_CODEX_HOME, { recursive: true });
+  });
+  afterEach(() => {
+    delete process.env.TRANSCODE_COMMANDS_HOME;
+    delete process.env.TRANSCODE_CLAUDE_COMMANDS_HOME;
+    delete process.env.TRANSCODE_SKILLS_HOME;
+    delete process.env.TRANSCODE_AGENTS_HOME;
+    delete process.env.TRANSCODE_CLAUDE_HOME;
+    delete process.env.TRANSCODE_CODEX_HOME;
+    rmSync(home, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  });
+
+  test('列表含名称/来源/遮蔽标注,description 截 80', async () => {
+    const cmd = findCommand('commands')!;
+    writeFileSync(
+      path.join(process.env.TRANSCODE_COMMANDS_HOME!, 'review.md'),
+      '---\nargument-hint: target\ndescription: 审查改动\n---\nbody',
+    );
+    writeFileSync(
+      path.join(process.env.TRANSCODE_CLAUDE_COMMANDS_HOME!, 'deploy.md'),
+      `---\ndescription: ${'部'.repeat(100)}\n---\nbody`,
+    );
+    mkdirSync(path.join(workspace, '.transcode', 'commands'), { recursive: true });
+    writeFileSync(
+      path.join(workspace, '.transcode', 'commands', 'review.md'),
+      '---\ndescription: 项目级同名\n---\nbody',
+    );
+    const prevCwd = process.cwd();
+    process.chdir(workspace);
+    try {
+      const result = await cmd.execute([], { modelId: 'glmc', setModelId: () => {} });
+      expect(result.output).toContain('/review <target>');
+      expect(result.output).toContain('用户');
+      expect(result.output).toContain('审查改动');
+      expect(result.output).toContain('兼容·用户');
+      expect(result.output).toContain('部'.repeat(80));
+      expect(result.output).not.toContain('部'.repeat(81));
+      expect(result.output).toContain('遮蔽');
+    } finally {
+      process.chdir(prevCwd);
+    }
+  });
+
+  test('零命令 → 空态指引含放置路径', async () => {
+    const cmd = findCommand('commands')!;
+    const result = await cmd.execute([], { modelId: 'glmc', setModelId: () => {} });
+    expect(result.output).toContain('~/.transcode/commands');
+    expect(result.output).toContain('.transcode/commands');
+    expect(result.output).toContain('.claude/commands');
+  });
+
+  test('同名碰撞:命令与技能解析各自返回,内置遮蔽提示路径存在', async () => {
+    writeFileSync(
+      path.join(process.env.TRANSCODE_COMMANDS_HOME!, 'review.md'),
+      '---\ndescription: 命令版\n---\n命令正文',
+    );
+    const skillDir = path.join(process.env.TRANSCODE_SKILLS_HOME!, 'review');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(path.join(skillDir, 'SKILL.md'), '---\ndescription: 技能版\n---\n技能正文');
+    const custom = await resolveCustomCommand(workspace, 'review');
+    const skill = await resolveSkillCommand(workspace, 'review');
+    expect(custom?.description).toBe('命令版');
+    expect(skill?.description).toBe('技能版');
+    expect(findCommand('review')).toBeUndefined();
+    expect(findCommand('commands')).toBeDefined();
   });
 });

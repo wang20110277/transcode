@@ -132,6 +132,38 @@ const commands: Command[] = [
     }),
   },
   {
+    name: 'commands',
+    description: 'List custom commands (~/.transcode/commands, .transcode/commands, .claude/commands)',
+    execute: async () => {
+      const { discoverCustomCommands } = await import('./custom/commands.js');
+      const sourceLabels = {
+        user: '用户',
+        project: '项目',
+        'compat-user': '兼容·用户',
+        'compat-project': '兼容·项目',
+      } as const;
+      const entries = await discoverCustomCommands(process.cwd());
+      if (entries.length === 0) {
+        return {
+          output:
+            '暂无自定义命令。放置 ~/.transcode/commands/<名>.md 或项目 .transcode/commands/<名>.md\n' +
+            '(同时发现 ~/.claude/commands 与项目 .claude/commands;正文支持 $ARGUMENTS/$1..$N)',
+        };
+      }
+      const lines = entries.map((entry) => {
+        const flags = [
+          sourceLabels[entry.source],
+          entry.shadowedBy ? `被 ${entry.shadowedBy} 遮蔽` : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
+        const hint = entry.argumentHint ? ` <${entry.argumentHint}>` : '';
+        return `/${entry.name}${hint} — ${flags}\n    ${entry.description.slice(0, 80)}`;
+      });
+      return { output: `Custom commands (${entries.length}):\n${lines.join('\n')}` };
+    },
+  },
+  {
     name: 'skills',
     description: 'List skills, or install: /skills install <src> [--project]',
     execute: async (args) => {
@@ -331,4 +363,14 @@ export async function resolveSkillCommand(
   const entry = entries.find((item) => item.name === name && !item.shadowedBy);
   if (!entry || !entry.userInvocable) return undefined;
   return entry;
+}
+
+/** Resolve a custom command by invocation name (slash direct-call path, after builtins). */
+export async function resolveCustomCommand(
+  cwd: string,
+  name: string,
+): Promise<import('./custom/commands.js').CustomCommandEntry | undefined> {
+  const { discoverCustomCommands } = await import('./custom/commands.js');
+  const entries = await discoverCustomCommands(cwd);
+  return entries.find((item) => item.name === name && !item.shadowedBy);
 }

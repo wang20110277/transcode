@@ -68,6 +68,8 @@ transcode 已经有可用的编码 Agent 内核：多模型与自定义网关、
 
 ### 5. 自定义命令与子 agent（中）
 
+状态：已实现。
+
 - **现状**：没有。子 agent 只有 `dispatch_agent`，角色靠 `/route` 配置。
 - **目标**：
   - 命令：`.transcode/commands/*.md`（用户级 `~/.transcode/commands/`），是一段可带参数的提示。frontmatter 支持 `description`、`argument-hint`，正文支持 `$ARGUMENTS`、`$1`…`$N`。

@@ -7,6 +7,7 @@ import {
   executeCommand,
   findCommand,
   getCommands,
+  resolveCustomCommand,
   resolveSkillCommand,
   type CommandContext,
 } from '../commands.js';
@@ -413,6 +414,9 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   // Skill names join the slash popup (argument-hint as the description
   // line); discovered once per session — skills rarely change mid-session.
   const [skillCmds, setSkillCmds] = useState<SlashCommand[]>([]);
+  // Custom commands join the popup the same way (discovered per popup open;
+  // no compat hub sync — commands have no install story).
+  const [customCmds, setCustomCmds] = useState<SlashCommand[]>([]);
   // Refresh on every popup OPEN (null → non-null transition), not just at
   // mount: skills installed or deleted mid-session must appear/vanish here.
   // The trailing closure guard keeps a stale async write from clobbering.
@@ -432,8 +436,12 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
     let cancelled = false;
     void (async () => {
       const { discoverSkills } = await import('../skills/skills.js');
+      const { discoverCustomCommands } = await import('../custom/commands.js');
       try {
-        const entries = await discoverSkills(process.cwd());
+        const [entries, commands] = await Promise.all([
+          discoverSkills(process.cwd()),
+          discoverCustomCommands(process.cwd()),
+        ]);
         if (cancelled) return;
         setSkillCmds(
           entries
@@ -441,6 +449,14 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
             .map((entry) => ({
               name: entry.name,
               // Popup rows are one line: descriptions cap hard, hints win.
+              description: (entry.argumentHint ?? entry.description).slice(0, 60),
+            })),
+        );
+        setCustomCmds(
+          commands
+            .filter((entry) => !entry.shadowedBy)
+            .map((entry) => ({
+              name: entry.name,
               description: (entry.argumentHint ?? entry.description).slice(0, 60),
             })),
         );
@@ -456,9 +472,9 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   const slashCandidates = useMemo(
     () =>
       slashPrefix !== null && !slashDismissed
-        ? filterSlashCommands(input, [...getCommands(), ...skillCmds])
+        ? filterSlashCommands(input, [...getCommands(), ...customCmds, ...skillCmds])
         : [],
-    [slashPrefix, slashDismissed, input, skillCmds],
+    [slashPrefix, slashDismissed, input, customCmds, skillCmds],
   );
   useEffect(() => {
     setSlashCursor(0);
@@ -1477,8 +1493,23 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
     const cmd = findCommand(cmdName);
 
     if (!cmd) {
-      // Not a builtin: a user-invocable skill direct call runs the SAME
-      // expansion as the skill tool, as one agent turn (/name → body).
+      // Not a builtin: a custom command direct call expands its template and
+      // runs as one agent turn. Commands outrank skills on a name clash
+      // (builtin > command > skill).
+      const custom = await resolveCustomCommand(process.cwd(), cmdName);
+      if (custom) {
+        commitInput('');
+        setHistoryIndex(-1);
+        setSavedInput('');
+        const { expandCustomCommand } = await import('../custom/commands.js');
+        await runChat(
+          expandCustomCommand(custom, args.length > 0 ? args.join(' ') : undefined),
+          trimmed,
+        );
+        return;
+      }
+      // A user-invocable skill direct call runs the SAME expansion as the
+      // skill tool, as one agent turn (/name → body).
       const skill = await resolveSkillCommand(process.cwd(), cmdName);
       if (skill) {
         commitInput('');
@@ -1494,7 +1525,11 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
     }
 
     if (cmd) {
-      // Same-named skill exists but the builtin wins — say so once (M4).
+      // Same-named custom command or skill exists but the builtin wins —
+      // say so once (M4).
+      if (customCmds.some((candidate) => candidate.name === cmdName)) {
+        addHistory({ input: '', output: `(同名命令 /${cmdName} 被内置命令遮蔽,重命名命令文件可直调)` });
+      }
       if (skillCmds.some((candidate) => candidate.name === cmdName)) {
         addHistory({ input: '', output: `(同名技能 /${cmdName} 被内置命令遮蔽,重命名技能目录可直调)` });
       }
