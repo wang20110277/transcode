@@ -3,6 +3,7 @@ import type { StructuredToolInterface } from '@langchain/core/tools';
 import type { AgentTool, InvokeResult, ToolContext } from './types.js';
 import { bashTool } from './bash.js';
 import { skillTool } from './skill.js';
+import { skillInstallTool } from './skill-install.js';
 import { editFileTool, readFileTool, writeFileTool } from './files.js';
 import { globTool, grepTool } from './search.js';
 import { todoWriteTool } from './todo.js';
@@ -42,7 +43,7 @@ const dispatchAgentTool = createDispatchAgentTool({
   tools: dispatchPool,
 });
 
-export const AGENT_TOOLS: AgentTool[] = [skillTool, ...dispatchPool, dispatchAgentTool];
+export const AGENT_TOOLS: AgentTool[] = [skillTool, skillInstallTool, ...dispatchPool, dispatchAgentTool];
 
 /** Names of every registered tool: what a permission rule may name. */
 export const AGENT_TOOL_NAMES: readonly string[] = AGENT_TOOLS.map((item) => item.name);
@@ -95,4 +96,5 @@ export async function invokeTool(
 
 export * from './types.js';
 export * from './skill.js';
+export * from './skill-install.js';
 export * from './session.js';
