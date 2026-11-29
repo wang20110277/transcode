@@ -57,6 +57,8 @@ transcode 已经有可用的编码 Agent 内核：多模型与自定义网关、
 
 ### 4. Skills（中）
 
+状态：已实现。
+
 - **现状**：没有。
 - **目标**：
   - 读取 `SKILL.md` 格式的 skills。只把 `name` 和 `description` 放进系统提示，Agent 判断用得上时再加载正文。

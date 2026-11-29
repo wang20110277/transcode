@@ -177,6 +177,7 @@ REPL 启动时会在后台顺带检查一次更新（默认 24 小时内最多�
 | `/remember <text>` | 手动保存一条记忆 |
 | `/forget <name>` | 删除一条记忆 |
 | `/search` | 配置联网搜索商与 key |
+| `/skills` | 列出可用技能(名称/来源/描述;`/<技能名>` 直接调用) |
 | `/clear` | 清屏：屏幕清空，重新显示启动横幅；之前的输出进入终端的滚动记录，向上滚动还能看。对话本身继续，模型仍然记得之前的内容 |
 | `/exit` | 退出 |
 
@@ -403,3 +404,9 @@ src/
 docs/              ACP.md、迭代路线 roadmap.md 与设计文档（docs/superpowers/）
 scripts/           构建、版本同步与 ACP 冒烟脚本
 ```
+
+## 技能(Skills)
+
+目录式技能(`<name>/SKILL.md`),渐进加载:系统提示只列名称+描述,模型判断任务匹配后经 `skill` 工具按需载入正文;也可 `/<技能名> 参数` 直接调用(与工具同一展开路径)。发现顺序:内置 > `~/.transcode/skills` > `.transcode/skills`(向上至 git 根)> 兼容 `.claude/skills`、`.agents/skills`;同名先到先得。frontmatter 支持 `name`/`description`/`when_to_use`/`argument-hint`/`user-invocable`/`disable-model-invocation`,未知键忽略;正文可 `${SKILL_DIR}`、`$ARGUMENTS`、`$1..$N` 占位。
+
+**内置技能:ppt-master**(`pip install ppt-master-cli` 后可用)——多格式文档转 SVG 演示页并导出 PPTX;全量 tabler 图标集可克隆 ppt-master-skill 并设 `PPM_SKILL_DIR`。
