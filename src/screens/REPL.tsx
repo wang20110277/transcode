@@ -1835,7 +1835,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       }
       if (skillsDeleteArmed) {
         const entry = entries[skillsPicker.cursor];
-        if ((key.return || input === 'y' || input === 'Y') && entry && canDeleteSkill(entry)) {
+        if ((key.return || ch === 'y' || ch === 'Y') && entry && canDeleteSkill(entry)) {
           const target = entry.baseDir;
           try {
             rmSync(target, { recursive: true, force: true });
@@ -1889,7 +1889,9 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
         setSkillsPicker(prev => flipPage(prev, 1, entries.length, SKILLS_PAGE_SIZE));
         return;
       }
-      if (input === 'd' || input === 'D') {
+      // The typed character arrives as `ch`; the `input` STATE has not
+      // caught up on the first keypress — reading it here made d/y dead.
+      if ((ch === 'd' || ch === 'D') && !key.ctrl && !key.meta) {
         const entry = entries[skillsPicker.cursor];
         if (entry && !canDeleteSkill(entry)) {
           addHistory({ input: '/skills', output: `${entry.name}(${entry.source})不可删除:捆绑资产或非胜出条目` });
