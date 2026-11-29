@@ -11,6 +11,7 @@ import {
   type CommandContext,
 } from '../commands.js';
 import { expandSkill } from '../skills/skills.js';
+import { removeSkillDir, syncCompatSkills } from '../skills/skills.js';
 import {
   canDeleteSkill,
   detailLines,
@@ -415,6 +416,14 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   // Refresh on every popup OPEN (null → non-null transition), not just at
   // mount: skills installed or deleted mid-session must appear/vanish here.
   // The trailing closure guard keeps a stale async write from clobbering.
+  // Compat hub sync at mount: ~/.claude//.codex skills become symlinks
+  // in ~/.agents/skills (originals untouched; deletes remove only links).
+  useEffect(() => {
+    void (async () => {
+      const { syncCompatSkills } = await import('../skills/skills.js');
+      await syncCompatSkills(process.cwd()).catch(() => {});
+    })();
+  }, []);
   const prevSlashPrefix = useRef<string | null>(null);
   useEffect(() => {
     const opened = prevSlashPrefix.current === null && slashPrefix !== null;
@@ -1302,6 +1311,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
     if (cmdName === 'skills' && args.length === 0) {
       // Interactive picker; /skills install … keeps the text flow.
       const { discoverSkills } = await import('../skills/skills.js');
+      await syncCompatSkills(process.cwd()).catch(() => {});
       skillsListRef.current = await discoverSkills(process.cwd());
       setSkillsPicker({ cursor: 0, page: 0 });
       setSkillsDeleteArmed(false);
@@ -1548,7 +1558,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   // stored as the component renders and is therefore in step with the frame.
   type KeyHandler = Parameters<typeof useInput>[0];
   const keyHandlerRef = useRef<KeyHandler>(() => {});
-  keyHandlerRef.current = (ch, key) => {
+  keyHandlerRef.current = async (ch, key) => {
     if (process.env.TRANSCODE_DEBUG_KEYS === '1') {
       // eslint-disable-next-line no-console
       console.error(`CB ${JSON.stringify(ch)} ret=${key.return} esc=${key.escape}`);
@@ -1873,9 +1883,15 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
         if ((key.return || ch === 'y' || ch === 'Y') && entry && canDeleteSkill(entry)) {
           const target = entry.baseDir;
           try {
-            rmSync(target, { recursive: true, force: true });
+            const how = await removeSkillDir(target);
             void refreshSkillsList();
-            addHistory({ input: '/skills', output: `已删除技能 ${entry.name}(${target})` });
+            addHistory({
+              input: '/skills',
+              output:
+                how === 'link'
+                  ? `已移除软链接 ${entry.name} → ${target}(原技能保留)`
+                  : `已删除技能 ${entry.name}(${target})`,
+            });
           } catch (error) {
             addHistory({
               input: '/skills',

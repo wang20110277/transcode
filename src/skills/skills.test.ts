@@ -16,11 +16,19 @@ beforeEach(() => {
   // not leak into isolation tests.
   process.env.TRANSCODE_AGENTS_HOME = path.join(home, 'agents-empty');
   mkdirSync(process.env.TRANSCODE_AGENTS_HOME, { recursive: true });
+  // Pin the user-level compat roots too — the developer's real
+  // ~/.claude/skills must not leak into isolation tests.
+  process.env.TRANSCODE_CLAUDE_HOME = path.join(home, 'claude-empty');
+  mkdirSync(process.env.TRANSCODE_CLAUDE_HOME, { recursive: true });
+  process.env.TRANSCODE_CODEX_HOME = path.join(home, 'codex-empty');
+  mkdirSync(process.env.TRANSCODE_CODEX_HOME, { recursive: true });
 });
 
 afterEach(() => {
   delete process.env.TRANSCODE_SKILLS_HOME;
   delete process.env.TRANSCODE_AGENTS_HOME;
+  delete process.env.TRANSCODE_CLAUDE_HOME;
+  delete process.env.TRANSCODE_CODEX_HOME;
   rmSync(home, { recursive: true, force: true });
   rmSync(workspace, { recursive: true, force: true });
 });
@@ -159,6 +167,57 @@ describe('用户级 .agents/skills 复用', () => {
       expect(found.some((entry) => entry.name === 'shared-tool' && entry.source === 'user')).toBe(true);
     } finally {
       delete process.env.TRANSCODE_AGENTS_HOME;
+  delete process.env.TRANSCODE_CLAUDE_HOME;
+  delete process.env.TRANSCODE_CODEX_HOME;
     }
+  });
+});
+
+describe('兼容枢纽软链(用户级 .claude/.codex)', () => {
+  test('用户级 .claude/.codex 技能可发现并软链入 .agents,删除只摘链', async () => {
+    const { mkdirSync: md, writeFileSync: wf, symlink: sl, lstatSync } = await import('node:fs');
+    const claudeHome = path.join(home, 'claude-home');
+    const codexHome = path.join(home, 'codex-home');
+    md(path.join(claudeHome, 'cc-skill'), { recursive: true });
+    wf(path.join(claudeHome, 'cc-skill', 'SKILL.md'), '---\ndescription: from claude\n---\nbody');
+    md(path.join(codexHome, 'cx-skill'), { recursive: true });
+    wf(path.join(codexHome, 'cx-skill', 'SKILL.md'), '---\ndescription: from codex\n---\nbody');
+    process.env.TRANSCODE_CLAUDE_HOME = claudeHome;
+    process.env.TRANSCODE_CODEX_HOME = codexHome;
+    try {
+      const found = await discoverSkills(workspace, null);
+      const cc = found.find((e) => e.name === 'cc-skill')!;
+      const cx = found.find((e) => e.name === 'cx-skill')!;
+      expect(cc.source).toBe('compat');
+      expect(cx.source).toBe('compat');
+
+      const { syncCompatSkills, removeSkillDir, agentsHubRoot } = await import('./skills.js');
+      const linked = await syncCompatSkills(workspace);
+      expect(linked.sort()).toEqual(['cc-skill', 'cx-skill']);
+      const linkPath = path.join(agentsHubRoot(), 'cc-skill');
+      expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
+
+      const reloaded = await discoverSkills(workspace, null);
+      expect(reloaded.find((e) => e.name === 'cc-skill')!.source).toBe('user'); // hub 链接胜出
+      expect(
+        reloaded.find((e) => e.name === 'cc-skill' && e.source === 'compat')?.shadowedBy,
+      ).toBe('cc-skill');
+
+      const how = await removeSkillDir(linkPath);
+      expect(how).toBe('link');
+      expect((await import('node:fs')).existsSync(path.join(claudeHome, 'cc-skill', 'SKILL.md'))).toBe(true);
+      expect((await import('node:fs')).existsSync(linkPath)).toBe(false);
+    } finally {
+      delete process.env.TRANSCODE_CLAUDE_HOME;
+      delete process.env.TRANSCODE_CODEX_HOME;
+    }
+  });
+
+  test('项目级 .codex/skills 也在兼容层', async () => {
+    const { mkdirSync: md, writeFileSync: wf } = await import('node:fs');
+    md(path.join(workspace, '.codex', 'skills', 'proj-cx'), { recursive: true });
+    wf(path.join(workspace, '.codex', 'skills', 'proj-cx', 'SKILL.md'), '---\ndescription: d\n---\nb');
+    const found = await discoverSkills(workspace, null);
+    expect(found.find((e) => e.name === 'proj-cx')?.source).toBe('compat');
   });
 });

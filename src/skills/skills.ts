@@ -115,6 +115,65 @@ function userSkillsRoot(): string {
   return process.env.TRANSCODE_SKILLS_HOME ?? path.join(process.env.HOME ?? '~', '.transcode', 'skills');
 }
 
+/** The shared cross-tool hub ~/.agents/skills (env-overridable for tests). */
+export function agentsHubRoot(): string {
+  return (
+    process.env.TRANSCODE_AGENTS_HOME ??
+    path.join(process.env.HOME ?? '~', '.agents', 'skills')
+  );
+}
+
+/** User-level compat roots: ~/.claude/skills, ~/.codex/skills (env-overridable). */
+export function compatHomeDir(tool: 'claude' | 'codex'): string {
+  const env = tool === 'claude' ? 'TRANSCODE_CLAUDE_HOME' : 'TRANSCODE_CODEX_HOME';
+  return process.env[env] ?? path.join(process.env.HOME ?? '~', '.' + tool, 'skills');
+}
+
+/**
+ * Materialize compat-tier skills into the shared hub as SYMLINKS — the
+ * other-tool originals stay where they are (no copies), every .agents
+ * reader sees them, and deleting from transcode removes only the link.
+ * Idempotent: names already present in the hub are left alone.
+ */
+export async function syncCompatSkills(cwd: string): Promise<string[]> {
+  const hub = agentsHubRoot();
+  const entries = await discoverSkills(cwd, null);
+  const linked: string[] = [];
+  for (const entry of entries) {
+    if (entry.source !== 'compat' || entry.shadowedBy) continue;
+    const linkPath = path.join(hub, entry.name);
+    try {
+      await fs.access(linkPath);
+      continue; // already in the hub (real dir or link)
+    } catch {
+      // absent — link it
+    }
+    try {
+      await fs.mkdir(hub, { recursive: true });
+      await fs.symlink(entry.baseDir, linkPath, 'dir');
+      linked.push(entry.name);
+    } catch {
+      // best-effort: hub may be read-only or symlinks unsupported
+    }
+  }
+  return linked;
+}
+
+/**
+ * Remove a skill directory for the picker: a symlink unlinks ONLY the
+ * link (the other-tool original survives); a real directory removes the
+ * tree. Returns what happened for the history note.
+ */
+export async function removeSkillDir(target: string): Promise<'link' | 'tree'> {
+  const stat = await fs.lstat(target);
+  if (stat.isSymbolicLink()) {
+    await fs.unlink(target);
+    return 'link';
+  }
+  await fs.rm(target, { recursive: true, force: true });
+  return 'tree';
+}
+
 /**
  * All skills visible at `cwd`, winner-first per name; duplicates of a
  * winning name carry `shadowedBy`. Order: bundled → user → project
@@ -134,13 +193,19 @@ export async function discoverSkills(
     { dir: userSkillsRoot(), source: 'user' },
     // The cross-tool standard's USER level reuses installs made for other
     // agents — no double installation (same tier, later shadow candidate).
-    { dir: process.env.TRANSCODE_AGENTS_HOME ?? path.join(process.env.HOME ?? '~', '.agents', 'skills'), source: 'user' },
+    { dir: agentsHubRoot(), source: 'user' },
+    // USER-level compat: ~/.claude/skills and ~/.codex/skills hold skills
+    // installed for those tools — discovered, and (via syncCompatSkills)
+    // linked into the shared hub rather than copied.
+    { dir: compatHomeDir('claude'), source: 'compat' },
+    { dir: compatHomeDir('codex'), source: 'compat' },
   ];
   for (const dir of [...ancestors].reverse()) {
     scanDirs.push({ dir: path.join(dir, '.transcode', 'skills'), source: 'project' });
   }
   for (const dir of [...ancestors].reverse()) {
     scanDirs.push({ dir: path.join(dir, '.claude', 'skills'), source: 'compat' });
+    scanDirs.push({ dir: path.join(dir, '.codex', 'skills'), source: 'compat' });
     scanDirs.push({ dir: path.join(dir, '.agents', 'skills'), source: 'compat' });
   }
 
