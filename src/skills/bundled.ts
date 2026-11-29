@@ -1,27 +1,14 @@
 /**
- * Bundled skills shipped inside the npm package (skills/<name>/ next to
- * the compiled sources). Task 6 of the skills plan registers ppt-master;
- * until then this returns an empty registry so discovery stays green.
+ * Bundled skills shipped inside the npm package: skills/<name>/ next to
+ * the sources. Loaded through the same scanner as every other source —
+ * only the fixed origin differs.
  */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadSkillDir, type SkillEntry } from './skills.js';
 
-export function bundledSkills(): import('./skills.js').SkillEntry[] {
-  // src/skills/ → package root (dist layout differs, resolved at Task 6).
+export async function bundledSkills(): Promise<SkillEntry[]> {
+  // src/skills/ → package root; dist layout keeps the same relative depth.
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../skills');
-  try {
-    // Registered per-directory once bundled content lands.
-    const names: string[] = [];
-    return names.map((name) => ({
-      name,
-      displayName: name,
-      description: '',
-      userInvocable: true,
-      modelInvocable: true,
-      baseDir: path.join(root, name),
-      source: 'bundled' as const,
-    }));
-  } catch {
-    return [];
-  }
+  return await loadSkillDir(root, 'bundled');
 }

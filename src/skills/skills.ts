@@ -49,7 +49,8 @@ function parseBoolean(value: string | undefined, fallback: boolean): boolean {
   return fallback;
 }
 
-async function loadSkillDir(dir: string, source: SkillSource): Promise<SkillEntry[]> {
+/** Scan one skills directory (shared with the bundled registry). */
+export async function loadSkillDir(dir: string, source: SkillSource): Promise<SkillEntry[]> {
   let names: string[];
   try {
     names = (await fs.readdir(dir, { withFileTypes: true }))
@@ -74,11 +75,13 @@ async function loadSkillDir(dir: string, source: SkillSource): Promise<SkillEntr
     const parsed = parseSkillFile(raw);
     if (!parsed) continue;
     const fields = parsed.fields;
-    const fallback = parsed.body
+    const fallback = (parsed.body
       .split('\n')
       .map((line) => line.replace(/^#\s*/, '').trim())
-      .find(Boolean) ?? '';
-    const description = (fields.description?.trim() || fallback).slice(0, DESCRIPTION_FALLBACK_CHARS);
+      .find(Boolean) ?? '').slice(0, DESCRIPTION_FALLBACK_CHARS);
+    // Frontmatter descriptions pass through in full — the listing applies
+    // its own per-entry cap, and bundled entries are exempt even there.
+    const description = fields.description?.trim() || fallback;
     entries.push({
       name,
       displayName: fields.name?.trim() || name,
