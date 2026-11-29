@@ -168,3 +168,46 @@ describe('compact command description', () => {
     expect(compact?.description).toContain('查看上下文预算');
   });
 });
+
+describe('技能命令面', () => {
+  test('resolveSkillCommand 命中/未命中', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const home = mkdtempSync(path.join(os.tmpdir(), 'tc-skillcmd-'));
+    const userDir = path.join(home, 'skills');
+    mkdirSync(path.join(userDir, 'cmdskill'), { recursive: true });
+    writeFileSync(path.join(userDir, 'cmdskill', 'SKILL.md'), '---\ndescription: d\n---\nbody');
+    process.env.TRANSCODE_SKILLS_HOME = userDir;
+    try {
+      const { resolveSkillCommand } = await import('./commands.js');
+      expect((await resolveSkillCommand(process.cwd(), 'cmdskill'))?.name).toBe('cmdskill');
+      expect(await resolveSkillCommand(process.cwd(), 'nope')).toBeUndefined();
+    } finally {
+      delete process.env.TRANSCODE_SKILLS_HOME;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('/skills 输出来源与遮蔽', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const home = mkdtempSync(path.join(os.tmpdir(), 'tc-skillcmd2-'));
+    const userDir = path.join(home, 'skills');
+    mkdirSync(path.join(userDir, 'top'), { recursive: true });
+    writeFileSync(path.join(userDir, 'top', 'SKILL.md'), '---\ndescription: user-level one\n---\nbody');
+    process.env.TRANSCODE_SKILLS_HOME = userDir;
+    try {
+      const { executeCommand, findCommand } = await import('./commands.js');
+      const cmd = findCommand('skills');
+      expect(cmd).toBeTruthy();
+      const result = await executeCommand(cmd!, [], { modelId: 'glmc', setModelId: () => {} });
+      expect(result.output).toContain('top');
+      expect(result.output).toContain('user');
+    } finally {
+      delete process.env.TRANSCODE_SKILLS_HOME;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

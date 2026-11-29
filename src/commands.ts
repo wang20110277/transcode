@@ -132,6 +132,28 @@ const commands: Command[] = [
     }),
   },
   {
+    name: 'skills',
+    description: 'List available skills (name, origin, description)',
+    execute: async () => {
+      const { discoverSkills } = await import('./skills/skills.js');
+      const entries = await discoverSkills(process.cwd());
+      if (entries.length === 0) {
+        return { output: '暂无技能。放置 <name>/SKILL.md 于 ~/.transcode/skills 或 .transcode/skills。' };
+      }
+      const lines = entries.map((entry) => {
+        const flags = [
+          entry.source,
+          entry.shadowedBy ? `被 ${entry.shadowedBy} 遮蔽` : '',
+          entry.userInvocable ? '' : '(不可直调)',
+          entry.modelInvocable ? '' : '(对模型隐藏)',
+        ].filter(Boolean).join(', ');
+        const hint = entry.argumentHint ? ` <${entry.argumentHint}>` : '';
+        return `/${entry.name}${hint} — ${flags}\n    ${entry.description.slice(0, 80)}`;
+      });
+      return { output: `Skills (${entries.length}):\n${lines.join('\n')}` };
+    },
+  },
+  {
     name: 'forget',
     description: 'Delete a user memory (/forget <name>)',
     execute: async (args) => {
@@ -273,4 +295,16 @@ export function getCommands(): Command[] {
 
 export function findCommand(name: string): Command | undefined {
   return commands.find(c => c.name === name);
+}
+
+/** Resolve a user-invocable skill by invocation name (slash direct-call path). */
+export async function resolveSkillCommand(
+  cwd: string,
+  name: string,
+): Promise<import('./skills/skills.js').SkillEntry | undefined> {
+  const { discoverSkills } = await import('./skills/skills.js');
+  const entries = await discoverSkills(cwd);
+  const entry = entries.find((item) => item.name === name && !item.shadowedBy);
+  if (!entry || !entry.userInvocable) return undefined;
+  return entry;
 }

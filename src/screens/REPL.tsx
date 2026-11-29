@@ -1,7 +1,14 @@
 import { Box, Static, Text, useInput, useApp, useStdout } from 'ink';
 import { useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import path from 'node:path';
-import { executeCommand, findCommand, getCommands, type CommandContext } from '../commands.js';
+import {
+  executeCommand,
+  findCommand,
+  getCommands,
+  resolveSkillCommand,
+  type CommandContext,
+} from '../commands.js';
+import { expandSkill } from '../skills/skills.js';
 import {
   getAvailableModels,
   createModel,
@@ -57,6 +64,7 @@ import { applyCompletion, filterFiles, mentionQuery } from './file-completion.js
 import {
   applySlashCompletion,
   filterSlashCommands,
+  type SlashCommand,
   slashQuery,
 } from './slash-completion.js';
 import { resolveSubmitInput } from './submit.js';
@@ -370,12 +378,34 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
     if (busy) setExpansion(null);
   }, [busy]);
   const slashPrefix = phase === 'idle' && !busy ? slashQuery(input) : null;
+  // Skill names join the slash popup (argument-hint as the description
+  // line); discovered once per session — skills rarely change mid-session.
+  const [skillCmds, setSkillCmds] = useState<SlashCommand[]>([]);
+  useEffect(() => {
+    void (async () => {
+      const { discoverSkills } = await import('../skills/skills.js');
+      try {
+        const entries = await discoverSkills(process.cwd());
+        setSkillCmds(
+          entries
+            .filter((entry) => entry.userInvocable && !entry.shadowedBy)
+            .map((entry) => ({
+              name: entry.name,
+              description: entry.argumentHint ?? entry.description,
+            })),
+        );
+      } catch {
+        // completion is best-effort; /name still resolves on submit
+      }
+    })();
+  }, []);
+
   const slashCandidates = useMemo(
     () =>
       slashPrefix !== null && !slashDismissed
-        ? filterSlashCommands(input, getCommands())
+        ? filterSlashCommands(input, [...getCommands(), ...skillCmds])
         : [],
-    [slashPrefix, slashDismissed, input],
+    [slashPrefix, slashDismissed, input, skillCmds],
   );
   useEffect(() => {
     setSlashCursor(0);
@@ -1374,6 +1404,20 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
     }
 
     const cmd = findCommand(cmdName);
+
+    if (!cmd) {
+      // Not a builtin: a user-invocable skill direct call runs the SAME
+      // expansion as the skill tool, as one agent turn (/name → body).
+      const skill = await resolveSkillCommand(process.cwd(), cmdName);
+      if (skill) {
+        commitInput('');
+        setHistoryIndex(-1);
+        setSavedInput('');
+        const expanded = expandSkill(skill, args.length > 0 ? args.join(' ') : undefined);
+        await runChat(expanded, trimmed);
+        return;
+      }
+    }
 
     if (cmd) {
       const result = await executeCommand(cmd, args, ctx);
