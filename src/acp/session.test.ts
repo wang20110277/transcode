@@ -219,3 +219,31 @@ describe('Minor 清账 E 组', () => {
     }
   });
 });
+
+describe('forwardEvent 对 tool_progress 与未知类型的安全', () => {
+  test('tool_progress 静默丢弃,不产生 sendUpdate、不抛', () => {
+    const updates: unknown[] = [];
+    const host: AcpSessionHost = {
+      sendUpdate: (update: never) => updates.push(update),
+      requestPermission: fakeHost.requestPermission,
+    };
+    const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+    const forward = (session as unknown as { forwardEvent(event: never): void }).forwardEvent;
+    expect(() =>
+      forward({ type: 'tool_progress', name: 'bash', tail: 'x' } as never),
+    ).not.toThrow();
+    expect(updates).toHaveLength(0);
+  });
+
+  test('未知事件类型不落入 tool_call_update 兜底(守卫生效)', () => {
+    const updates: unknown[] = [];
+    const host: AcpSessionHost = {
+      sendUpdate: (update: never) => updates.push(update),
+      requestPermission: fakeHost.requestPermission,
+    };
+    const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+    const forward = (session as unknown as { forwardEvent(event: never): void }).forwardEvent;
+    expect(() => forward({ type: 'some_future_event' } as never)).not.toThrow();
+    expect(updates).toHaveLength(0);
+  });
+});

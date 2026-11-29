@@ -29,8 +29,8 @@ export interface ToolContext {
     /** The rule "always allow" would remember; absent when a configured `ask` rule caused the question. */
     alwaysRule?: string;
   }) => Promise<boolean>;
-  /** Event sink for nested agent progress (dispatch_agent forwards here). */
-  emit?: (event: { type: 'tool_call'; [key: string]: unknown }) => void;
+  /** Event sink for nested agent progress and live tool output (bash tail). */
+  emit?: (event: { type: 'tool_call' | 'tool_progress'; [key: string]: unknown }) => void;
   /** Permission mode of the run that owns this context, so nested agents are gated the same way. */
   permissionMode?: PermissionMode;
 }

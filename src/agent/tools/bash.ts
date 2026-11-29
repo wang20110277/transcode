@@ -4,6 +4,7 @@ import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { createProgressEmitter, normalizeTail } from './bash-progress.js';
 import type { AgentTool } from './types.js';
 import type { ToolSession } from './session.js';
 import { isReadOnlyCommand } from './read-only.js';
@@ -454,6 +455,19 @@ export const bashTool: AgentTool = {
       let stderr = '';
       let killedForTimeout = false;
 
+      // Live progress (UI mirror only): combined arrival-order tail,
+      // normalized to terminal \r semantics, throttled to 150ms; the
+      // emitter dies on close so no event lands after the result.
+      let combined = '';
+      const progress = ctx.emit
+        ? createProgressEmitter((tail) => ctx.emit!({ type: 'tool_progress', name: 'bash', tail }))
+        : undefined;
+      const pushProgress = (chunk: Buffer) => {
+        if (!progress) return;
+        combined = (combined + chunk.toString('utf8')).slice(-2000);
+        progress.push(normalizeTail(combined));
+      };
+
       const killTimer = setTimeout(() => {
         killedForTimeout = true;
         killProcessGroup(child.pid, 'SIGTERM');
@@ -468,18 +482,22 @@ export const bashTool: AgentTool = {
 
       child.stdout.on('data', (chunk: Buffer) => {
         if (stdout.length < MAX_BASH_OUTPUT * 3) stdout += chunk.toString('utf8');
+        pushProgress(chunk);
       });
       child.stderr.on('data', (chunk: Buffer) => {
         if (stderr.length < MAX_BASH_OUTPUT * 3) stderr += chunk.toString('utf8');
+        pushProgress(chunk);
       });
 
       child.on('error', (error) => {
+        progress?.cancel();
         clearTimeout(killTimer);
         ctx.signal?.removeEventListener('abort', onAbort);
         resolve(`Failed to start command: ${error.message}`);
       });
 
       child.on('close', (code, signal) => {
+        progress?.cancel();
         clearTimeout(killTimer);
         ctx.signal?.removeEventListener('abort', onAbort);
 

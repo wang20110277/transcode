@@ -32,6 +32,12 @@ export type AgentEvent =
   | { type: 'thought'; text: string }
   | { type: 'max_turns_reached'; maxTurns: number }
   | {
+      /** Live output tail of the currently running bash command (UI mirror only). */
+      type: 'tool_progress';
+      name: string;
+      tail: string;
+    }
+  | {
       type: 'tool_call';
       toolCallId: string;
       name: string;
@@ -586,7 +592,10 @@ export async function runAgentLoop(
                 session: toolSession,
                 requestPermission: options.requestPermission,
                 permissionMode,
-                emit: options.onEvent as (event: { type: 'tool_call' }) => void,
+                emit: options.onEvent as (event: {
+                  type: 'tool_call' | 'tool_progress';
+                  [key: string]: unknown;
+                }) => void,
               })
             : { ok: false, output: 'Permission denied by the client.' };
 

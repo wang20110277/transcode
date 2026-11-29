@@ -172,3 +172,32 @@ describe('bash tool', () => {
     expect(session.cwd).toBe(realpathSync(dir));
   });
 });
+
+describe('bash tool_progress 实时进度', () => {
+  test('分阶段输出产生节流事件,\\r 已归一,事件止于 resolve 前', async () => {
+    const session = createToolSession(workspace());
+    const events: Array<{ type: string; tail: string }> = [];
+    const output = await bashTool.execute(
+      { command: "printf 'x\\rY\\n'; sleep 0.25; echo b" },
+      { cwd: session.cwd, session, emit: (event) => events.push(event as never) },
+    );
+    expect(output).toContain('Y');
+    const tails = events.filter((e) => e.type === 'tool_progress').map((e) => e.tail);
+    expect(tails.length).toBeGreaterThanOrEqual(2);
+    expect(tails[0]).toContain('Y');
+    expect(tails[0]).not.toContain('\r');
+    expect(tails[tails.length - 1]).toContain('b');
+    // 事件全部先于 execute 的 resolve:尾值即终态
+    expect(tails[tails.length - 1]).not.toContain('[exit]');
+  });
+
+  test('静默命令零发射', async () => {
+    const session = createToolSession(workspace());
+    const events: Array<{ type: string }> = [];
+    await bashTool.execute(
+      { command: 'sleep 0.3' },
+      { cwd: session.cwd, session, emit: (event) => events.push(event as never) },
+    );
+    expect(events.filter((e) => e.type === 'tool_progress')).toHaveLength(0);
+  });
+});

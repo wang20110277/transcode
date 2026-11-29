@@ -342,6 +342,9 @@ export class AcpSession {
   }
 
   private forwardEvent(event: AgentEvent): void {
+    // Live bash output has no protocol counterpart (yet) — UI-local only.
+    if (event.type === 'tool_progress') return;
+
     if (event.type === 'text') {
       this.host.sendUpdate(this.id, {
         sessionUpdate: 'agent_message_chunk',
@@ -381,6 +384,10 @@ export class AcpSession {
       });
       return;
     }
+
+    // Guarded fall-through: ONLY tool_result reaches here — an unknown future
+    // event type must not be misread as one (event.output would be undefined).
+    if (event.type !== 'tool_result') return;
 
     const output =
       event.output.length > MAX_TOOL_OUTPUT_IN_UPDATE
