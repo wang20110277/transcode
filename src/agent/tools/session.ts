@@ -34,6 +34,8 @@ export interface ToolSession {
   injectedSubdirs: Set<string>;
   /** Directories probed note-less this session (negative cache, #12). */
   checkedSubdirs: Set<string>;
+  /** Skills whose body the skill tool already loaded this session. */
+  loadedSkills: Set<string>;
   /** Current task list, owned by the todo_write tool. */
   todos: TodoItem[];
   /** Background shell tasks (bash run_in_background), keyed by id. */
@@ -48,6 +50,7 @@ export function createToolSession(rootCwd: string): ToolSession {
     readFileState: new Set<string>(),
     injectedSubdirs: new Set<string>(),
     checkedSubdirs: new Set<string>(),
+    loadedSkills: new Set<string>(),
     todos: [],
     bgTasks: new Map(),
   };
