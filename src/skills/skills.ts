@@ -1,0 +1,179 @@
+/**
+ * Skill discovery and expansion (spec: docs/superpowers/specs/2026-11-29-skills-design.md).
+ *
+ * Directory-form skills (<name>/SKILL.md) are scanned bundled → user →
+ * project → compat (.claude/.agents), first match wins by name and later
+ * duplicates are reported as shadowed. Expansion prepends the base-dir
+ * header and substitutes ${SKILL_DIR}/$ARGUMENTS/$1..$N — the body rides
+ * the tool-result channel, never the system prompt.
+ */
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { contextAncestors, gitRootOf } from '../agent/context-files.js';
+import { parseSkillFile } from './frontmatter.js';
+
+export type SkillSource = 'bundled' | 'user' | 'project' | 'compat';
+
+export interface SkillEntry {
+  /** Invocation name = directory name. */
+  name: string;
+  displayName: string;
+  description: string;
+  whenToUse?: string;
+  argumentHint?: string;
+  userInvocable: boolean;
+  modelInvocable: boolean;
+  baseDir: string;
+  source: SkillSource;
+  /** Name of the entry that won this name (shadowed duplicates only). */
+  shadowedBy?: string;
+}
+
+const BODY_MAX_CHARS = 16_000;
+const DESCRIPTION_FALLBACK_CHARS = 100;
+
+/** Invocation-name rules: non-empty, single token, no separators, not reserved. */
+export function isValidSkillName(name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed || trimmed === '.' || trimmed === '..' || trimmed === 'skills') return false;
+  if (trimmed.includes('/') || trimmed.includes('\\')) return false;
+  if (/\s/.test(trimmed)) return false;
+  return true;
+}
+
+function parseBoolean(value: string | undefined, fallback: boolean): boolean {
+  if (value === undefined) return fallback;
+  const lowered = value.trim().toLowerCase();
+  if (lowered === 'true' || lowered === 'yes' || lowered === '1') return true;
+  if (lowered === 'false' || lowered === 'no' || lowered === '0') return false;
+  return fallback;
+}
+
+async function loadSkillDir(dir: string, source: SkillSource): Promise<SkillEntry[]> {
+  let names: string[];
+  try {
+    names = (await fs.readdir(dir, { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+  const entries: SkillEntry[] = [];
+  for (const name of names.sort()) {
+    if (!isValidSkillName(name)) {
+      process.stderr.write(`[transcode] skipping invalid skill directory name: ${name}\n`);
+      continue;
+    }
+    const baseDir = path.join(dir, name);
+    let raw: string;
+    try {
+      raw = await fs.readFile(path.join(baseDir, 'SKILL.md'), 'utf8');
+    } catch {
+      continue; // no SKILL.md — not a skill
+    }
+    const parsed = parseSkillFile(raw);
+    if (!parsed) continue;
+    const fields = parsed.fields;
+    const fallback = parsed.body
+      .split('\n')
+      .map((line) => line.replace(/^#\s*/, '').trim())
+      .find(Boolean) ?? '';
+    const description = (fields.description?.trim() || fallback).slice(0, DESCRIPTION_FALLBACK_CHARS);
+    entries.push({
+      name,
+      displayName: fields.name?.trim() || name,
+      description,
+      ...(fields.when_to_use?.trim() ? { whenToUse: fields.when_to_use.trim() } : {}),
+      ...(fields['argument-hint']?.trim()
+        ? { argumentHint: fields['argument-hint'].trim() }
+        : {}),
+      userInvocable: parseBoolean(fields['user-invocable'], true),
+      modelInvocable: !parseBoolean(fields['disable-model-invocation'], false),
+      baseDir,
+      source,
+    });
+  }
+  return entries;
+}
+
+function userSkillsRoot(): string {
+  return process.env.TRANSCODE_SKILLS_HOME ?? path.join(process.env.HOME ?? '~', '.transcode', 'skills');
+}
+
+/**
+ * All skills visible at `cwd`, winner-first per name; duplicates of a
+ * winning name carry `shadowedBy`. Order: bundled → user → project
+ * (.transcode/skills, deepest ancestor first) → compat (.claude/skills,
+ * .agents/skills on the same walk).
+ */
+export async function discoverSkills(
+  cwd: string,
+  bundled: SkillEntry[] = [],
+): Promise<SkillEntry[]> {
+  const gitRoot = await gitRootOf(cwd);
+  const ancestors = await contextAncestors(cwd, gitRoot); // nearest → root
+
+  const scanDirs: Array<{ dir: string; source: SkillSource }> = [
+    { dir: userSkillsRoot(), source: 'user' },
+  ];
+  for (const dir of [...ancestors].reverse()) {
+    scanDirs.push({ dir: path.join(dir, '.transcode', 'skills'), source: 'project' });
+  }
+  for (const dir of [...ancestors].reverse()) {
+    scanDirs.push({ dir: path.join(dir, '.claude', 'skills'), source: 'compat' });
+    scanDirs.push({ dir: path.join(dir, '.agents', 'skills'), source: 'compat' });
+  }
+
+  const tiers: SkillEntry[][] = [bundled];
+  for (const { dir, source } of scanDirs) {
+    tiers.push(await loadSkillDir(dir, source));
+  }
+
+  const winners = new Map<string, SkillEntry>();
+  const all: SkillEntry[] = [];
+  for (const tier of tiers) {
+    for (const entry of tier) {
+      if (winners.has(entry.name)) {
+        all.push({ ...entry, shadowedBy: winners.get(entry.name)!.name });
+      } else {
+        winners.set(entry.name, entry);
+        all.push(entry);
+      }
+    }
+  }
+  return all;
+}
+
+/**
+ * The on-demand body: base-dir header + substituted content. The
+ * ${SKILL_DIR} placeholder gives bash/read_file an absolute anchor;
+ * $ARGUMENTS/$1..$N carry invocation args; args without a placeholder
+ * append as a trailing ARGUMENTS line.
+ */
+export function expandSkill(entry: SkillEntry, args?: string): string {
+  let body = '';
+  try {
+    // Bundled entries may carry a preloaded body; disk is the source of truth.
+    body = require('node:fs').readFileSync(path.join(entry.baseDir, 'SKILL.md'), 'utf8');
+  } catch {
+    body = '';
+  }
+  const parsed = parseSkillFile(body);
+  let content = parsed?.body ?? body;
+
+  const positional = (args ?? '').split(/\s+/).filter(Boolean);
+  content = content.replaceAll('${SKILL_DIR}', entry.baseDir);
+  content = content.replaceAll('$ARGUMENTS', args ?? '');
+  for (let i = 1; i <= 9; i++) {
+    content = content.replaceAll(`$${i}`, positional[i - 1] ?? '');
+  }
+  const hasPlaceholder =
+    body.includes('$ARGUMENTS') || /\$[1-9]/.test(body.replace('$ARGUMENTS', ''));
+  if (!hasPlaceholder && args && args.trim()) {
+    content += `\n\nARGUMENTS: ${args}`;
+  }
+  if (content.length > BODY_MAX_CHARS) {
+    content = `${content.slice(0, BODY_MAX_CHARS)}\n... (skill body truncated)`;
+  }
+  return `Base directory for this skill: ${entry.baseDir}\n\n${content}`;
+}

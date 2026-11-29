@@ -1,0 +1,131 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { discoverSkills, expandSkill, isValidSkillName, type SkillEntry } from './skills.js';
+
+let home: string;
+let workspace: string;
+
+beforeEach(() => {
+  home = mkdtempSync(path.join(tmpdir(), 'tc-skills-home-'));
+  workspace = mkdtempSync(path.join(tmpdir(), 'tc-skills-ws-'));
+  process.env.TRANSCODE_SKILLS_HOME = path.join(home, 'skills');
+  mkdirSync(process.env.TRANSCODE_SKILLS_HOME, { recursive: true });
+});
+
+afterEach(() => {
+  delete process.env.TRANSCODE_SKILLS_HOME;
+  rmSync(home, { recursive: true, force: true });
+  rmSync(workspace, { recursive: true, force: true });
+});
+
+function putSkill(root: string, name: string, frontmatter: string, body = 'body of ' + name): void {
+  mkdirSync(path.join(root, name), { recursive: true });
+  writeFileSync(path.join(root, name, 'SKILL.md'), `---\n${frontmatter}\n---\n\n${body}`);
+}
+
+function bundled(name: string, baseDir: string): SkillEntry {
+  return {
+    name,
+    displayName: name,
+    description: 'bundled ' + name,
+    userInvocable: true,
+    modelInvocable: true,
+    baseDir,
+    source: 'bundled',
+  };
+}
+
+describe('discoverSkills', () => {
+  test('四级顺序与遮蔽标注', async () => {
+    const userDir = process.env.TRANSCODE_SKILLS_HOME!;
+    const projectDir = path.join(workspace, '.transcode', 'skills');
+    const compatDir = path.join(workspace, '.claude', 'skills');
+    for (const dir of [userDir, projectDir, compatDir]) putSkill(dir, 'dup', 'description: ' + dir);
+    mkdirSync(path.join(home, 'bundled-dup'), { recursive: true });
+
+    const found = await discoverSkills(workspace, [bundled('dup', path.join(home, 'bundled-dup'))]);
+    const dup = found.filter((entry) => entry.name === 'dup');
+    expect(dup).toHaveLength(4);
+    expect(dup[0]!.source).toBe('bundled');
+    expect(dup[1]!.source).toBe('user');
+    expect(dup[1]!.shadowedBy).toBe('dup');
+    expect(dup.find((e) => e.source === 'project')?.shadowedBy).toBe('dup');
+    expect(dup.find((e) => e.source === 'compat')?.shadowedBy).toBe('dup');
+  });
+
+  test('非法名字目录跳过;松散 md 忽略', async () => {
+    const userDir = process.env.TRANSCODE_SKILLS_HOME!;
+    mkdirSync(path.join(userDir, 'has space'), { recursive: true });
+    writeFileSync(path.join(userDir, 'has space', 'SKILL.md'), '---\ndescription: x\n---\nbody');
+    mkdirSync(path.join(userDir, 'ok-skill'), { recursive: true });
+    writeFileSync(path.join(userDir, 'ok-skill', 'SKILL.md'), '---\ndescription: ok\n---\nbody');
+    writeFileSync(path.join(userDir, 'loose.md'), '---\ndescription: loose\n---\nbody');
+    expect(isValidSkillName('has space')).toBe(false);
+    expect(isValidSkillName('skills')).toBe(false);
+    expect(isValidSkillName('a/b')).toBe(false);
+    expect(isValidSkillName('fine')).toBe(true);
+    const found = await discoverSkills(workspace);
+    expect(found.map((entry) => entry.name)).toEqual(['ok-skill']);
+  });
+
+  test('description 缺省回退正文首行截 100;布尔开关解析', async () => {
+    const userDir = process.env.TRANSCODE_SKILLS_HOME!;
+    putSkill(userDir, 'nodesc', 'user-invocable: false\ndisable-model-invocation: true', '# First heading line');
+    putSkill(userDir, 'flagged', 'description: d\nuser-invocable: true');
+    const found = await discoverSkills(workspace);
+    const nodesc = found.find((entry) => entry.name === 'nodesc')!;
+    expect(nodesc.description.startsWith('First heading line')).toBe(true);
+    expect(nodesc.userInvocable).toBe(false);
+    expect(nodesc.modelInvocable).toBe(false);
+    expect(found.find((entry) => entry.name === 'flagged')!.userInvocable).toBe(true);
+  });
+});
+
+describe('expandSkill', () => {
+  test('三种参数形态与 ${SKILL_DIR} 替换', async () => {
+    const dir = path.join(process.env.TRANSCODE_SKILLS_HOME!, 'sk');
+    putSkill(process.env.TRANSCODE_SKILLS_HOME!, 'sk', 'description: d');
+    const entry = (await discoverSkills(workspace)).find((e) => e.name === 'sk')!;
+    expect(entry.baseDir).toBe(dir);
+    // 手工构造带占位正文驱动替换
+    writeFileSync(
+      path.join(dir, 'SKILL.md'),
+      '---\ndescription: d\n---\npath=${SKILL_DIR}\nall=$ARGUMENTS\nfirst=$1 second=$2\nplain line',
+    );
+    const reloaded = (await discoverSkills(workspace)).find((e) => e.name === 'sk')!;
+    const out = expandSkill(reloaded, 'a b  c');
+    expect(out.startsWith(`Base directory for this skill: ${dir}`)).toBe(true);
+    expect(out).toContain(`path=${dir}`);
+    expect(out).toContain('all=a b  c');
+    expect(out).toContain('first=a second=b');
+  });
+
+  test('无占位有 args 尾附;16K 截断标注', () => {
+    const dir = path.join(home, 'plain');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'SKILL.md'), '---\ndescription: d\n---\nno placeholder here');
+    const entry: SkillEntry = {
+      name: 'plain',
+      displayName: 'plain',
+      description: 'd',
+      userInvocable: true,
+      modelInvocable: true,
+      baseDir: dir,
+      source: 'user',
+    };
+    expect(expandSkill(entry, 'extra args')).toContain('ARGUMENTS: extra args');
+
+    const bigDir = path.join(home, 'big');
+    mkdirSync(bigDir, { recursive: true });
+    writeFileSync(
+      path.join(bigDir, 'SKILL.md'),
+      `---\ndescription: d\n---\n${'x'.repeat(20_000)}`,
+    );
+    const big: SkillEntry = { ...entry, name: 'big', baseDir: bigDir };
+    const out = expandSkill(big);
+    expect(out.length).toBeLessThan(17_500);
+    expect(out).toContain('(skill body truncated)');
+  });
+});
