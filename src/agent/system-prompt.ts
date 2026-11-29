@@ -4,6 +4,7 @@ import { loadConfig } from '../config.js';
 import { normalizeWebSearchConfig } from '../provider/web-search.js';
 import { loadHierarchyContext } from './context-files.js';
 import { discoverSkills } from '../skills/skills.js';
+import { discoverAgentFiles } from '../custom/agents.js';
 
 /** Prompt behind /init: agent analyzes the project and writes TRANS.md. */
 export const INIT_PROMPT = `Analyze this project and create a TRANS.md file at the workspace root that records the project background and working rules, like CLAUDE.md does for Claude Code.
@@ -32,10 +33,18 @@ export interface ProjectContext {
     shadowedBy?: string;
     source: string;
   }>;
+  /** File-defined sub-agents; only winners list in the prompt. */
+  subagents?: Array<{
+    name: string;
+    description: string;
+    shadowedBy?: string;
+  }>;
 }
 
 const SKILL_LISTING_BUDGET = 8_000;
 const SKILL_ENTRY_MAX = 250;
+const AGENT_LISTING_BUDGET = 4_000;
+const AGENT_ENTRY_MAX = 200;
 
 /** `## Skills` listing lines within the budget; bundled entries ride free. */
 function skillLines(
@@ -67,6 +76,29 @@ function skillLines(
     listed++;
   }
   const total = skills.filter((s) => !s.shadowedBy).length;
+  return { lines, omitted: Math.max(0, total - listed) };
+}
+
+/** `## Sub-agents` listing lines within the budget (mirrors skillLines, no bundled tier). */
+function agentLines(
+  subagents: NonNullable<ProjectContext['subagents']>,
+): { lines: string[]; omitted: number } {
+  const lines: string[] = [];
+  let budget = AGENT_LISTING_BUDGET;
+  let stopped = false;
+  let listed = 0;
+  for (const agent of subagents) {
+    if (agent.shadowedBy) continue;
+    const line = `- ${agent.name}: ${agent.description.slice(0, AGENT_ENTRY_MAX)}`;
+    if (stopped || line.length > budget) {
+      stopped = true;
+      continue;
+    }
+    budget -= line.length;
+    lines.push(line);
+    listed++;
+  }
+  const total = subagents.filter((a) => !a.shadowedBy).length;
   return { lines, omitted: Math.max(0, total - listed) };
 }
 
@@ -122,13 +154,14 @@ async function gitBranch(cwd: string): Promise<string | undefined> {
 export async function loadProjectContext(cwd: string): Promise<ProjectContext> {
   // Parallel (#13): the hierarchy walk, the git branch probe and user
   // memory are independent — ACP rebuilds this every prompt.
-  const [projectFiles, branch, userMemory, skills] = await Promise.all([
+  const [projectFiles, branch, userMemory, skills, subagents] = await Promise.all([
     loadHierarchyContext(cwd),
     gitBranch(cwd),
     loadUserMemory(),
     discoverSkills(cwd),
+    discoverAgentFiles(cwd),
   ]);
-  return { cwd, gitBranch: branch, projectFiles, userMemory, skills };
+  return { cwd, gitBranch: branch, projectFiles, userMemory, skills, subagents };
 }
 
 export function buildSystemPrompt(
@@ -213,6 +246,20 @@ export function buildSystemPrompt(
       );
       sections.push(...lines);
       if (omitted > 0) sections.push(`(${omitted} skills omitted — /skills lists all)`);
+    }
+  }
+
+  if (context.subagents?.length) {
+    const { lines, omitted } = agentLines(context.subagents);
+    if (lines.length > 0) {
+      sections.push(
+        '',
+        '## Sub-agents',
+        'File-defined sub-agents, dispatchable via dispatch_agent({role: "<name>", task}) —',
+        'the sub-agent runs its own tool loop and returns a final report.',
+      );
+      sections.push(...lines);
+      if (omitted > 0) sections.push(`(${omitted} sub-agents omitted)`);
     }
   }
 

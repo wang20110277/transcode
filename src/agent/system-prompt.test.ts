@@ -260,3 +260,67 @@ describe('系统提示 Skills 列表节', () => {
     expect(withBundled).toContain('b'.repeat(250)); // 单条也不截断
   });
 });
+
+describe('系统提示 Sub-agents 节', () => {
+  const agent = (name: string, description: string, shadowedBy?: string) => ({
+    name,
+    description,
+    ...(shadowedBy ? { shadowedBy } : {}),
+  });
+
+  test('有胜者条目 → 节存在且含列表行与派发引导', () => {
+    const prompt = buildSystemPrompt({
+      cwd: '/tmp',
+      projectFiles: [],
+      subagents: [agent('auditor', '审查代码变更的安全与质量风险')],
+    });
+    expect(prompt).toContain('## Sub-agents');
+    expect(prompt).toContain('- auditor: 审查代码变更的安全与质量风险');
+    expect(prompt).toContain('dispatch_agent({role: "<name>", task})');
+  });
+
+  test('描述截 200', () => {
+    const prompt = buildSystemPrompt({
+      cwd: '/tmp',
+      projectFiles: [],
+      subagents: [agent('long', 'x'.repeat(300))],
+    });
+    expect(prompt).toContain('x'.repeat(200));
+    expect(prompt).not.toContain('x'.repeat(201));
+  });
+
+  test('超 4K 预算尾部省略并标注', () => {
+    const many = Array.from({ length: 300 }, (_, i) => agent(`a${i}`, 'd'.repeat(100)));
+    const prompt = buildSystemPrompt({ cwd: '/tmp', projectFiles: [], subagents: many });
+    expect(prompt).toContain('sub-agents omitted');
+    expect(prompt).not.toContain('a299:');
+  });
+
+  test('空或全遮蔽 → 无该节', () => {
+    const none = buildSystemPrompt({ cwd: '/tmp', projectFiles: [], subagents: [] });
+    expect(none).not.toContain('## Sub-agents');
+    const allShadowed = buildSystemPrompt({
+      cwd: '/tmp',
+      projectFiles: [],
+      subagents: [agent('a', 'd', 'a')],
+    });
+    expect(allShadowed).not.toContain('## Sub-agents');
+  });
+
+  test('loadProjectContext 装载 subagents(env 指向 tmp)', async () => {
+    const home = await fs.mkdtemp(path.join(tmpdir(), 'tc-prompt-agents-'));
+    process.env.TRANSCODE_AGENT_FILES_HOME = path.join(home, 'agents');
+    try {
+      await fs.mkdir(process.env.TRANSCODE_AGENT_FILES_HOME, { recursive: true });
+      await fs.writeFile(
+        path.join(process.env.TRANSCODE_AGENT_FILES_HOME, 'reviewer.md'),
+        '---\ndescription: 审查员\n---\n你是审查员。',
+      );
+      const context = await loadProjectContext('/tmp');
+      expect(context.subagents?.find((a) => a.name === 'reviewer')?.description).toBe('审查员');
+    } finally {
+      delete process.env.TRANSCODE_AGENT_FILES_HOME;
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+});
