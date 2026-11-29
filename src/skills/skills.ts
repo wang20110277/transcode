@@ -200,10 +200,12 @@ export async function discoverSkills(
     { dir: compatHomeDir('claude'), source: 'compat' },
     { dir: compatHomeDir('codex'), source: 'compat' },
   ];
-  for (const dir of [...ancestors].reverse()) {
+  // Natural (nearest-first) order: the tier closest to cwd wins a name,
+  // matching the design docs' deepest-first rule (context files do the same).
+  for (const dir of ancestors) {
     scanDirs.push({ dir: path.join(dir, '.transcode', 'skills'), source: 'project' });
   }
-  for (const dir of [...ancestors].reverse()) {
+  for (const dir of ancestors) {
     scanDirs.push({ dir: path.join(dir, '.claude', 'skills'), source: 'compat' });
     scanDirs.push({ dir: path.join(dir, '.codex', 'skills'), source: 'compat' });
     scanDirs.push({ dir: path.join(dir, '.agents', 'skills'), source: 'compat' });

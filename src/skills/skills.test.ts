@@ -68,6 +68,19 @@ describe('discoverSkills', () => {
     expect(dup.find((e) => e.source === 'compat')?.shadowedBy).toBe('dup');
   });
 
+  test('项目层就近优先(git 根不遮蔽更近层)', async () => {
+    const deep = path.join(workspace, 'a', 'b');
+    putSkill(path.join(workspace, '.transcode', 'skills'), 'dup', 'description: ROOT');
+    putSkill(path.join(deep, '.transcode', 'skills'), 'dup', 'description: DEEP');
+    const found = await discoverSkills(deep, []);
+    const dup = found.filter((e) => e.name === 'dup');
+    expect(dup).toHaveLength(2);
+    expect(dup.find((e) => !e.shadowedBy)!.baseDir).toContain(path.join('a', 'b'));
+    expect(
+      dup.find((e) => e.source === 'project' && e.baseDir.includes(path.join(workspace, '.transcode')))!.shadowedBy,
+    ).toBe('dup');
+  });
+
   test('非法名字目录跳过;松散 md 忽略', async () => {
     const userDir = process.env.TRANSCODE_SKILLS_HOME!;
     mkdirSync(path.join(userDir, 'has space'), { recursive: true });
