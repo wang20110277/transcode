@@ -26,6 +26,28 @@ describe('renderToolTail', () => {
     expect(view.frameRows).toBe(3);
   });
 
+  test('超宽单行被帽住:visible 尾部截断,frameRows ≤ 6', () => {
+    const wide = 'x'.repeat(2000); // 76 列 → ~27 屏行
+    const view = renderToolTail(wide, 80);
+    expect(view.frameRows).toBeLessThanOrEqual(6);
+    expect(view.visible.length).toBeLessThanOrEqual(6 * 76);
+    // 终端语义:超宽行显示其尾部
+    expect(view.visible.endsWith('x')).toBe(true);
+    expect(view.visible.startsWith('xxxxx')).toBe(true);
+  });
+
+  test('CJK 超宽单行同样受帽', () => {
+    const wide = '汉'.repeat(400); // 800 显示列 → ~11 屏行
+    const view = renderToolTail(wide, 80);
+    expect(view.frameRows).toBeLessThanOrEqual(6);
+  });
+
+  test('多行且首行超宽:整体仍 ≤ 6', () => {
+    const tail = `${'y'.repeat(600)}\nl2\nl3`;
+    const view = renderToolTail(tail, 80);
+    expect(view.frameRows).toBeLessThanOrEqual(6);
+  });
+
   test('空 tail 空 view', () => {
     expect(renderToolTail('', 80)).toEqual({ header: undefined, visible: '', hidden: 0, frameRows: 0 });
   });
