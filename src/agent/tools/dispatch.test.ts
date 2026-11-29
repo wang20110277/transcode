@@ -275,4 +275,37 @@ describe('dispatch_agent 文件式角色', () => {
       tool.execute({ role: 'ghost', task: 'x' }, { cwd: '/tmp', session }),
     ).rejects.toThrow(/Unknown role "ghost".*(\/route|agent file).*(\/route|agent file)/s);
   });
+
+  test('文件角色的上下文预算按其 model 解析(不是父会话/默认)', async () => {
+    writeFileSync(
+      path.join(configDir, 'config.json'),
+      JSON.stringify({ autoCompact: { byModel: { glmc: 30000 } } }),
+    );
+    putAgentFile(
+      'budgeted.md',
+      '---\ndescription: d\nmodel: glmc\ntools: read_file\n---\n正文',
+    );
+    const tool = fileTool();
+    const session = createToolSession('/tmp');
+    await tool.execute({ role: 'budgeted', task: 'x' }, { cwd: '/tmp', session });
+    expect(runs[0]!.contextTokens).toBe(30000);
+  });
+
+  test('model 写错时错误含角色名与文件路径', async () => {
+    putAgentFile(
+      'badmodel.md',
+      '---\ndescription: d\nmodel: nosuchprovider:whatever\n---\n正文',
+    );
+    const tool = createDispatchAgentTool({
+      runLoop: runLoopStub,
+      tools: pool,
+      model: () => {
+        throw new Error('Missing API key for nosuchprovider (nosuchprovider:whatever)');
+      },
+    });
+    const session = createToolSession('/tmp');
+    await expect(
+      tool.execute({ role: 'badmodel', task: 'x' }, { cwd: '/tmp', session }),
+    ).rejects.toThrow(/badmodel.*badmodel\.md|badmodel\.md.*badmodel/s);
+  });
 });

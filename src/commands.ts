@@ -154,6 +154,11 @@ const commands: Command[] = [
         const flags = [
           sourceLabels[entry.source],
           entry.shadowedBy ? `被 ${entry.shadowedBy} 遮蔽` : '',
+          // A builtin always outranks a same-named command at dispatch —
+          // the listing says so (acceptance: 内置赢,列表标注遮蔽).
+          getCommands().some((builtin) => builtin.name === entry.name)
+            ? '被内置命令遮蔽'
+            : '',
         ]
           .filter(Boolean)
           .join(', ');

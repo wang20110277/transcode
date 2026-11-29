@@ -164,19 +164,31 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
 
       const systemPrompt = agentFile ? fileRolePrompt(agentFile) : SUBAGENT_REPORT_CONTRACT;
 
-      const model =
-        typeof deps.model === 'function'
-          ? deps.model(spec)
-          : deps.model
-            ? deps.model
-            : createModel(spec).model;
+      let model: BaseChatModel;
+      try {
+        model =
+          typeof deps.model === 'function'
+            ? deps.model(spec)
+            : deps.model
+              ? deps.model
+              : createModel(spec).model;
+      } catch (error) {
+        if (!agentFile) throw error;
+        // A file role's spec error must name the role and the file to fix
+        // (spec acceptance: model 写错 → 报错含角色名); a bare provider
+        // error gives the model nothing to correct.
+        throw new Error(
+          `Role "${role}" (agent file ${agentFile.filePath}): ${(error as Error).message}`,
+        );
+      }
 
       const envTurns = Number(process.env.TRANSCODE_SUBAGENT_MAX_TURNS);
       const maxTurns = Number.isFinite(envTurns) && envTurns > 0 ? envTurns : 25;
 
-      // The sub-agent may run a DIFFERENT model (role profile) with its own
-      // window — resolve its budget, not the parent's (spec ruling #2).
-      const budget = resolveContextTokens(profile);
+      // The sub-agent may run a DIFFERENT model (routed profile or the file
+      // role's own spec) with its own window — resolve its budget, not the
+      // parent's (spec ruling #2). `spec` is what the model actually runs.
+      const budget = resolveContextTokens(spec);
       const result = await runLoop!({
         model,
         cwd: ctx.session.cwd,

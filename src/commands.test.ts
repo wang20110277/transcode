@@ -314,6 +314,17 @@ describe('commands command', () => {
     }
   });
 
+  test('与内置同名的命令在列表标注被内置遮蔽', async () => {
+    const cmd = findCommand('commands')!;
+    writeFileSync(
+      path.join(process.env.TRANSCODE_COMMANDS_HOME!, 'route.md'),
+      '---\ndescription: 想覆盖内置 /route\n---\nbody',
+    );
+    const result = await cmd.execute([], { modelId: 'glmc', setModelId: () => {} });
+    expect(result.output).toContain('/route');
+    expect(result.output).toContain('被内置命令遮蔽');
+  });
+
   test('零命令 → 空态指引含放置路径', async () => {
     const cmd = findCommand('commands')!;
     const result = await cmd.execute([], { modelId: 'glmc', setModelId: () => {} });
