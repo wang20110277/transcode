@@ -13,8 +13,7 @@
     "src",
     "dist",
     "docs",
-    "README.md",
-    "skills"
+    "README.md"
   ],
   "bin": {
     "transcode": "./dist/cli.js"

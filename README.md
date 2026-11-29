@@ -409,4 +409,4 @@ scripts/           构建、版本同步与 ACP 冒烟脚本
 
 目录式技能(`<name>/SKILL.md`),渐进加载:系统提示只列名称+描述,模型判断任务匹配后经 `skill` 工具按需载入正文;也可 `/<技能名> 参数` 直接调用(与工具同一展开路径)。发现顺序:内置 > `~/.transcode/skills` > `.transcode/skills`(向上至 git 根)> 兼容 `.claude/skills`、`.agents/skills`;同名先到先得。frontmatter 支持 `name`/`description`/`when_to_use`/`argument-hint`/`user-invocable`/`disable-model-invocation`,未知键忽略;正文可 `${SKILL_DIR}`、`$ARGUMENTS`、`$1..$N` 占位。
 
-**内置技能:ppt-master**(`pip install ppt-master-cli` 后可用)——多格式文档转 SVG 演示页并导出 PPTX;全量 tabler 图标集可克隆 ppt-master-skill 并设 `PPM_SKILL_DIR`。
+**安装外部技能**:`/skills install <目录|SKILL.md 路径|git URL> [--project]`——自动识别来源内按任意常见布局(Claude 布局/`skills/*`/根目录)的技能并拷入共享的 `~/.agents/skills/`(其他 agent 装的也能直接用,反之亦然);会话里说「把 X 装成技能」同样生效(skill_install 工具,受权限确认)。
