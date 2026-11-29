@@ -12,10 +12,15 @@ beforeEach(() => {
   workspace = mkdtempSync(path.join(tmpdir(), 'tc-skills-ws-'));
   process.env.TRANSCODE_SKILLS_HOME = path.join(home, 'skills');
   mkdirSync(process.env.TRANSCODE_SKILLS_HOME, { recursive: true });
+  // Pin BOTH user-level roots: the machine's real ~/.agents/skills must
+  // not leak into isolation tests.
+  process.env.TRANSCODE_AGENTS_HOME = path.join(home, 'agents-empty');
+  mkdirSync(process.env.TRANSCODE_AGENTS_HOME, { recursive: true });
 });
 
 afterEach(() => {
   delete process.env.TRANSCODE_SKILLS_HOME;
+  delete process.env.TRANSCODE_AGENTS_HOME;
   rmSync(home, { recursive: true, force: true });
   rmSync(workspace, { recursive: true, force: true });
 });
@@ -136,5 +141,22 @@ describe('discoverSkills 捆绑默认', () => {
     expect(auto.some((entry) => entry.source === 'bundled')).toBe(true);
     const isolated = await discoverSkills(workspace, null);
     expect(isolated.some((entry) => entry.source === 'bundled')).toBe(false);
+  });
+});
+
+describe('用户级 .agents/skills 复用', () => {
+  test('已有 .agents/skills 存量直接可检索,无需重装', async () => {
+    const agentsHome = path.join(home, 'agents-home');
+    process.env.TRANSCODE_AGENTS_HOME = path.join(agentsHome, '.agents', 'skills');
+    const { mkdirSync: md, writeFileSync: wf } = await import('node:fs');
+    md(process.env.TRANSCODE_AGENTS_HOME, { recursive: true });
+    md(path.join(process.env.TRANSCODE_AGENTS_HOME!, 'shared-tool'), { recursive: true });
+    wf(path.join(process.env.TRANSCODE_AGENTS_HOME!, 'shared-tool', 'SKILL.md'), '---\ndescription: from another agent\n---\nbody');
+    try {
+      const found = await discoverSkills(workspace, null);
+      expect(found.some((entry) => entry.name === 'shared-tool' && entry.source === 'user')).toBe(true);
+    } finally {
+      delete process.env.TRANSCODE_AGENTS_HOME;
+    }
   });
 });

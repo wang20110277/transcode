@@ -132,6 +132,9 @@ export async function discoverSkills(
 
   const scanDirs: Array<{ dir: string; source: SkillSource }> = [
     { dir: userSkillsRoot(), source: 'user' },
+    // The cross-tool standard's USER level reuses installs made for other
+    // agents — no double installation (same tier, later shadow candidate).
+    { dir: process.env.TRANSCODE_AGENTS_HOME ?? path.join(process.env.HOME ?? '~', '.agents', 'skills'), source: 'user' },
   ];
   for (const dir of [...ancestors].reverse()) {
     scanDirs.push({ dir: path.join(dir, '.transcode', 'skills'), source: 'project' });
