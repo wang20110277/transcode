@@ -92,6 +92,7 @@ import { quietLibraryNoise } from '../provider/library-noise.js';
 import { renderDiff } from './diff-render.js';
 import { createTurnStats, recordCall, renderCollapsed, shouldCollapse, summaryLine } from './turn-summary.js';
 import { sliceLiveTail } from './live-view.js';
+import { renderToolTail, textTailBudget } from './tool-tail.js';
 import { clearScreen } from './clear-screen.js';
 import { expansionTitle, latestFoldedIndex, NOTHING_FOLDED, stepFoldedIndex, windowedDetail } from './expansion.js';
 import { buildSystemPrompt, INIT_PROMPT, loadProjectContext } from '../agent/system-prompt.js';
@@ -218,11 +219,36 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   }, []);
   // Live tool activity while generating; collapsed into a summary at turn end.
   const [liveTool, setLiveTool] = useState<{
+    name: string;
     title: string;
     index: number;
     ok: number;
     fail: number;
   } | null>(null);
+  // Mirror for the onEvent closure (state reads there would be stale — the
+  // same closure trap as the shadow-note deps, deferred Minor #39).
+  const liveToolRef = useRef<{
+    name: string;
+    title: string;
+    index: number;
+    ok: number;
+    fail: number;
+  } | null>(null);
+
+  type LiveToolState = {
+    name: string;
+    title: string;
+    index: number;
+    ok: number;
+    fail: number;
+  } | null;
+  const updateLiveTool = (value: LiveToolState | ((prev: LiveToolState) => LiveToolState)) => {
+    const next = typeof value === 'function' ? value(liveToolRef.current) : value;
+    liveToolRef.current = next;
+    setLiveTool(next);
+  };
+  // Live bash output tail under the active tool row (UI mirror only).
+  const [liveToolTail, setLiveToolTail] = useState('');
   const [pendingModel, setPendingModel] = useState<ModelId | null>(null);
   const pendingModelRef = useRef<ModelId | null>(null);
   const setVendor = (id: ModelId | null) => {
@@ -837,9 +863,17 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
             } else if (event.type === 'tool_call') {
               titlesById.set(event.toolCallId, event.title);
               pendingCalls++;
-              setLiveTool({ title: event.title, index: pendingCalls, ok: stats.ok, fail: stats.fail });
+              setLiveToolTail('');
+              updateLiveTool({ name: event.name, title: event.title, index: pendingCalls, ok: stats.ok, fail: stats.fail });
               lastWasTool = true;
+            } else if (event.type === 'tool_progress') {
+              // UI mirror of the running bash command's output; guarded so a
+              // stray event never paints under the wrong tool's row.
+              if (pendingCalls > 0 && liveToolRef.current?.name === event.name) {
+                setLiveToolTail(event.tail);
+              }
             } else if (event.type === 'tool_result') {
+              setLiveToolTail('');
               const title = titlesById.get(event.toolCallId) ?? event.name;
               const marker = event.skippedPermission
                 ? ' ✓ (read-only)'
@@ -849,7 +883,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
                     ? ' ✓'
                     : ' ✗';
               recordCall(stats, event.name, event.ok);
-              setLiveTool(prev =>
+              updateLiveTool(prev =>
                 prev ? { ...prev, ok: stats.ok, fail: stats.fail } : prev,
               );
               if (event.diff) {
@@ -953,7 +987,8 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
         });
         setBusyBoth(false);
         abortRef.current = undefined;
-        setLiveTool(null);
+        updateLiveTool(null);
+        setLiveToolTail('');
         // The agent may have created/removed files; rebuild @-completion list.
         setFileList(null);
         dragFlush();
@@ -2178,9 +2213,10 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   // question, input box + mode indicator, …).
   const liveTail = sliceLiveTail(
     chat.liveOutput,
-    (stdout?.rows ?? 24) - 15,
+    textTailBudget(stdout?.rows ?? 24, busy && phase === 'idle' && !!liveToolTail),
     (stdout?.columns ?? 80) - 2,
   );
+  const toolTailView = renderToolTail(liveToolTail, stdout?.columns ?? 80);
 
   // Model picker: gateways list 300+ models. Draw a window around the cursor
   // so the highlighted row is always on screen and the frame fits the
@@ -2336,6 +2372,14 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
               {liveTool.title.length > 64 ? `${liveTool.title.slice(0, 64)}…` : liveTool.title}
               {' '}· call {liveTool.index} · {liveTool.ok}✓ {liveTool.fail}✗
             </Text>
+          )}
+          {busy && liveToolTail && toolTailView.visible && (
+            <Box flexDirection="column">
+              {toolTailView.header && <Text color="gray" dimColor>{toolTailView.header}</Text>}
+              {toolTailView.visible.split('\n').map((line, i) => (
+                <Text key={i} dimColor>{`│ ${line}`}</Text>
+              ))}
+            </Box>
           )}
         </Box>
       )}
