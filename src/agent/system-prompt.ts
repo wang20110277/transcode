@@ -3,6 +3,8 @@ import { loadUserMemory, renderMemoryIndex, type UserMemory } from './memory.js'
 import { loadConfig } from '../config.js';
 import { normalizeWebSearchConfig } from '../provider/web-search.js';
 import { loadHierarchyContext } from './context-files.js';
+import { discoverSkills } from '../skills/skills.js';
+import { bundledSkills } from '../skills/bundled.js';
 
 /** Prompt behind /init: agent analyzes the project and writes TRANS.md. */
 export const INIT_PROMPT = `Analyze this project and create a TRANS.md file at the workspace root that records the project background and working rules, like CLAUDE.md does for Claude Code.
@@ -23,6 +25,50 @@ export interface ProjectContext {
   projectFiles: { path: string; content: string }[];
   /** User-level memory (global instructions + memories); loaded alongside project files. */
   userMemory?: UserMemory;
+  /** Discoverable skills; only winners (no shadowedBy) list in the prompt. */
+  skills?: Array<{
+    name: string;
+    description: string;
+    whenToUse?: string;
+    shadowedBy?: string;
+    source: string;
+  }>;
+}
+
+const SKILL_LISTING_BUDGET = 8_000;
+const SKILL_ENTRY_MAX = 250;
+
+/** `## Skills` listing lines within the budget; bundled entries ride free. */
+function skillLines(
+  skills: NonNullable<ProjectContext['skills']>,
+): { lines: string[]; omitted: number } {
+  const lines: string[] = [];
+  let budget = SKILL_LISTING_BUDGET;
+  let stopped = false;
+  let listed = 0;
+  for (const skill of skills) {
+    if (skill.shadowedBy) continue;
+    const text = skill.whenToUse
+      ? `${skill.description} - ${skill.whenToUse}`
+      : skill.description;
+    const body =
+      skill.source === 'bundled' ? text : text.slice(0, SKILL_ENTRY_MAX);
+    const line = `- ${skill.name}: ${body}`;
+    if (skill.source === 'bundled') {
+      lines.push(line); // exempt from the cap, the budget AND the stop
+      listed++;
+      continue;
+    }
+    if (stopped || line.length > budget) {
+      stopped = true;
+      continue;
+    }
+    budget -= line.length;
+    lines.push(line);
+    listed++;
+  }
+  const total = skills.filter((s) => !s.shadowedBy).length;
+  return { lines, omitted: Math.max(0, total - listed) };
 }
 
 /**
@@ -77,12 +123,13 @@ async function gitBranch(cwd: string): Promise<string | undefined> {
 export async function loadProjectContext(cwd: string): Promise<ProjectContext> {
   // Parallel (#13): the hierarchy walk, the git branch probe and user
   // memory are independent — ACP rebuilds this every prompt.
-  const [projectFiles, branch, userMemory] = await Promise.all([
+  const [projectFiles, branch, userMemory, skills] = await Promise.all([
     loadHierarchyContext(cwd),
     gitBranch(cwd),
     loadUserMemory(),
+    discoverSkills(cwd, bundledSkills()),
   ]);
-  return { cwd, gitBranch: branch, projectFiles, userMemory };
+  return { cwd, gitBranch: branch, projectFiles, userMemory, skills };
 }
 
 export function buildSystemPrompt(
@@ -153,6 +200,20 @@ export function buildSystemPrompt(
     sections.push('', '## Project instructions');
     for (const file of context.projectFiles) {
       sections.push('', `### ${file.path}`, file.content);
+    }
+  }
+
+  if (context.skills?.length) {
+    const { lines, omitted } = skillLines(context.skills);
+    if (lines.length > 0) {
+      sections.push(
+        '',
+        '## Skills',
+        'Skills carry detailed instructions loaded on demand via the skill tool — when a task',
+        'matches a skill below, invoke skill({skill: "<name>"}) BEFORE any other response.',
+      );
+      sections.push(...lines);
+      if (omitted > 0) sections.push(`(${omitted} skills omitted — /skills lists all)`);
     }
   }
 

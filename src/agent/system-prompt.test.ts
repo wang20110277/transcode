@@ -214,3 +214,49 @@ describe('web tool guidance', () => {
     }
   });
 });
+
+describe('系统提示 Skills 列表节', () => {
+  const entry = (name: string, description: string, when?: string, source: 'bundled' | 'user' = 'user') => ({
+    name,
+    displayName: name,
+    description,
+    ...(when ? { whenToUse: when } : {}),
+    userInvocable: true,
+    modelInvocable: true,
+    baseDir: '/tmp/s/' + name,
+    source,
+  });
+
+  test('列表行格式与 whenToUse 拼接', () => {
+    const prompt = buildSystemPrompt({
+      cwd: '/tmp',
+      projectFiles: [],
+      skills: [entry('ppt-master', 'makes slides', 'when user says 生成PPT')],
+    });
+    expect(prompt).toContain('## Skills');
+    expect(prompt).toContain('- ppt-master: makes slides - when user says 生成PPT');
+  });
+
+  test('无技能无该节', () => {
+    const prompt = buildSystemPrompt({ cwd: '/tmp', projectFiles: [], skills: [] });
+    expect(prompt).not.toContain('## Skills');
+  });
+
+  test('超 8K 预算尾部截断并标注;捆绑不截断不计预算', () => {
+    const many = Array.from({ length: 300 }, (_, i) =>
+      entry(`s${i}`, 'd'.repeat(200)),
+    );
+    const prompt = buildSystemPrompt({ cwd: '/tmp', projectFiles: [], skills: many });
+    expect(prompt).toContain('skills omitted');
+    expect(prompt).not.toContain(`s299:`);
+
+    const bundled = [entry('bundled-big', 'b'.repeat(400), undefined, 'bundled')];
+    const withBundled = buildSystemPrompt({
+      cwd: '/tmp',
+      projectFiles: [],
+      skills: [...many.slice(0, 40), ...bundled],
+    });
+    expect(withBundled).toContain('bundled-big');
+    expect(withBundled).toContain('b'.repeat(250)); // 单条也不截断
+  });
+});
