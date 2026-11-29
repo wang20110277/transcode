@@ -12,6 +12,7 @@ import path from 'node:path';
 import { contextAncestors, gitRootOf } from '../agent/context-files.js';
 import { parseSkillFile } from './frontmatter.js';
 import { bundledSkills } from './bundled.js';
+import { expandTemplate } from '../custom/template.js';
 
 export type SkillSource = 'bundled' | 'user' | 'project' | 'compat';
 
@@ -30,7 +31,6 @@ export interface SkillEntry {
   shadowedBy?: string;
 }
 
-const BODY_MAX_CHARS = 16_000;
 const DESCRIPTION_FALLBACK_CHARS = 100;
 
 /** Invocation-name rules: non-empty, single token, no separators, not reserved. */
@@ -236,8 +236,8 @@ export async function discoverSkills(
 /**
  * The on-demand body: base-dir header + substituted content. The
  * ${SKILL_DIR} placeholder gives bash/read_file an absolute anchor;
- * $ARGUMENTS/$1..$N carry invocation args; args without a placeholder
- * append as a trailing ARGUMENTS line.
+ * argument substitution and truncation live in the shared expandTemplate
+ * (same rules as custom commands).
  */
 export function expandSkill(entry: SkillEntry, args?: string): string {
   let body = '';
@@ -247,25 +247,15 @@ export function expandSkill(entry: SkillEntry, args?: string): string {
   } catch {
     body = '';
   }
-  const parsed = parseSkillFile(body);
-  let content = parsed?.body ?? body;
-
-  const positional = (args ?? '').split(/\s+/).filter(Boolean);
   // Placeholder detection is BODY-only (I2): a frontmatter mention must
-  // not mark the skill templated.
-  const hasPlaceholder = /\$ARGUMENTS|\$[1-9](?!\d)/.test(content);
-  content = content.replaceAll('${SKILL_DIR}', entry.baseDir);
-  // Single pass (I1): $10 stays literal ($1 not followed by a digit) and
-  // inserted args are never re-scanned for $N.
-  content = content.replace(/\$ARGUMENTS|\$([1-9])(?!\d)/g, (match, digit: string) => {
-    if (match === '$ARGUMENTS') return args ?? '';
-    return positional[Number(digit) - 1] ?? '';
+  // not mark the skill templated — the parsed body is what expandTemplate
+  // scans.
+  const content = (parseSkillFile(body)?.body ?? body).replaceAll(
+    '${SKILL_DIR}',
+    entry.baseDir,
+  );
+  const expanded = expandTemplate(content, args, {
+    truncateMarker: '(skill body truncated)',
   });
-  if (!hasPlaceholder && args && args.trim()) {
-    content += `\n\nARGUMENTS: ${args}`;
-  }
-  if (content.length > BODY_MAX_CHARS) {
-    content = `${content.slice(0, BODY_MAX_CHARS)}\n... (skill body truncated)`;
-  }
-  return `Base directory for this skill: ${entry.baseDir}\n\n${content}`;
+  return `Base directory for this skill: ${entry.baseDir}\n\n${expanded}`;
 }
