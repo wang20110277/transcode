@@ -7,6 +7,7 @@ Usage:
   transcode                 Start the interactive REPL
   transcode models          Print the model catalog as one-line JSON
   transcode acp             Start the ACP stdio server (for transonce, multica and other ACP clients)
+  transcode mcp add|remove|list  Manage MCP servers (transcode mcp --help for details)
   transcode upgrade [version] Upgrade the npm global install to the latest or a specific version
   transcode --version       Print the version
   transcode --help          Show this help
@@ -58,6 +59,12 @@ export async function runCli(argv: string[]): Promise<void> {
     // warnings out of the host's stderr ourselves.
     quietLibraryNoise();
     await runAcpServer();
+    return;
+  }
+
+  if (command === 'mcp') {
+    const { runMcpCli } = await import('./mcp/cli.js');
+    await runMcpCli(rest);
     return;
   }
 

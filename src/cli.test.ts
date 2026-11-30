@@ -112,3 +112,35 @@ describe('transcode models 进程退出', () => {
     }
   });
 });
+
+describe('transcode mcp', () => {
+  test('--help 走 mcp 子命令用法;add 缺名 → exitCode 2', async () => {
+    const outWrites: string[] = [];
+    const originalOut = process.stdout.write.bind(process.stdout);
+    (process.stdout as unknown as { write: (chunk: unknown) => boolean }).write = (chunk) => {
+      outWrites.push(String(chunk));
+      return true;
+    };
+    try {
+      await runCli(['mcp', '--help']);
+    } finally {
+      (process.stdout as unknown as { write: (chunk: unknown) => boolean }).write = originalOut;
+    }
+    expect(outWrites.join('')).toContain('Usage: transcode mcp');
+
+    const errWrites: string[] = [];
+    const originalErr = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: (chunk: unknown) => boolean }).write = (chunk) => {
+      errWrites.push(String(chunk));
+      return true;
+    };
+    try {
+      await runCli(['mcp', 'add']);
+    } finally {
+      (process.stderr as unknown as { write: (chunk: unknown) => boolean }).write = originalErr;
+    }
+    expect(process.exitCode).toBe(2);
+    expect(errWrites.join('')).toContain('Usage: transcode mcp');
+    process.exitCode = 0;
+  });
+});

@@ -294,6 +294,16 @@ transcode 可以连接 MCP（Model Context Protocol）服务器，把它们的�
 - 连不上的服务器跳过并提示，不影响会话其余功能；中途断连的工具留在工具表里，调用返回明确的错误文本。重连靠重启会话。
 - 工具输出超长按统一预算截断；REPL 里 `/mcp` 列出每个服务器的来源、状态、工具数与错误。
 
+管理命令（不必手改 JSON）：
+
+```bash
+transcode mcp add codegraph -- codegraph serve --mcp    # stdio；-- 之后的 token 原样
+transcode mcp add internal --url http://intranet:8080/mcp --header "Authorization=Bearer x"
+transcode mcp add name --scope project -- env：加到项目 .transcode/mcp.json
+transcode mcp remove name [--scope user|project]
+transcode mcp list
+```
+
 ## 权限规则
 
 四种权限模式之上，可以用规则决定哪些调用免问、哪些必问、哪些直接拒绝。规则写在 `~/.transcode.json`：
