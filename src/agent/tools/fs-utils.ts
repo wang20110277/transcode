@@ -155,3 +155,15 @@ export async function readTextIfTextFile(file: string): Promise<string | null> {
     await handle.close();
   }
 }
+
+/** bash 与 MCP 工具共用的输出截断预算。 */
+export const MAX_BASH_OUTPUT = 30_000;
+export const TRUNCATE_HEAD = 15_000;
+export const TRUNCATE_TAIL = 10_000;
+
+/** Keeps the head and the tail of oversized output so failures stay visible. */
+export function truncateMiddle(text: string): string {
+  if (text.length <= MAX_BASH_OUTPUT) return text;
+  const omitted = text.length - TRUNCATE_HEAD - TRUNCATE_TAIL;
+  return `${text.slice(0, TRUNCATE_HEAD)}\n... [${omitted} bytes truncated] ...\n${text.slice(-TRUNCATE_TAIL)}`;
+}

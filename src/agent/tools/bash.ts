@@ -9,10 +9,8 @@ import type { AgentTool } from './types.js';
 import type { ToolSession } from './session.js';
 import { isReadOnlyCommand } from './read-only.js';
 import { fromPosixPath, toPosixPath } from './shell-paths.js';
+import { MAX_BASH_OUTPUT, truncateMiddle, TRUNCATE_HEAD, TRUNCATE_TAIL } from './fs-utils.js';
 
-const MAX_BASH_OUTPUT = 30_000;
-const TRUNCATE_HEAD = 15_000;
-const TRUNCATE_TAIL = 10_000;
 const SNAPSHOT_TIMEOUT_MS = 10_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
 
@@ -194,13 +192,6 @@ function getSnapshot(session: ToolSession, shell: string): Promise<string | unde
     session.shellSnapshot = createSnapshot(shell).catch(() => undefined);
   }
   return session.shellSnapshot;
-}
-
-/** Keeps the head and the tail of oversized output so failures stay visible. */
-function truncateMiddle(text: string): string {
-  if (text.length <= MAX_BASH_OUTPUT) return text;
-  const omitted = text.length - TRUNCATE_HEAD - TRUNCATE_TAIL;
-  return `${text.slice(0, TRUNCATE_HEAD)}\n... [${omitted} bytes truncated] ...\n${text.slice(-TRUNCATE_TAIL)}`;
 }
 
 /**
