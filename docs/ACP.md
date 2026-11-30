@@ -42,9 +42,9 @@ bun bin/transcode.ts acp
   "protocolVersion": 1,
   "agentInfo": { "name": "transcode", "version": "0.1.0" },
   "agentCapabilities": {
-    "loadSession": false,
+    "loadSession": true,
     "promptCapabilities": { "image": false, "audio": false, "embeddedContext": false },
-    "mcpCapabilities": { "http": false, "sse": false }
+    "mcpCapabilities": { "http": true, "sse": false }
   },
   "authMethods": []
 }
@@ -60,7 +60,7 @@ bun bin/transcode.ts acp
 }
 ```
 
-`model` 可省略，省略时使用 `TRANSCODE_MODEL` 或默认 `opus`。`mcpServers` 在 MVP 中会被忽略（stderr 提示）。
+`model` 可省略，省略时使用 `TRANSCODE_MODEL` 或默认 `opus`。`mcpServers` 数组（stdio：`{name, command, args?, env?}`；HTTP：`{name, url, headers?}`）与 `~/.transcode.json`、`.transcode/mcp.json` 合并（同名 ACP 覆盖文件配置），并行连接（每服务器 5 秒超时），失败或结构错误跳过并在 stderr 出一行 `[transcode] mcp: ...`，不影响会话。工具以 `mcp__<server>__<tool>` 进入会话工具表，权限走 `session/request_permission`。`session/load` 同样接受 `mcpServers`；不带时仅用文件配置。
 
 返回：
 
@@ -217,8 +217,8 @@ OpenAI 兼容网关可以用 `OPENAI_BASE_URL` 覆盖 base URL；`TRANSCODE_BASE
 - multica 通过 `initialize` → `session/new` → `session/prompt` 驱动一个 turn。
 - 任务 brief 通常出现在 prompt 文本和/或 workspace 的 `AGENTS.md` 中；transcode 两者都会读取。
 - multica 对 `session/request_permission` 会自动选择 `allow_once`。
-- transcode 不广告 `loadSession`，因此每个任务默认新 session；如果同一进程内复用 session，会保留内存中的对话历史。
-- 不使用 MCP 时 multica 传来的 `mcpServers` 为空；有值会被忽略。
+- transcode 广告 `loadSession`：`session/load` 走磁盘存储；同一进程内复用 session 保留内存中的对话历史。
+- MCP 支持 stdio 与 streamable HTTP；multica 传来的 `mcpServers` 会连接并进入工具表，失败跳过（stderr 一行），不阻塞 `session/new`。
 
 ## 宿主约定(机器可读诊断)
 

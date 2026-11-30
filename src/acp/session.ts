@@ -9,7 +9,9 @@ import {
 } from '@langchain/core/messages';
 import { createModel, getSelectableModels, modelLabel, resolveModel, validateModelSpec } from '../provider/provider.js';
 import { runAgentLoop, type AgentEvent, type PermissionRequest } from '../agent/loop.js';
-import { createToolSession, type ToolSession } from '../agent/tools/index.js';
+import { AGENT_TOOLS, createToolSession, type ToolSession } from '../agent/tools/index.js';
+import type { McpServerSpec } from '../mcp/config.js';
+import { McpManager, type McpConnectOptions } from '../mcp/manager.js';
 import { getPermissionMode } from '../agent/permission.js';
 import { rememberAlways } from '../agent/permission-rules.js';
 import { buildSystemPrompt, loadProjectContext, withPlanMode } from '../agent/system-prompt.js';
@@ -91,6 +93,19 @@ export class AcpSession {
   private closed = false;
   /** In-flight background title upgrade (test seam + dedupe). */
   private titleUpgradeDone?: Promise<void>;
+  /** This session's MCP servers (per-session isolation; never global). */
+  private mcp?: McpManager;
+
+  /** Connects this session's MCP servers; failures land in status, not throws. */
+  async connectMcp(servers: McpServerSpec[], opts?: McpConnectOptions): Promise<void> {
+    if (servers.length === 0) return;
+    this.mcp = await McpManager.connect(servers, opts);
+  }
+
+  /** stderr-level problem lines from the current MCP manager. */
+  mcpProblems(): string[] {
+    return this.mcp?.problems() ?? [];
+  }
 
   constructor(
     private readonly host: AcpSessionHost,
@@ -288,6 +303,7 @@ export class AcpSession {
         cwd: this.cwd,
         messages: this.messages,
         systemPrompt,
+        tools: [...AGENT_TOOLS, ...(this.mcp?.tools() ?? [])],
         planMode,
         permissionMode: getPermissionMode(),
         ...(budget.enabled && budget.tokens > 0 ? { contextTokens: budget.tokens } : {}),

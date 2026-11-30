@@ -266,6 +266,34 @@ ACP 默认权限模式是 `ask`：写文件、改文件、执行命令前会向�
 
 上表“是否需要授权”说的是默认行为；命中 allow 规则的调用免问，命中 deny 规则的直接拒绝，见「权限规则」。
 
+## MCP 服务器
+
+transcode 可以连接 MCP（Model Context Protocol）服务器，把它们的工具带进会话：stdio 本地进程和 streamable HTTP 两种传输。
+
+配置有三处，同名时 **ACP > 项目 > 用户**（按服务器整名覆盖）：
+
+```jsonc
+// ~/.transcode.json（用户级）
+"mcpServers": {
+  "fetcher": { "command": "npx", "args": ["-y", "mcp-server-fetch"], "env": { "KEY": "..." }, "timeout": 60000 },
+  "internal": { "url": "http://intranet:8080/mcp", "headers": { "Authorization": "Bearer x" } }
+}
+```
+
+```jsonc
+// .transcode/mcp.json（项目级；cwd 向上找到 git 根，深目录优先），格式同上
+{
+  "fetcher": { "command": "uvx", "args": ["mcp-server-fetch"] }
+}
+```
+
+- ACP 宿主在 `session/new` / `session/load` 里传的 `mcpServers` 数组同样生效（stdio：`{name, command, args?, env?}`；HTTP：`{name, url, headers?}`）。
+- 工具以 `mcp__<server>__<tool>` 命名暴露给模型，受权限规则约束（见下节）。服务端声明 `readOnlyHint` 的工具按只读放行，其余默认按“会改动”处理，ask 模式会确认。
+- stdio 进程的环境变量**继承当前进程**，配置里的 `env` 覆盖同名变量；`env`/`headers` 只支持字符串值。
+- 调用超时默认 60 秒，`timeout`（毫秒）按服务器覆盖；连接超时 REPL 10 秒、ACP 5 秒。
+- 连不上的服务器跳过并提示，不影响会话其余功能；中途断连的工具留在工具表里，调用返回明确的错误文本。重连靠重启会话。
+- 工具输出超长按统一预算截断；REPL 里 `/mcp` 列出每个服务器的来源、状态、工具数与错误。
+
 ## 权限规则
 
 四种权限模式之上，可以用规则决定哪些调用免问、哪些必问、哪些直接拒绝。规则写在 `~/.transcode.json`：
@@ -283,6 +311,7 @@ ACP 默认权限模式是 `ask`：写文件、改文件、执行命令前会向�
 - **命令**（`bash`）：按词比较。结尾的 `*` 表示“以这些词开头的命令”，没有 `*` 就是整段命令完全相同。`bash(npm test*)` 匹配 `npm test -- --watch`，不匹配 `npm tests`。`a && b` 这类复合命令，allow 要求每一段都被放行，deny 和 ask 只要有一段命中就算。
 - **路径**（`read_file`、`write_file`、`edit_file`、`glob`、`grep`）：相对工作区根目录。不含 `/` 的模式按文件名匹配任意深度，`.env*` 连 `config/.env.local` 一起管住；`*` 不跨目录，`**` 跨目录；可以用 `~/`、`/`、`**/` 开头。
 - **其它**：`web_fetch(主机名)`、`dispatch_agent(角色)`、`ask_model(角色)`、`memory_save(名称)`、`memory_delete(名称)`；`web_search`、`todo_write`、`bash_output` 只能写工具名。
+- **MCP 工具**：`mcp__<server>__<tool>` 管一个工具，`mcp__<server>*` 通配该服务器全部工具。MCP 规则不接受对象；拼错的 server 名不报错，只是永远匹配不到。
 
 每次工具调用按这个顺序判定：
 

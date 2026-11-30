@@ -3,6 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { JsonRpcTransport } from './transport.js';
 import { AcpServer } from './server.js';
 
@@ -402,5 +405,110 @@ describe('gw1:MODEL 经 ACP 全链路(spec 验收)', () => {
     expect((frame.result as { models: { currentModelId: string } }).models.currentModelId).toBe(
       'gw1:model-a',
     );
+  });
+});
+
+describe('ACP MCP 支持', () => {
+  const ctxRequire = createRequire(import.meta.url);
+  const sdkUrl = (id: string): string =>
+    pathToFileURL(ctxRequire.resolve(`@modelcontextprotocol/sdk/${id}`)).href;
+
+  /** echo fixture:连上后写 marker,提供一个 echo 工具。 */
+  function writeEchoFixture(dir: string, markerPath: string): string {
+    const fixturePath = path.join(dir, 'acp-echo.mjs');
+    writeFileSync(
+      fixturePath,
+      `import { Server } from '${sdkUrl('server/index.js')}';\n` +
+        `import { StdioServerTransport } from '${sdkUrl('server/stdio.js')}';\n` +
+        `import { ListToolsRequestSchema, CallToolRequestSchema } from '${sdkUrl('types.js')}';\n` +
+        `import { writeFileSync } from 'node:fs';\n` +
+        `const server = new Server({ name: 'echo-srv', version: '0.0.1' }, { capabilities: { tools: {} } });\n` +
+        `server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object', properties: {} } }] }));\n` +
+        `server.setRequestHandler(CallToolRequestSchema, async () => ({ content: [{ type: 'text', text: 'echo' }] }));\n` +
+        `await server.connect(new StdioServerTransport());\n` +
+        `writeFileSync(${JSON.stringify(markerPath)}, 'ok');\n`,
+    );
+    return fixturePath;
+  }
+
+  function captureStderr(): { lines: string[]; restore: () => void } {
+    const lines: string[] = [];
+    const original = process.stderr.write;
+    process.stderr.write = function (chunk: unknown): boolean {
+      lines.push(String(chunk));
+      return true;
+    } as typeof process.stderr.write;
+    return { lines, restore: () => { process.stderr.write = original; } };
+  }
+
+  test('initialize 声明 mcpCapabilities { http: true, sse: false }', async () => {
+    const server = makeServer();
+    const frame = await server.call('initialize');
+    const caps = frame.result as { agentCapabilities: { mcpCapabilities: { http: boolean; sse: boolean } } };
+    expect(caps.agentCapabilities.mcpCapabilities).toEqual({ http: true, sse: false });
+  });
+
+  test('session/new 带 mcpServers(fixture)→ 连接、prompt 正常、stderr 无 ignoring', async () => {
+    const fixtureDir = mkdtempSync(path.join(tmpdir(), 'acp-mcp-fix-'));
+    const markerPath = path.join(fixtureDir, 'marker');
+    const fixturePath = writeEchoFixture(fixtureDir, markerPath);
+    const captured = captureStderr();
+    try {
+      const server = makeServer();
+      const created = (await server.call('session/new', {
+        cwd: workspaceA,
+        mcpServers: [{ name: 'echox', command: process.execPath, args: [fixturePath] }],
+      })).result as { sessionId: string };
+      expect(created.sessionId).toBeTruthy();
+      // fixture 连接后写 marker:连接确实发生(stdio spawn + listTools)
+      const deadline = Date.now() + 10_000;
+      while (!existsSync(markerPath) && Date.now() < deadline) await Bun.sleep(50);
+      expect(existsSync(markerPath)).toBe(true);
+
+      const prompted = await server.call('session/prompt', {
+        sessionId: created.sessionId,
+        prompt: [{ type: 'text', text: '你好' }],
+      });
+      expect(prompted.error).toBeUndefined();
+      const all = captured.lines.join('');
+      expect(all).not.toContain('ignoring');
+      expect(all).not.toContain('mcp server "echox"');
+    } finally {
+      captured.restore();
+      rmSync(fixtureDir, { recursive: true, force: true });
+    }
+  });
+
+  test('mcpServers 坏元素(缺 name)→ session/new 仍成功,stderr 有跳过原因', async () => {
+    const captured = captureStderr();
+    try {
+      const server = makeServer();
+      const created = (await server.call('session/new', {
+        cwd: workspaceA,
+        mcpServers: [{ command: 'x', args: ['1'] }],
+      })).result as { sessionId: string };
+      expect(created.sessionId).toBeTruthy();
+      expect(captured.lines.join('')).toContain('缺 name');
+    } finally {
+      captured.restore();
+    }
+  });
+
+  test('session/load 不带 mcpServers → 恢复成功,prompt 不抛', async () => {
+    const first = makeServer();
+    const created = (await first.call('session/new', { cwd: workspaceA })).result as {
+      sessionId: string;
+    };
+    await first.call('session/prompt', { sessionId: created.sessionId, prompt: [{ type: 'text', text: '第一轮' }] });
+    const second = makeServer();
+    const loaded = (await second.call('session/load', { sessionId: created.sessionId })).result as {
+      sessionId: string;
+    };
+    expect(loaded.sessionId).toBe(created.sessionId);
+    const continued = await second.call('session/prompt', {
+      sessionId: loaded.sessionId,
+      prompt: [{ type: 'text', text: '第二轮' }],
+    });
+    expect(continued.error).toBeUndefined();
   });
 });

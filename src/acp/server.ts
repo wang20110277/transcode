@@ -8,6 +8,7 @@ import { webSearchConfigWarning } from '../provider/web-search.js';
 import { validateModelSpec, fetchSelectableModelsLive } from '../provider/provider.js';
 import { invalidRulesNotice, loadPermissionRules } from '../agent/permission-rules.js';
 import { AGENT_TOOL_NAMES } from '../agent/tools/index.js';
+import { loadMcpSources, mergeMcpSources, normalizeAcpMcpServers } from '../mcp/config.js';
 import { VERSION } from '../version.js';
 import type {
   AcpPermissionRequest,
@@ -102,7 +103,7 @@ export class AcpServer implements AcpSessionHost {
               embeddedContext: false,
             },
             mcpCapabilities: {
-              http: false,
+              http: true,
               sse: false,
             },
           },
@@ -138,6 +139,8 @@ export class AcpServer implements AcpSessionHost {
         }
         const session = AcpSession.fromRecord(this, record);
         this.sessions.set(session.id, session);
+        // Hosts re-send mcpServers here per the ACP spec; absent → file config only.
+        await this.connectSessionMcp(session, (params as { mcpServers?: unknown }).mcpServers);
         return sessionNewResult(session);
       }
 
@@ -224,12 +227,6 @@ export class AcpServer implements AcpSessionHost {
       throw new RpcError(RPC_ERRORS.invalidParams, `cwd is not a directory: ${cwd}`);
     }
 
-    if (Array.isArray(params.mcpServers) && params.mcpServers.length > 0) {
-      process.stderr.write(
-        `[transcode] ignoring ${params.mcpServers.length} MCP server(s); MCP is not supported in this MVP\n`,
-      );
-    }
-
     const model = typeof params.model === 'string' ? params.model : undefined;
     // A host's model picker must be honored exactly: reject unknown specs
     // here instead of silently falling back to the default model (the UI
@@ -243,6 +240,7 @@ export class AcpServer implements AcpSessionHost {
     }
     const session = new AcpSession(this, cwd, model);
     this.sessions.set(session.id, session);
+    await this.connectSessionMcp(session, params.mcpServers);
     process.stderr.write(
       `[transcode] session ${session.id} created cwd=${cwd} model=${session.modelState.currentModelId}\n`,
     );
@@ -251,6 +249,21 @@ export class AcpServer implements AcpSessionHost {
       process.stderr.write(`[transcode] ${webSearchWarning}\n`);
     }
     return sessionNewResult(session);
+  }
+
+  /** Merges file sources with the ACP-passed servers and connects (5s cap,
+   * parallel; failures skip with a stderr line, never block the session). */
+  private async connectSessionMcp(session: AcpSession, acpRaw: unknown): Promise<void> {
+    const acp = normalizeAcpMcpServers(Array.isArray(acpRaw) ? acpRaw : []);
+    const { user, project, problems: sourceProblems } = await loadMcpSources(session.cwd);
+    for (const problem of [...acp.problems, ...sourceProblems]) {
+      process.stderr.write(`[transcode] mcp: ${problem}\n`);
+    }
+    const merged = mergeMcpSources(user, project, acp.servers);
+    await session.connectMcp(merged, { connectTimeoutMs: 5_000 });
+    for (const problem of session.mcpProblems()) {
+      process.stderr.write(`[transcode] mcp: ${problem}\n`);
+    }
   }
 }
 
