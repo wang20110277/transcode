@@ -66,5 +66,8 @@ function leafSchema(schema: unknown, required: boolean): z.ZodTypeAny {
   }
 
   if (nullable) out = out.nullable();
-  return required ? out : out.optional();
+  // Repo convention (see agent/tools/schema-nullability.test.ts): bare
+  // `.optional()` trips OpenAI strict-mode warnings — nullable+optional lets
+  // the model omit the key AND send explicit null.
+  return required ? out : out.nullable().optional();
 }
