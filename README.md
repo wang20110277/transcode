@@ -299,7 +299,7 @@ transcode 可以连接 MCP（Model Context Protocol）服务器，把它们的�
 ```bash
 transcode mcp add codegraph -- codegraph serve --mcp    # stdio；-- 之后的 token 原样
 transcode mcp add internal --url http://intranet:8080/mcp --header "Authorization=Bearer x"
-transcode mcp add name --scope project -- env：加到项目 .transcode/mcp.json
+transcode mcp add name --scope project --env K=V -- <命令>：加到项目 .transcode/mcp.json
 transcode mcp remove name [--scope user|project]
 transcode mcp list
 ```

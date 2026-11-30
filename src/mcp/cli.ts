@@ -215,9 +215,11 @@ async function removeServer(rest: string[], opts: { cwd?: string }): Promise<Mcp
   try {
     if (scope === 'user') {
       const config = loadConfig();
-      if (!(name in (config.mcpServers ?? {}))) {
+      // Own-property checks: names like `toString` are on the prototype chain,
+      // and `name in obj` would report a hit that then deletes nothing.
+      if (!Object.hasOwn((config.mcpServers ?? {}) as Record<string, unknown>, name)) {
         const { record: project, exists } = readProjectRecord(cwd);
-        if (name in project) {
+        if (Object.hasOwn(project, name)) {
           return fail(`"${name}" 在项目配置(.transcode/mcp.json)而不在 user 配置;用 --scope project 删除。`);
         }
         return fail(`"${name}" 不在 user 配置里。transcode mcp list 查看现有条目。`);
@@ -227,8 +229,8 @@ async function removeServer(rest: string[], opts: { cwd?: string }): Promise<Mcp
       saveConfig(config);
     } else {
       const { record, exists } = readProjectRecord(cwd);
-      if (!exists || !(name in record)) {
-        if (name in ((loadConfig().mcpServers ?? {}) as Record<string, unknown>)) {
+      if (!exists || !Object.hasOwn(record, name)) {
+        if (Object.hasOwn((loadConfig().mcpServers ?? {}) as Record<string, unknown>, name)) {
           return fail(`"${name}" 在 user 配置(~/.transcode.json)而不在项目配置;用 --scope user(或不带 --scope)删除。`);
         }
         return fail(`"${name}" 不在项目配置里。transcode mcp list 查看现有条目。`);

@@ -150,3 +150,28 @@ describe('mcp 帮助与未知子命令', () => {
     expect(unknown.output).toContain('Usage');
   });
 });
+
+describe('review fix: 原型链名字', () => {
+  test('remove toString(名字合法但非自有属性)→ exit 1,不假成功', async () => {
+    await runMcpCommand(['add', 'real', '--', 'node', 'x.js']);
+    const before = readFileSync(configPath(), 'utf8');
+    const result = await runMcpCommand(['remove', 'toString']);
+    expect(result.exitCode).toBe(1);
+    expect(readFileSync(configPath(), 'utf8')).toBe(before);
+  });
+
+  test('无 mcpServers 键时 remove hasOwnProperty → exit 1 且文案友好', async () => {
+    writeFileSync(configPath(), JSON.stringify({ apiKeys: { glmc: 'k' } }));
+    const result = await runMcpCommand(['remove', 'hasOwnProperty']);
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('不在 user 配置里');
+  });
+
+  test('project scope 同样只认自有属性', async () => {
+    await runMcpCommand(['add', 'real', '--scope', 'project', '--', 'node', 'x.js'], { cwd: projectDir });
+    const before = readFileSync(projectFile(), 'utf8');
+    const result = await runMcpCommand(['remove', 'constructor', '--scope', 'project'], { cwd: projectDir });
+    expect(result.exitCode).toBe(1);
+    expect(readFileSync(projectFile(), 'utf8')).toBe(before);
+  });
+});
