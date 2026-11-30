@@ -21,6 +21,8 @@ export interface PermissionRule {
   source: RuleSource;
   /** Canonical text as written and shown, e.g. `bash(npm test*)`. */
   text: string;
+  /** For `mcp__server*` rules: matches every tool of that server by prefix. */
+  wildcard?: boolean;
 }
 
 export interface InvalidRule {
@@ -44,15 +46,34 @@ function ruleText(tool: string, pattern?: string): string {
   return pattern === undefined ? tool : `${tool}(${pattern})`;
 }
 
+/** Exact `mcp__` rules need at least server__tool; wildcard may stop at the server. */
+const MCP_RULE_RE = /^mcp__[a-zA-Z0-9_-]+(__[a-zA-Z0-9_-]+)+$/;
+const MCP_WILDCARD_RE = /^mcp__[a-zA-Z0-9_-]+(__[a-zA-Z0-9_-]+)*$/;
+
 /**
  * Parses one rule. The object runs from the first `(` to the last `)`, so it
- * may itself contain parentheses.
+ * may itself contain parentheses. `mcp__` rules are validated structurally
+ * instead of by membership: the static tool-name list predates any server
+ * connecting, so a misspelled server stays a valid (never-matching) rule.
  */
 function parseOne(effect: RuleEffect, entry: string, toolNames: readonly string[]): PermissionRule | InvalidRule {
   const raw = entry.trim();
   const open = raw.indexOf('(');
   const tool = (open === -1 ? raw : raw.slice(0, open)).trim();
   const reject = (reason: string): InvalidRule => ({ effect, raw, reason });
+
+  if (tool.startsWith('mcp__')) {
+    if (open !== -1) {
+      return reject('MCP 规则不接受 pattern;写尾部通配,如 mcp__github*');
+    }
+    const hadStar = tool.endsWith('*');
+    const base = hadStar ? tool.slice(0, -1).trim() : tool;
+    const shaped = hadStar ? MCP_WILDCARD_RE.test(base) : MCP_RULE_RE.test(base);
+    if (!shaped) {
+      return reject('mcp__ 规则形如 mcp__<server>__<tool> 或 mcp__<server>*,段内只用字母数字_-');
+    }
+    return { effect, tool: base, wildcard: hadStar || undefined, source: 'config', text: raw };
+  }
 
   if (!tool || !toolNames.includes(tool)) {
     return reject(tool ? `unknown tool: ${tool}` : 'empty rule');
@@ -277,6 +298,11 @@ export function commandAllowed(command: string, rules: readonly PermissionRule[]
 
 /** Whether one rule covers one call. A rule without a pattern covers the whole tool. */
 export function ruleMatches(rule: PermissionRule, call: PermissionCall): boolean {
+  if (rule.tool.startsWith('mcp__')) {
+    return rule.wildcard === true
+      ? call.name === rule.tool || call.name.startsWith(`${rule.tool}__`)
+      : call.name === rule.tool;
+  }
   if (rule.tool !== call.name) return false;
   const pattern = rule.pattern;
   if (pattern === undefined) return true;

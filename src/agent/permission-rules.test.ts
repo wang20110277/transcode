@@ -563,3 +563,56 @@ describe('messages about ignored rules', () => {
     expect(invalidRulesNotice(clean)).toBeUndefined();
   });
 });
+
+describe('mcp__ rules', () => {
+  const call = (name: string): PermissionCall => ({ name, input: {}, cwd: '/tmp' });
+
+  test('parse: 合法整工具 / 合法尾部通配 / 拼错服务器静默合法', () => {
+    const { rules, invalid } = parsePermissionRules(
+      {
+        permissions: {
+          allow: ['mcp__github__create_issue', 'mcp__github*', 'mcp__nope*'],
+        },
+      },
+      TOOLS,
+    );
+    expect(invalid).toEqual([]);
+    expect(rules.map((rule) => [rule.effect, rule.tool, rule.wildcard === true, rule.text])).toEqual([
+      ['allow', 'mcp__github__create_issue', false, 'mcp__github__create_issue'],
+      ['allow', 'mcp__github', true, 'mcp__github*'],
+      ['allow', 'mcp__nope', true, 'mcp__nope*'],
+    ]);
+  });
+
+  test('parse: 单段 / 带 pattern / 名字形状坏 → invalid', () => {
+    const { invalid } = parsePermissionRules(
+      { permissions: { deny: ['mcp__github', 'mcp__x(y)', 'mcp__bad name*'] } },
+      TOOLS,
+    );
+    expect(invalid.length).toBe(3);
+    expect(invalid[1]!.reason).toContain('通配');
+  });
+
+  test('ruleMatches: 通配只管本服务器的工具', () => {
+    const wildcard: PermissionRule = { effect: 'deny', tool: 'mcp__github', wildcard: true, source: 'config', text: 'mcp__github*' };
+    expect(ruleMatches(wildcard, call('mcp__github__a'))).toBe(true);
+    expect(ruleMatches(wildcard, call('mcp__github__b'))).toBe(true);
+    expect(ruleMatches(wildcard, call('mcp__gitlab__a'))).toBe(false);
+    expect(ruleMatches(wildcard, call('mcp__githubother__a'))).toBe(false);
+
+    const exact: PermissionRule = { effect: 'allow', tool: 'mcp__gitlab__a', source: 'config', text: 'mcp__gitlab__a' };
+    expect(ruleMatches(exact, call('mcp__gitlab__a'))).toBe(true);
+    expect(ruleMatches(exact, call('mcp__gitlab__b'))).toBe(false);
+  });
+
+  test('evaluatePermission: deny 通配挡住 mutating 调用', () => {
+    const config = parsePermissionRules({ permissions: { deny: ['mcp__github*'] } }, TOOLS);
+    const verdict = evaluatePermission(
+      { name: 'mcp__github__push', input: {}, cwd: '/tmp', isMutating: true, readOnly: false },
+      'ask',
+      config,
+      [],
+    );
+    expect(verdict.action).toBe('deny');
+  });
+});
