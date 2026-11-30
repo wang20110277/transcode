@@ -29,6 +29,8 @@ export interface TranscodeConfig {
   webSearch?: unknown;
   /** Permission rules by effect; each entry is `tool` or `tool(object)`. See agent/permission-rules.ts. */
   permissions?: { allow?: string[]; ask?: string[]; deny?: string[] };
+  /** MCP servers (user level; project level lives in .transcode/mcp.json). Normalized by mcp/config.ts. */
+  mcpServers?: Record<string, unknown>;
 }
 
 /** Raw (on-disk) shape of the autoUpdate config block. */
