@@ -71,13 +71,24 @@ export class McpManager {
     try {
       const client = new Client({ name: 'transcode', version: VERSION });
       const transport = opts.transportFor ? opts.transportFor(spec) : this.transportFor(spec);
+      // The SDK pipes child stderr into an unread PassThrough: consume it so a
+      // chatty server cannot grow memory without bound (spec: 挂死防护).
+      (transport as { stderr?: { resume(): void } }).stderr?.resume();
       await withTimeout(client.connect(transport), timeoutMs, `connect ${spec.name}`);
       entry.client = client;
       client.onclose = () => {
         if (entry.state === 'connected') entry.state = 'disconnected';
       };
-      const listed = await withTimeout(client.listTools(), timeoutMs, `list tools ${spec.name}`);
-      for (const raw of listed.tools) {
+      // Follow the pagination cursor: a server that pages silently hides
+      // every page after the first from the model otherwise.
+      let cursor: string | undefined;
+      do {
+        const listed = await withTimeout(
+          client.listTools(cursor ? { cursor } : {}),
+          timeoutMs,
+          `list tools ${spec.name}`,
+        );
+        for (const raw of listed.tools) {
         const def = raw as McpToolDef;
         const exposed = mcpToolName(spec.name, String(def.name ?? ''));
         if (!exposed) {
@@ -91,7 +102,9 @@ export class McpManager {
         this.#claimed.add(exposed);
         this.#tools.push(wrapMcpTool(client, spec, def, { isConnected: () => entry.state === 'connected' && !this.#closed }));
         entry.toolNames.push(exposed);
-      }
+        }
+        cursor = listed.nextCursor;
+      } while (cursor);
       entry.state = 'connected';
     } catch (error) {
       entry.state = 'failed';

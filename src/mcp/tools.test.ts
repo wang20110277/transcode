@@ -39,6 +39,9 @@ describe('mcpToolName', () => {
     ['a', 'bad name', undefined],
     ['a', 'bad\u0000name', undefined],
     ['a', '', undefined],
+    ['a', 'search.web', undefined],
+    ['a', '工具', undefined],
+    ['a'.repeat(56), 'tool', undefined],
     ['bad name', 'x', undefined],
   ];
   for (const [server, tool, expected] of cases) {

@@ -146,3 +146,59 @@ describe('mcp manager singleton', () => {
     await manager.close();
   });
 });
+
+describe('review fixes', () => {
+  test('listTools 分页:跟随 nextCursor 拿全所有页', async () => {
+    const server = new Server({ name: 'mem', version: '0' }, { capabilities: { tools: {} } });
+    server.setRequestHandler(ListToolsRequestSchema, async (request) => {
+      if ((request.params as { cursor?: string } | undefined)?.cursor === 'page2') {
+        return { tools: [{ name: 'p2b', description: 'x', inputSchema: { type: 'object', properties: {} } }] };
+      }
+      return {
+        tools: [{ name: 'p1a', description: 'x', inputSchema: { type: 'object', properties: {} } }],
+        nextCursor: 'page2',
+      };
+    });
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverT);
+    const manager = await McpManager.connect([spec({ name: 'pg' })], { transportFor: () => clientT });
+    expect(manager.tools().map((t) => t.name)).toEqual(['mcp__pg__p1a', 'mcp__pg__p2b']);
+    await manager.close();
+  });
+
+  test('stdio transport 的 stderr 被消费(不留在无人读的 pipe 里)', async () => {
+    const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+    const require = createRequire(import.meta.url);
+    const inject = (id: string): string =>
+      pathToFileURL(require.resolve(`@modelcontextprotocol/sdk/${id}`)).href;
+    const dir = mkdtempSync(path.join(tmpdir(), 'mcp-drain-'));
+    const fixturePath = path.join(dir, 'server.mjs');
+    writeFileSync(
+      fixturePath,
+      `import { Server } from '${inject('server/index.js')}';\n` +
+        `import { StdioServerTransport } from '${inject('server/stdio.js')}';\n` +
+        `import { ListToolsRequestSchema } from '${inject('types.js')}';\n` +
+        `process.stderr.write('noisy\\n');\n` +
+        `const server = new Server({ name: 'echo-srv', version: '0.0.1' }, { capabilities: { tools: {} } });\n` +
+        `server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object', properties: {} } }] }));\n` +
+        `await server.connect(new StdioServerTransport());\n`,
+    );
+    try {
+      const transport = new StdioClientTransport({
+        command: process.execPath,
+        args: [fixturePath],
+        env: { ...(process.env as Record<string, string>) },
+        stderr: 'pipe',
+      });
+      const manager = await McpManager.connect([spec({ name: 'drain' })], {
+        connectTimeoutMs: 15_000,
+        transportFor: () => transport,
+      });
+      expect(manager.statuses()[0]!.state).toBe('connected');
+      expect(transport.stderr?.readableFlowing).toBe(true);
+      await manager.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

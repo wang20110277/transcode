@@ -23,11 +23,16 @@ const DEFAULT_CALL_TIMEOUT_MS = 60_000;
 const isIllegalSegment = (segment: string): boolean =>
   segment === '' || /[\/\s]/.test(segment) || /[\x00-\x1f\x7f]/.test(segment);
 
-/** `mcp__<server>__<tool>`; illegal characters or an empty segment → undefined. */
+/** Provider tool-name rules cap names at 64 chars of [a-zA-Z0-9_-]; a longer
+ * or off-charset composite would 400 every request, so it is skipped instead. */
+const MAX_COMPOSITE_TOOL_NAME = 64;
+
+/** `mcp__<server>__<tool>`; illegal characters or an oversized composite → undefined. */
 export function mcpToolName(server: string, tool: string): string | undefined {
   if (!MCP_NAME_RE.test(server)) return undefined;
-  if (isIllegalSegment(tool)) return undefined;
-  return `mcp__${server}__${tool}`;
+  if (isIllegalSegment(tool) || !MCP_NAME_RE.test(tool)) return undefined;
+  const name = `mcp__${server}__${tool}`;
+  return name.length <= MAX_COMPOSITE_TOOL_NAME ? name : undefined;
 }
 
 export function wrapMcpTool(

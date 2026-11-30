@@ -96,9 +96,11 @@ export class AcpSession {
   /** This session's MCP servers (per-session isolation; never global). */
   private mcp?: McpManager;
 
-  /** Connects this session's MCP servers; failures land in status, not throws. */
+  /** Connects this session's MCP servers; failures land in status, not throws.
+   * A prior manager is closed first, so reconnecting never leaks children. */
   async connectMcp(servers: McpServerSpec[], opts?: McpConnectOptions): Promise<void> {
     if (servers.length === 0) return;
+    if (this.mcp) await this.mcp.close().catch(() => undefined);
     this.mcp = await McpManager.connect(servers, opts);
   }
 
@@ -153,6 +155,9 @@ export class AcpSession {
   close(): void {
     this.closed = true;
     this.cancel();
+    // MCP stdio children must not outlive the session in a long-lived host.
+    void this.mcp?.close().catch(() => undefined);
+    this.mcp = undefined;
   }
 
   /**

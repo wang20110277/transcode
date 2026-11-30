@@ -247,3 +247,59 @@ describe('forwardEvent 对 tool_progress 与未知类型的安全', () => {
     expect(updates).toHaveLength(0);
   });
 });
+
+describe('AcpSession MCP lifecycle', () => {
+  test('close() 关掉会话的 MCP manager(子进程不残留)', async () => {
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
+    const { ListToolsRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
+    const { McpManager } = await import('../mcp/manager.js');
+    const server = new Server({ name: 'mem', version: '0' }, { capabilities: { tools: {} } });
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }) as never);
+    let serverClosed = false;
+    server.onclose = () => {
+      serverClosed = true;
+    };
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverT);
+
+    const session = new AcpSession(fakeHost, workspace, undefined as never);
+    await session.connectMcp(
+      [{ name: 'x', source: 'acp', transport: 'stdio', command: 'y' }],
+      { transportFor: () => clientT },
+    );
+    session.close();
+    await Bun.sleep(30);
+    expect(serverClosed).toBe(true);
+  });
+
+  test('connectMcp 重复调用:先关旧 manager 再接新的', async () => {
+    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
+    const { ListToolsRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
+    const makeServer = (): { server: InstanceType<typeof Server>; clientT: unknown } => {
+      const server = new Server({ name: 'mem', version: '0' }, { capabilities: { tools: {} } });
+      server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }) as never);
+      const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+      void server.connect(serverT);
+      return { server, clientT };
+    };
+    const first = makeServer();
+    const second = makeServer();
+    await Bun.sleep(20);
+    let firstClosed = false;
+    first.server.onclose = () => {
+      firstClosed = true;
+    };
+
+    const session = new AcpSession(fakeHost, workspace, undefined as never);
+    const { McpManager } = await import('../mcp/manager.js');
+    const opts = { transportFor: (s: { name: string }) => (s.name === 'a' ? first.clientT : second.clientT) };
+    await session.connectMcp([{ name: 'a', source: 'acp', transport: 'stdio', command: 'x' }], opts as never);
+    await session.connectMcp([{ name: 'b', source: 'acp', transport: 'stdio', command: 'x' }], { transportFor: () => second.clientT } as never);
+    await Bun.sleep(30);
+    expect(firstClosed).toBe(true);
+    session.close();
+  });
+});
