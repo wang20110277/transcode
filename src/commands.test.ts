@@ -349,3 +349,64 @@ describe('commands command', () => {
     expect(findCommand('commands')).toBeDefined();
   });
 });
+
+describe('mcp command', () => {
+  const ctx = { modelId: 'deepseek', setModelId: () => {} };
+
+  afterEach(async () => {
+    const { setMcpManager } = await import('./mcp/manager.js');
+    setMcpManager(undefined);
+  });
+
+  test('is registered so /help lists it', () => {
+    expect(findCommand('mcp')).toBeDefined();
+  });
+
+  test('无 manager → 配置位置提示', async () => {
+    const mcp = findCommand('mcp')!;
+    const result = await mcp.execute([], ctx);
+    expect(result.output).toContain('~/.transcode.json');
+    expect(result.output).toContain('.transcode/mcp.json');
+  });
+
+  test('有 manager → 服务器行、状态、工具名;problems 收尾', async () => {
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
+    const { ListToolsRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
+    const { McpManager, setMcpManager } = await import('./mcp/manager.js');
+
+    const server = new Server({ name: 'mem', version: '0' }, { capabilities: { tools: {} } });
+    server.setRequestHandler(
+      ListToolsRequestSchema,
+      async () => ({ tools: [{ name: 'echo', description: 'x', inputSchema: { type: 'object', properties: {} } }] }) as never,
+    );
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverT);
+
+    const manager = await McpManager.connect(
+      [
+        { name: 'mysrv', source: 'user', transport: 'stdio', command: 'x' },
+        { name: 'deadsrv', source: 'project', transport: 'stdio', command: 'x' },
+      ],
+      {
+        connectTimeoutMs: 100,
+        transportFor: (s) => {
+          if (s.name === 'mysrv') return clientT;
+          throw new Error('spawn failed');
+        },
+      },
+    );
+    setMcpManager(manager);
+
+    const mcp = findCommand('mcp')!;
+    const result = await mcp.execute([], ctx);
+    expect(result.output).toContain('mysrv');
+    expect(result.output).toContain('connected');
+    expect(result.output).toContain('mcp__mysrv__echo');
+    expect(result.output).toContain('deadsrv');
+    expect(result.output).toContain('failed');
+    expect(result.output).toContain('spawn failed');
+    await manager.close();
+  });
+});

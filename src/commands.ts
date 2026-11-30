@@ -169,6 +169,33 @@ const commands: Command[] = [
     },
   },
   {
+    name: 'mcp',
+    description: 'List MCP servers, tools and status',
+    execute: async () => {
+      const { getMcpManager } = await import('./mcp/manager.js');
+      const manager = getMcpManager();
+      if (!manager) {
+        return {
+          output:
+            '未配置 MCP 服务器。在 ~/.transcode.json 或 .transcode/mcp.json 里加 mcpServers。',
+        };
+      }
+      const statuses = manager.statuses();
+      if (statuses.length === 0) {
+        return { output: 'MCP:三来源均未配置任何服务器。' };
+      }
+      const sourceLabel: Record<string, string> = { user: '用户', project: '项目', acp: 'ACP' };
+      const lines = statuses.map((status) => {
+        const head =
+          `${status.name}(${sourceLabel[status.source] ?? status.source}·${status.transport}): ` +
+          `${status.state}(${status.tools.length})${status.error ? ` — ${status.error}` : ''}`;
+        return [head, ...status.tools.map((name) => `    ${name}`)].join('\n');
+      });
+      const problems = manager.problems();
+      return { output: [...lines, ...(problems.length > 0 ? ['', ...problems] : [])].join('\n') };
+    },
+  },
+  {
     name: 'skills',
     description: 'List skills, or install: /skills install <src> [--project]',
     execute: async (args) => {

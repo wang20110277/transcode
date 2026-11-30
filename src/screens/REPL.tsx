@@ -58,8 +58,10 @@ import {
 import { VERSION } from '../version.js';
 import { runAgentLoop, type PermissionRequest } from '../agent/loop.js';
 import { withPlanMode } from '../agent/system-prompt.js';
-import { AGENT_TOOL_NAMES, createToolSession } from '../agent/tools/index.js';
+import { AGENT_TOOL_NAMES, AGENT_TOOLS, createToolSession } from '../agent/tools/index.js';
 import { getPermissionMode, nextPermissionMode, setPermissionMode, subscribePermissionMode, type PermissionMode } from '../agent/permission.js';
+import { loadMcpSources, mergeMcpSources } from '../mcp/config.js';
+import { McpManager, setMcpManager } from '../mcp/manager.js';
 import { invalidRulesWarning, loadPermissionRules, rememberAlways } from '../agent/permission-rules.js';
 import {
   buildSessionRecord,
@@ -345,6 +347,9 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   // One tool session per process: bash cwd and read-file state persist
   // across prompts, like the ACP session.
   const toolSessionRef = useRef(createToolSession(process.cwd()));
+  // MCP servers: connected in the background at startup; their tools ride
+  // into every prompt via the session tool list (never the global registry).
+  const mcpRef = useRef<McpManager | undefined>(undefined);
   // Conversation persistence: lazily created record + model-generated title.
   const conversationRef = useRef<{ id: string; createdAt: number; titled: boolean } | null>(null);
   const conversationTitleRef = useRef('');
@@ -545,6 +550,43 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       addHistory({ input: '', output: warning });
       dragFlush();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // MCP servers connect in the background; tools join the table once ready.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { user, project, problems } = await loadMcpSources(process.cwd());
+        const merged = mergeMcpSources(user, project, []);
+        if (merged.length === 0) {
+          if (problems.length > 0) {
+            addHistory({ input: '', output: `⚠ MCP:\n${problems.map((item) => `  ${item}`).join('\n')}` });
+            dragFlush();
+          }
+          return;
+        }
+        const manager = await McpManager.connect(merged);
+        if (cancelled) {
+          await manager.close();
+          return;
+        }
+        mcpRef.current = manager;
+        setMcpManager(manager);
+        const notices = [...problems, ...manager.problems()];
+        if (notices.length > 0) {
+          addHistory({ input: '', output: `⚠ MCP:\n${notices.map((item) => `  ${item}`).join('\n')}` });
+          dragFlush();
+        }
+      } catch (error) {
+        addHistory({ input: '', output: `⚠ MCP 初始化失败:${(error as Error).message}` });
+        dragFlush();
+      }
+    })();
+    return () => {
+      cancelled = true;
+      void mcpRef.current?.close();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   // The terminal is ours while the REPL is mounted. Ink has taken
@@ -843,6 +885,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
           cwd: process.cwd(),
           messages: loopMessages,
           systemPrompt,
+          tools: [...AGENT_TOOLS, ...(mcpRef.current?.tools() ?? [])],
           planMode,
           permissionMode: getPermissionMode(),
           ...(turnBudget.enabled && turnBudget.tokens > 0
