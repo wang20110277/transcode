@@ -72,6 +72,7 @@ import {
   searchSessions,
   type SessionRecord,
 } from '../sessions/store.js';
+import { foldRecord, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
 import { listProjectSessions, resolveResumeTarget, splitResumeArgs } from '../sessions/resume.js';
 import { DEFAULT_KEEP_TURNS, compressSession, parseKeepCount, resolveContextTokens, shouldAutoCompact, transcriptEntries, splitTurns } from '../sessions/compact.js';
 import { walkFiles } from '../agent/tools/fs-utils.js';
@@ -344,6 +345,10 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | undefined>(undefined);
   const messagesRef = useRef<BaseMessage[]>([]);
+  // Observability events of this session (usage/toolCall/permission/slash/
+  // roundEnd/compaction): threaded into every persisted record so /resume
+  // continues the same log, and folded into a stats file at exit.
+  const eventsRef = useRef<SessionEvent[]>([]);
   // One tool session per process: bash cwd and read-file state persist
   // across prompts, like the ACP session.
   const toolSessionRef = useRef(createToolSession(process.cwd()));
@@ -358,6 +363,37 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   // Auto-compact breaker state: consecutive failures + warned-once flag.
   const autoCompactFailuresRef = useRef(0);
   const autoCompactWarnedRef = useRef(false);
+
+  /**
+   * Exit-time stats dump: fold the accumulated events into
+   * TRANSCODE_STATS_DIR/<project>/<id>.json. The session record is saved
+   * first so the final events (e.g. the /exit dispatch itself) also survive
+   * on disk for a later /resume; both writes are best-effort — exiting must
+   * never fail because a stats write did.
+   */
+  const flushSessionStats = (): void => {
+    const conversation = conversationRef.current;
+    if (!conversation || eventsRef.current.length === 0) return;
+    try {
+      const record = buildSessionRecord({
+        id: conversation.id,
+        title: conversationTitleRef.current,
+        createdAt: conversation.createdAt,
+        cwd: process.cwd(),
+        model: ctx.modelId,
+        messages: messagesRef.current,
+        summary: summaryRef.current,
+        events: eventsRef.current,
+      });
+      saveSession(record);
+      writeStatsFile(foldRecord(record), process.cwd());
+    } catch (error) {
+      process.stderr.write(
+        `[transcode] stats write failed: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+  };
+
   const lastSessionsRef = useRef<string[]>([]);
   // Snapshot for the /resume arrow-key picker (set together with the phase).
   const sessionPickerRef = useRef<SessionRecord[]>([]);
@@ -386,6 +422,9 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       conversationTitleRef.current = record.title;
       summaryRef.current = record.summary ?? null;
       messagesRef.current = record.messages;
+      // The resumed session's event log continues where the record left it
+      // (pre-stats records carry none; rounds before them count as partial).
+      eventsRef.current = record.events ?? [];
       toolSessionRef.current = createToolSession(process.cwd());
       // The confirmation line now lands WITH the streamed digest in
       // resumeWith (live region hosts the digest while compacting).
@@ -618,6 +657,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
           summaryRef.current = outcome.record.summary ?? null;
           messagesRef.current = outcome.record.messages;
           saveSession(outcome.record);
+          eventsRef.current.push({ type: 'compaction', ts: Date.now() });
           // Manual success heals the auto-compact breaker too.
           autoCompactFailuresRef.current = 0;
           autoCompactWarnedRef.current = false;
@@ -745,7 +785,12 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
           setPhase('idle');
           resolve(allow);
         };
-        const onAbort = () => settle(false);
+        const onAbort = () => {
+          // Esc while the question is up aborts the turn — that refusal is a
+          // permission decision too (n/Esc → denied).
+          eventsRef.current.push({ type: 'permission', name: request.name, decision: 'denied', ts: Date.now() });
+          settle(false);
+        };
         signal.addEventListener('abort', onAbort);
         pendingPermissionRef.current = { request, resolve: settle };
         setPhase('permission');
@@ -776,6 +821,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
         model: ctx.modelId,
         messages: messagesRef.current,
         summary: summaryRef.current,
+        events: eventsRef.current,
       });
       const outcome = await runCompaction(record, cfg.keepTurns);
       if (!outcome.compressed) {
@@ -789,6 +835,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       summaryRef.current = outcome.record.summary ?? null;
       messagesRef.current = outcome.record.messages;
       saveSession(outcome.record);
+      eventsRef.current.push({ type: 'compaction', ts: Date.now() });
       autoCompactFailuresRef.current = 0;
       autoCompactWarnedRef.current = false;
       landLive({ input: '' });
@@ -971,6 +1018,9 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
 
         // Persist the conversation for /sessions and /resume.
         if (!conversationRef.current) {
+          // A brand-new conversation starts its event log at zero; this
+          // round's events (pushed right below) then open it.
+          eventsRef.current = [];
           conversationRef.current = {
             id: newSessionId(),
             createdAt: Date.now(),
@@ -980,6 +1030,9 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
           // a 16k body (I4).
           conversationTitleRef.current = (display ?? text).replace(/\s+/g, ' ').trim().slice(0, 24) || '新对话';
         }
+        // The finished round's events join the session log (after the
+        // new-conversation reset above, so a fresh log opens with them).
+        eventsRef.current.push(...result.events);
         const conversation = conversationRef.current;
         const persist = () =>
           saveSession(
@@ -991,6 +1044,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
               model: ctx.modelId,
               messages: messagesRef.current,
               summary: summaryRef.current,
+              events: eventsRef.current,
             }),
           );
         persist();
@@ -1393,6 +1447,10 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
     }
 
     if (cmdName === 'new') {
+      // The outgoing conversation's stats land on disk before its events
+      // are discarded (startNewConversation drops the conversation ref).
+      flushSessionStats();
+      eventsRef.current = [];
       startNewConversation();
       addHistory({ input: trimmed, output: '已开始新对话。' });
       maybeContinueQueue(fromQueue);
@@ -1526,6 +1584,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
           model: ctx.modelId,
           messages: messagesRef.current,
           summary: summaryRef.current,
+          events: eventsRef.current,
         });
         const outcome = process.env.TRANSCODE_MOCK === '1'
           ? { compressed: false as const, record, error: 'mock 模式无模型' }
@@ -1534,6 +1593,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
           summaryRef.current = outcome.record.summary ?? null;
           messagesRef.current = outcome.record.messages;
           saveSession(outcome.record);
+          eventsRef.current.push({ type: 'compaction', ts: Date.now() });
           // Manual success heals the auto-compact breaker too.
           autoCompactFailuresRef.current = 0;
           autoCompactWarnedRef.current = false;
@@ -1566,6 +1626,12 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       setSavedInput('');
       await runChat(INIT_PROMPT, trimmed);
       return;
+    }
+
+    // A slash dispatch is a user-invoked command: record it before the
+    // builtin/custom/skill chains run (the exit flush folds it into stats).
+    if (trimmed.startsWith('/')) {
+      eventsRef.current.push({ type: 'slash', name: cmdName, ts: Date.now() });
     }
 
     const cmd = findCommand(cmdName);
@@ -1614,6 +1680,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       const result = await executeCommand(cmd, args, ctx);
 
       if (result.exit) {
+        flushSessionStats();
         exit();
         return;
       }
@@ -1781,13 +1848,18 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
         addHistory({ input: '', output: '(队列已清空)' });
         return;
       }
+      flushSessionStats();
       exit();
       return;
     }
 
     if (phase === 'permission') {
       if (ch === 'y' || ch === 'Y' || key.return) {
-        pendingPermissionRef.current?.resolve(true);
+        const pending = pendingPermissionRef.current;
+        if (pending) {
+          eventsRef.current.push({ type: 'permission', name: pending.request.name, decision: 'allowed', ts: Date.now() });
+          pending.resolve(true);
+        }
         return;
       }
       if (ch === 'a' || ch === 'A') {
@@ -1796,12 +1868,17 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
         const pending = pendingPermissionRef.current;
         if (pending?.request.alwaysRule) {
           rememberAlways({ name: pending.request.name, input: pending.request.input }, process.cwd(), 'allow');
+          eventsRef.current.push({ type: 'permission', name: pending.request.name, decision: 'alwaysAllowed', ts: Date.now() });
           pending.resolve(true);
         }
         return;
       }
       if (ch === 'n' || ch === 'N') {
-        pendingPermissionRef.current?.resolve(false);
+        const pending = pendingPermissionRef.current;
+        if (pending) {
+          eventsRef.current.push({ type: 'permission', name: pending.request.name, decision: 'denied', ts: Date.now() });
+          pending.resolve(false);
+        }
         return;
       }
       return;
