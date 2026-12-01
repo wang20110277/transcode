@@ -8,7 +8,7 @@ import {
   type BaseMessage,
 } from '@langchain/core/messages';
 import { createModel, getSelectableModels, modelLabel, resolveModel, validateModelSpec } from '../provider/provider.js';
-import { runAgentLoop, type AgentEvent, type PermissionRequest } from '../agent/loop.js';
+import { runAgentLoop, type AgentEvent, type PermissionRequest, type StopReason } from '../agent/loop.js';
 import { AGENT_TOOLS, createToolSession, type ToolSession } from '../agent/tools/index.js';
 import type { McpServerSpec } from '../mcp/config.js';
 import { McpManager, type McpConnectOptions } from '../mcp/manager.js';
@@ -45,6 +45,21 @@ export interface AcpSessionHost {
 }
 
 const MAX_TOOL_OUTPUT_IN_UPDATE = 20_000;
+
+/**
+ * Loop stop reasons → the ACP enum. Exhaustive over `StopReason`, so adding a
+ * loop reason fails to compile here instead of leaking to a host unchecked.
+ * `stalled` (no ACP counterpart) reads as the turn rail; `stream_error` is an
+ * error outcome, which ACP expresses as `refusal`.
+ */
+const ACP_STOP_REASON: Record<StopReason, AcpStopReason> = {
+  end_turn: 'end_turn',
+  cancelled: 'cancelled',
+  refusal: 'refusal',
+  max_turn_requests: 'max_turn_requests',
+  stalled: 'max_turn_requests',
+  stream_error: 'refusal',
+};
 
 function modelCatalog(currentId: string): AcpModelInfo[] {
   const models: AcpModelInfo[] = getSelectableModels().map((model) => ({
@@ -355,10 +370,7 @@ export class AcpSession {
       this.events.push(...result.events);
 
       this.trimHistory();
-      // 'stalled' has no ACP counterpart; report it as the closest reason.
-      const stopReason =
-        result.stopReason === 'stalled' ? 'max_turn_requests' : result.stopReason;
-      return { stopReason: stopReason as AcpStopReason };
+      return { stopReason: ACP_STOP_REASON[result.stopReason] };
     } catch (error) {
       if (signal.aborted) return { stopReason: 'cancelled' };
 

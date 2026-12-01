@@ -51,6 +51,9 @@ export async function runCli(argv: string[]): Promise<void> {
   }
 
   if (command === 'run') {
+    // No Ink here either: keep LangChain's per-chunk merge warnings out of a
+    // piped run's stderr (same as the acp branch).
+    quietLibraryNoise();
     // v1 has no MCP in the one-shot run (spec §二): configured servers are
     // silently ignored, but the user gets one stderr line saying so.
     const { loadConfig } = await import('./config.js');

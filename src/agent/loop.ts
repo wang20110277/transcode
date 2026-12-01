@@ -77,7 +77,9 @@ export type StopReason =
   | 'cancelled'
   | 'max_turn_requests'
   | 'stalled'
-  | 'refusal';
+  | 'refusal'
+  /** The stream failed and transport retries are exhausted — the round is a failure, never a reply. */
+  | 'stream_error';
 
 export interface AgentLoopOptions {
   /** Context budget in tokens (CJK-calibrated estimate); undefined skips the in-turn gate. */
@@ -234,15 +236,21 @@ async function runMockTurn(
       input,
     });
 
-    const allowed = options.requestPermission
-      ? await options.requestPermission({
-          toolCallId,
-          name: tool.name,
-          title: tool.title(input),
-          kind: tool.kind,
-          input,
-        })
-      : true;
+    // Mirror the real path's gate: only a mutating call whose input is not
+    // read-only asks. Non-interactive callers (run) pass an always-deny
+    // requestPermission — the mock's read-only echo must not need an
+    // interactive answer to run.
+    const needsPermission = tool.isMutating && tool.isReadOnly?.(input) !== true;
+    const allowed =
+      needsPermission && options.requestPermission
+        ? await options.requestPermission({
+            toolCallId,
+            name: tool.name,
+            title: tool.title(input),
+            kind: tool.kind,
+            input,
+          })
+        : true;
 
     const result = allowed
       ? await invokeTool(tool, input, {
@@ -508,7 +516,7 @@ async function runAgentLoopInner(
             text: `\n⚠ 模型连接失败(已重试 ${STREAM_ERROR_RETRIES} 轮):${error instanceof Error ? error.message : String(error)}`,
           });
           messages.push(new AIMessage({ content: text, tool_calls: [] }));
-          return { stopReason: 'end_turn', messages };
+          return { stopReason: 'stream_error', messages };
         }
         await options.onEvent({
           type: 'text',
@@ -539,6 +547,8 @@ async function runAgentLoopInner(
           type: 'text',
           text: `\n⚠ 模型连续 ${EMPTY_RESPONSE_RETRIES + 1} 次返回空响应(重试后仍为空)——请重发本轮或换个问法。`,
         });
+        messages.push(new AIMessage({ content: '', tool_calls: [] }));
+        return { stopReason: 'stream_error', messages };
       }
       messages.push(new AIMessage({ content: '', tool_calls: [] }));
       return { stopReason: 'end_turn', messages };

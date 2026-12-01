@@ -811,7 +811,7 @@ describe('empty-response recovery', () => {
     expect(texts.join('')).toContain('最终答案来了');
   });
 
-  test('重试仍空 → end_turn 且发出可见 ⚠(不再无声丢回复)', async () => {
+  test('重试仍空 → stream_error 且发出可见 ⚠(不再无声丢回复,也不再装作正常结束)', async () => {
     const events: Array<{ type: string; text?: string }> = [];
     const result = await runAgentLoop({
       model: scriptedModel([
@@ -826,7 +826,7 @@ describe('empty-response recovery', () => {
       tools: [fakeTool],
       onEvent: (event) => events.push(event as never),
     });
-    expect(result.stopReason).toBe('end_turn');
+    expect(result.stopReason).toBe('stream_error');
     const texts = events.filter((e) => e.type === 'text').map((e) => e.text ?? '');
     expect(texts.some((t) => t.includes('重试(第 1/2 轮)'))).toBe(true);
     expect(texts.some((t) => t.includes('重试(第 2/2 轮)'))).toBe(true);
@@ -906,7 +906,7 @@ describe('stream-error retry', () => {
       onEvent: (event) => events.push(event as never),
     });
     expect(attempt).toBe(3); // 1 + 2 retries
-    expect(result.stopReason).toBe('end_turn');
+    expect(result.stopReason).toBe('stream_error');
     expect(events.some((e) => e.type === 'text' && (e.text ?? '').includes('⚠'))).toBe(true);
   });
 });

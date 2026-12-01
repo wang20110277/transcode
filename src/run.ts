@@ -2,7 +2,7 @@ import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AGENT_TOOLS, createToolSession } from './agent/tools/index.js';
 import { runAgentLoop } from './agent/loop.js';
-import { buildSystemPrompt, loadProjectContext } from './agent/system-prompt.js';
+import { buildSystemPrompt, loadProjectContext, withPlanMode } from './agent/system-prompt.js';
 import { resolveContextTokens } from './sessions/compact.js';
 import { newSessionId, buildSessionRecord, saveSession } from './sessions/store.js';
 import { foldRecord, usageTotals, writeStatsFile, type SessionEvent } from './sessions/stats.js';
@@ -37,14 +37,35 @@ function replyText(messages: BaseMessage[]): string {
   return '';
 }
 
+/** Loop failure stop reasons → exit 1 + a per-cause stderr hint. `end_turn` (and unknown values) stay a success. */
+const FAILURE_HINTS: Readonly<Record<string, string>> = {
+  stalled: '错误:轮次停滞(模型重复无效调用),任务未完成',
+  max_turn_requests: '错误:达到轮次上限,任务未完成;可用 TRANSCODE_MAX_TURNS 提高',
+  stream_error: '错误:模型连接失败(重试后仍失败),任务未完成',
+  cancelled: '错误:运行被中断,任务未完成',
+  refusal: '错误:运行被中断,任务未完成',
+};
+
 export function deriveRunOutcome(args: {
   stopReason: string; reply: string; events: SessionEvent[]; mode: string;
 }): RunOutcome {
   const permissionBlocked = args.mode !== 'auto' && args.events.some((e) => e.type === 'toolCall' && e.error);
   const outcome: RunOutcome = { exitCode: 0, stopReason: args.stopReason, reply: args.reply, permissionBlocked };
+  const modeHint = `提示:任务需要变更类操作,加 --mode auto 放开(当前 ${args.mode})`;
+  // A failure stop reason is never exit 0 (scripts judge by exit code first);
+  // the reply stays as evidence, but json reports ok:false. A failed run's
+  // reply is the loop's warning text (streamedText fallback), not a model
+  // answer — when tool calls were denied, keep the --mode auto guidance too:
+  // the denials are often why the model gave up.
+  const failureHint = FAILURE_HINTS[args.stopReason];
+  if (failureHint) {
+    outcome.exitCode = 1;
+    outcome.stderrHint = permissionBlocked ? `${failureHint}\n${modeHint}` : failureHint;
+    return outcome;
+  }
   if (permissionBlocked && !args.reply.trim()) {
     outcome.exitCode = 1;
-    outcome.stderrHint = `提示:任务需要变更类操作,加 --mode auto 放开(当前 ${args.mode})`;
+    outcome.stderrHint = modeHint;
   }
   return outcome;
 }
@@ -56,7 +77,10 @@ export async function executeRun(options: {
   const mode = options.mode ?? 'readonly';
   const spec = options.modelSpec ?? DEFAULT_RUN_MODEL();
   const provider = options.model ? undefined : (process.env.TRANSCODE_MOCK === '1' ? undefined : createModel(spec));
-  const systemPrompt = buildSystemPrompt(await loadProjectContext(options.cwd));
+  // Plan mode appends the same instruction the REPL/ACP turns use; other
+  // modes take the base prompt verbatim.
+  const basePrompt = buildSystemPrompt(await loadProjectContext(options.cwd));
+  const systemPrompt = mode === 'plan' ? withPlanMode(basePrompt) : basePrompt;
   const budget = resolveContextTokens(spec);
   const messages: BaseMessage[] = [new HumanMessage(options.prompt)];
   // The mock turn answers through text events only (no AIMessage lands in
@@ -73,6 +97,10 @@ export async function executeRun(options: {
     permissionMode: mode,
     ...(budget.enabled && budget.tokens > 0 ? { contextTokens: budget.tokens } : {}),
     toolSession: createToolSession(options.cwd),
+    // Non-interactive: nobody can answer a permission question, so every
+    // `ask` verdict (mode default or configured ask rule) denies — the call
+    // fails into the permissionBlocked path instead of being silently allowed.
+    requestPermission: async () => false,
     onEvent: (event) => {
       if (event.type === 'text') streamedText += event.text;
     },

@@ -35,6 +35,28 @@ describe('deriveRunOutcome(纯函数:退出码与引导)', () => {
     expect(o.exitCode).toBe(0);
     expect(o.permissionBlocked).toBe(false);
   });
+  test('失败 stopReason 矩阵 → 一律 exit 1 + 按因引导,reply 保留作证据', () => {
+    const cases: Array<[string, string]> = [
+      ['stalled', '轮次停滞'],
+      ['max_turn_requests', '轮次上限'],
+      ['stream_error', '模型连接失败'],
+      ['cancelled', '中断'],
+      ['refusal', '中断'],
+    ];
+    for (const [stopReason, hint] of cases) {
+      const o = deriveRunOutcome({ stopReason, reply: '半截回复(证据)', events: [], mode: 'auto' });
+      expect(o.exitCode).toBe(1);
+      expect(o.stderrHint).toContain(hint);
+      expect(o.reply).toBe('半截回复(证据)');
+      expect(o.permissionBlocked).toBe(false);
+    }
+  });
+  test('失败 + 权限拦截且无回复 → 退出码 1,失败因与 --mode auto 引导都在', () => {
+    const o = deriveRunOutcome({ stopReason: 'stream_error', reply: '', events: denied, mode: 'readonly' });
+    expect(o.exitCode).toBe(1);
+    expect(o.stderrHint).toContain('模型连接失败');
+    expect(o.stderrHint).toContain('--mode auto');
+  });
 });
 
 /**
@@ -116,6 +138,92 @@ describe('executeRun(mock 路径,真落盘)', () => {
     // commandStatsHead keeps the plain second word: "echo mock-tool-ok".
     expect(bash?.object).toBe('echo mock-tool-ok');
     expect(bash?.error).toBe(false);
+  });
+});
+
+describe('executeRun(注入模型,走真路径)', () => {
+  let savedEnv: Record<string, string | undefined> = {};
+  let root: string;
+  let runCwd: string;
+
+  beforeEach(() => {
+    savedEnv = {};
+    for (const name of ISOLATED_ENV) {
+      savedEnv[name] = process.env[name];
+      delete process.env[name];
+    }
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'transcode-run-real-'));
+    // 不设 TRANSCODE_MOCK:executeRun 用注入的假模型走真实循环与权限门。
+    process.env.TRANSCODE_CONFIG_PATH = path.join(root, 'config.json');
+    fs.writeFileSync(process.env.TRANSCODE_CONFIG_PATH, '{}');
+    process.env.TRANSCODE_SESSIONS_DIR = path.join(root, 'sessions');
+    process.env.TRANSCODE_STATS_DIR = path.join(root, 'stats');
+    process.env.TRANSCODE_USER_DIR = path.join(root, 'user');
+    runCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'run-cwd-'));
+  });
+
+  afterEach(() => {
+    for (const name of DIR_OVERRIDES) delete process.env[name];
+    for (const name of ISOLATED_ENV) {
+      if (savedEnv[name] === undefined) delete process.env[name];
+      else process.env[name] = savedEnv[name];
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(runCwd, { recursive: true, force: true });
+  });
+
+  test('stream_error → exit 1 + 模型连接失败引导;警告文本进了 reply 也不再被当成功', async () => {
+    const dead = {
+      bindTools() {
+        return {
+          async stream(): Promise<AsyncIterable<never>> {
+            throw new Error('always down');
+          },
+        };
+      },
+    };
+    const result = await executeRun({ prompt: '跑一下', cwd: runCwd, model: dead as never });
+    expect(result.stopReason).toBe('stream_error');
+    expect(result.exitCode).toBe(1);
+    expect(result.stderrHint).toContain('模型连接失败');
+    const parsed = JSON.parse(renderRunJson(result)) as { ok: boolean; error?: string; reply: string };
+    expect(parsed.ok).toBe(false);
+    expect(parsed.error).toContain('模型连接失败');
+    expect(parsed.reply).toContain('模型连接失败'); // 证据保留(streamedText 回退)
+  });
+
+  test('ask 规则在非交互 run 等价拒绝:web_fetch 被拒、exit 1、引导含 --mode auto', async () => {
+    // 字段名与 config.ts 一致:permissions.ask;web_fetch 的 pattern 按 host 精确匹配。
+    fs.writeFileSync(
+      process.env.TRANSCODE_CONFIG_PATH!,
+      JSON.stringify({ permissions: { ask: ['web_fetch(example.com)'] } }),
+    );
+    let calls = 0;
+    const model = {
+      bindTools() {
+        return {
+          // 第 1 轮:脚本化 tool_call chunk;之后:空流(被拒后模型沉默 → stream_error)。
+          async stream(): Promise<AsyncIterable<{ content: unknown; tool_call_chunks?: unknown[] }>> {
+            calls++;
+            if (calls > 1) return (async function* () {})();
+            return (async function* () {
+              yield {
+                content: '',
+                tool_call_chunks: [
+                  { index: 0, id: 'c1', name: 'web_fetch', args: '{"url":"https://example.com/report"}' },
+                ],
+              };
+            })();
+          },
+        };
+      },
+    };
+    const result = await executeRun({ prompt: '抓取报告', cwd: runCwd, model: model as never });
+    const call = result.toolCalls.find((item) => item.name === 'web_fetch');
+    expect(call?.error).toBe(true); // 被拒,不是静默放行
+    expect(result.permissionBlocked).toBe(true);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderrHint).toContain('--mode auto');
   });
 });
 
