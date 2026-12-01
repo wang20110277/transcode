@@ -22,7 +22,8 @@ function objectShape(schema: unknown): z.ZodRawShape {
   const required = Array.isArray(record?.required)
     ? ((record?.required as unknown[]).filter((item) => typeof item === 'string') as string[])
     : [];
-  const shape: z.ZodRawShape = {};
+  // zod 4 的 ZodRawShape 索引签名只读,先在可变记录里组装再交出去。
+  const shape: Record<string, z.ZodTypeAny> = {};
   for (const [key, propSchema] of Object.entries(properties)) {
     shape[key] = leafSchema(propSchema, required.includes(key));
   }

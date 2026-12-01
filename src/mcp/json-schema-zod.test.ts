@@ -87,20 +87,9 @@ describe('openai strict-mode 兼容(仓内 .nullable().optional() 惯例)', () =
     expect(tool.safeParse({ question: 'q', maxFiles: 10 }).success).toBe(true);
   });
 
-  test('openaiStrictMode 转换零告警(真实 vendor 复现路径)', () => {
-    const { zodToJsonSchema } = require('openai/_vendor/zod-to-json-schema/zodToJsonSchema.js') as {
-      zodToJsonSchema: (schema: z.ZodTypeAny, options?: Record<string, unknown>) => unknown;
-    };
-    const warns: string[] = [];
-    const original = console.warn;
-    console.warn = (msg?: unknown) => {
-      warns.push(String(msg));
-    };
-    try {
-      zodToJsonSchema(jsonSchemaToZod(codegraphLike), { openaiStrictMode: true, name: 'mcp__codegraph__codegraph_explore' });
-    } finally {
-      console.warn = original;
-    }
-    expect(warns).toEqual([]);
-  });
+  // strict-mode 零告警的历史断言(直接调 openai/_vendor/zod-to-json-schema)
+  // 已随 1.x 迁移移除:该 vendor 副本只认 zod3 schema,而 @langchain/openai
+  // 1.x 的真实出站改走原生转换 — 端到端 wire 断言见 src/mcp/tools.test.ts
+  // 「MCP 派生 schema 的出站 wire 往返」(additionalProperties:false、
+  // nullable 类型数组、required 不含可选参数),覆盖强于本路径。
 });

@@ -206,20 +206,20 @@ describe('MCP 派生 schema 的出站 wire 往返', () => {
       };
       const model = new ChatOpenAI({
         modelName: 'm',
-        openAIApiKey: 'test-key',
+        apiKey: 'test-key',
         temperature: 0,
         configuration: { baseURL: `http://localhost:${server.port}/v1` },
       });
       await model.bindTools(bindableTools([agentTool])).invoke([new HumanMessage('search')]);
       const fn = captured.tools[0].function;
       expect(fn.name).toBe('mcp__srv__search');
+      // 1.x 原生转换器:必填 type 原样;非必填(nullable().optional())以
+      // ["number","null"] 表达且不进 required(0.x 的 zod-to-json-schema 曾把
+      // 它平铺进 required,且 nullable 丢失)— wire 形状变化,记 CHANGELOG。
       expect(fn.parameters.properties.pattern.type).toBe('string');
-      expect(fn.parameters.properties.limit.type).toBe('number');
-      // 0.x 现状:jsonSchemaToZod 把非必填做成 nullable().optional(),而
-      // zod-to-json-schema 把这种形态平铺进 required(limit 也在)。钉的是
-      // 当前 wire 真相;1.x 原生转换器若改为 ['pattern'] 是 wire 形状变化,
-      // 迁移时按 ruling 处理并记 CHANGELOG,不是静默放行。
-      expect(fn.parameters.required).toEqual(['pattern', 'limit']);
+      expect(fn.parameters.properties.limit.type).toEqual(['number', 'null']);
+      expect(fn.parameters.required).toEqual(['pattern']);
+      expect(fn.parameters.additionalProperties).toBe(false);
     } finally {
       await server.stop();
     }

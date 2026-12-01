@@ -578,9 +578,10 @@ function buildChatModel(
       temperature: 0,
       // Anthropic requires max_tokens; keep a fixed floor when unrestricted.
       maxTokens: tokens ?? 8192,
-      // @langchain/anthropic defaults top_k/top_p to -1 and forwards them on
-      // every request. Strict Anthropic-compatible gateways reject that
-      // ("top_p is in (0, 1.0]"), so drop both keys unless explicitly set.
+      // 历史 workaround:@langchain/anthropic 0.x 默认 top_k/top_p = -1 且逐请求
+      // 转发,严格网关拒收("top_p is in (0, 1.0]")。1.x 已上游修复(默认
+      // undefined,未设不转发 — utils/params.js getSamplingParams);此处显式
+      // undefined 仅作防御保留,序列化时该键自然消失。
       invocationKwargs: { top_k: undefined, top_p: undefined },
       maxRetries: 2, // transport instability (429/5xx) with SDK backoff
     });
@@ -590,7 +591,7 @@ function buildChatModel(
   }
   return new ChatOpenAI({
     modelName: resolved.model,
-    openAIApiKey: apiKey,
+    apiKey: apiKey,
     temperature: 0,
     // undefined = 不设上限(思考模型的 reasoning 计入 max_tokens,固定
     // 8192 会在长思考轮把正文截没 → 空响应)。TRANSCODE_MAX_TOKENS 可显式限制。

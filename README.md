@@ -10,7 +10,7 @@
 
 ## 环境要求
 
-- Node.js >= 20（全局安装用户；入口为编译后的 `dist/cli.js`，`#!/usr/bin/env node`）
+- Node.js >= 22（全局安装用户；入口为编译后的 `dist/cli.js`，`#!/usr/bin/env node`。0.21.0 起下限由 20 抬至 22，随 @langchain/openai 1.x / openai 7 的 engines 要求）
 - Bun >= 1.3（仅本仓库开发/构建需要）
 - 至少一个模型提供商的 API Key
 

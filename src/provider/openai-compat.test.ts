@@ -178,7 +178,7 @@ describe('glm 无 role 流回归(@langchain/openai 消费)', () => {
     try {
       const model = new ChatOpenAI({
         modelName: 'glm-5.3-flash',
-        openAIApiKey: 'test-key',
+        apiKey: 'test-key',
         temperature: 0,
         configuration: {
           baseURL: `http://localhost:${server.port}/v1`,
@@ -218,7 +218,7 @@ describe('出站 wire:assistant 历史 tool_calls arguments 字符串化', () =>
     try {
       const model = new ChatOpenAI({
         modelName: 'm',
-        openAIApiKey: 'test-key',
+        apiKey: 'test-key',
         temperature: 0,
         configuration: {
           baseURL: `http://localhost:${server.port}/v1`,
