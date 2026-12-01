@@ -72,7 +72,7 @@ import {
   searchSessions,
   type SessionRecord,
 } from '../sessions/store.js';
-import { foldRecord, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
+import { foldRecord, usageTotals, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
 import { listProjectSessions, resolveResumeTarget, splitResumeArgs } from '../sessions/resume.js';
 import { DEFAULT_KEEP_TURNS, compressSession, estimateTokens, parseKeepCount, resolveContextTokens, shouldAutoCompact, transcriptEntries, splitTurns } from '../sessions/compact.js';
 import { walkFiles } from '../agent/tools/fs-utils.js';
@@ -1052,15 +1052,9 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
 
         // Round-tail token line: sum the round's usage events. Calls where the
         // gateway supplied no numbers count as unknown (honest-missing Σ ?).
-        const usageEvents = result.events.filter(
-          (e): e is Extract<SessionEvent, { type: 'usage' }> => e.type === 'usage',
-        );
-        let inSum = 0, outSum = 0, unknown = 0;
-        for (const e of usageEvents) {
-          if (e.inputTokens === undefined && e.outputTokens === undefined) unknown++;
-          inSum += e.inputTokens ?? 0; outSum += e.outputTokens ?? 0;
-        }
-        const line = tokenLine(inSum, outSum, unknown, usageEvents.length);
+        const { input: inSum, output: outSum, unknownCalls: unknown } = usageTotals(result.events);
+        const usageCount = result.events.filter((e) => e.type === 'usage').length;
+        const line = tokenLine(inSum, outSum, unknown, usageCount);
         if (line) streamAppend(`\n${line}`);
         const conversation = conversationRef.current;
         const persist = () =>

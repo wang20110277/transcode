@@ -103,9 +103,24 @@ export function classifyToolObject(name: string, input: Record<string, unknown>)
   }
 }
 
+/** Usage totals over events; the same accounting foldRecord applies to tokens. */
+export function usageTotals(events: SessionEvent[]): {
+  input: number; output: number; cacheRead: number; unknownCalls: number;
+} {
+  const totals = { input: 0, output: 0, cacheRead: 0, unknownCalls: 0 };
+  for (const event of events) {
+    if (event.type !== 'usage') continue;
+    if (event.inputTokens === undefined && event.outputTokens === undefined) totals.unknownCalls += 1;
+    totals.input += event.inputTokens ?? 0;
+    totals.output += event.outputTokens ?? 0;
+    totals.cacheRead += event.cacheReadTokens ?? 0;
+  }
+  return totals;
+}
+
 export function foldRecord(record: SessionRecord): SessionStats {
   const events = record.events ?? [];
-  const tokens = { input: 0, output: 0, cacheRead: 0, unknownCalls: 0 };
+  const tokens = usageTotals(events);
   const models: Record<string, number> = {};
   const tools: SessionStats['tools'] = {};
   const permissions = { ask: 0, allowed: 0, denied: 0, alwaysAllowed: 0, alwaysDenied: 0, byTool: {} as Record<string, number> };
@@ -117,13 +132,6 @@ export function foldRecord(record: SessionRecord): SessionStats {
     switch (event.type) {
       case 'usage': {
         models[event.model] = (models[event.model] ?? 0) + 1;
-        if (event.inputTokens === undefined && event.outputTokens === undefined) {
-          tokens.unknownCalls += 1;
-        } else {
-          tokens.input += event.inputTokens ?? 0;
-          tokens.output += event.outputTokens ?? 0;
-          tokens.cacheRead += event.cacheReadTokens ?? 0;
-        }
         break;
       }
       case 'toolCall': {
