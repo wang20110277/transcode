@@ -4,9 +4,13 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createToolSession, invokeTool } from '../agent/tools/index.js';
-import type { ToolContext } from '../agent/tools/types.js';
+import { bindableTools } from '../agent/tools/index.js';
+import type { AgentTool, ToolContext } from '../agent/tools/types.js';
 import type { McpServerSpec } from './config.js';
+import { jsonSchemaToZod } from './json-schema-zod.js';
 import { mcpToolName, wrapMcpTool, type McpToolDef } from './tools.js';
+import { ChatOpenAI } from '@langchain/openai';
+import { HumanMessage } from '@langchain/core/messages';
 
 const ctx: ToolContext = { cwd: '/tmp', session: createToolSession('/tmp') };
 
@@ -161,5 +165,63 @@ describe('wrapMcpTool execute', () => {
     const result = await invokeTool(tool, {}, ctx);
     expect(result.ok).toBe(false);
     expect(result.output).toContain('Invalid input');
+  });
+});
+
+describe('MCP 派生 schema 的出站 wire 往返', () => {
+  test('jsonSchemaToZod → bindableTools → bindTools:出站 parameters 形状正确', async () => {
+    let captured: any;
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        captured = await request.json(); // 服务端捕获 = 真实上线字节
+        return new Response(
+          JSON.stringify({
+            id: 'c1',
+            object: 'chat.completion',
+            choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    });
+    try {
+      // 与 wrapMcpTool 相同的 schema 来源(jsonSchemaToZod),与 loop.ts 相同的绑定路径(bindableTools)
+      const schema = jsonSchemaToZod({
+        type: 'object',
+        properties: {
+          pattern: { type: 'string', description: 'glob' },
+          limit: { type: 'number' },
+        },
+        required: ['pattern'],
+      });
+      const agentTool: AgentTool = {
+        name: 'mcp__srv__search',
+        description: 'search files',
+        schema,
+        kind: 'other',
+        isMutating: false,
+        title: () => 'search',
+        execute: async () => '',
+      };
+      const model = new ChatOpenAI({
+        modelName: 'm',
+        openAIApiKey: 'test-key',
+        temperature: 0,
+        configuration: { baseURL: `http://localhost:${server.port}/v1` },
+      });
+      await model.bindTools(bindableTools([agentTool])).invoke([new HumanMessage('search')]);
+      const fn = captured.tools[0].function;
+      expect(fn.name).toBe('mcp__srv__search');
+      expect(fn.parameters.properties.pattern.type).toBe('string');
+      expect(fn.parameters.properties.limit.type).toBe('number');
+      // 0.x 现状:jsonSchemaToZod 把非必填做成 nullable().optional(),而
+      // zod-to-json-schema 把这种形态平铺进 required(limit 也在)。钉的是
+      // 当前 wire 真相;1.x 原生转换器若改为 ['pattern'] 是 wire 形状变化,
+      // 迁移时按 ruling 处理并记 CHANGELOG,不是静默放行。
+      expect(fn.parameters.required).toEqual(['pattern', 'limit']);
+    } finally {
+      await server.stop();
+    }
   });
 });
