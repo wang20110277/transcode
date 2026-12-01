@@ -319,6 +319,16 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   // Context-budget gauge next to the mode indicator: share of the resolved
   // token budget the current transcript occupies (null = budget off/unknown).
   const [ctxPct, setCtxPct] = useState<number | null>(null);
+  // Refresh the gauge from the current transcript: called at round end and
+  // on resume; /new resets to null (gauge returns after the first round).
+  const refreshCtxGauge = useCallback(() => {
+    const budget = resolveContextTokens(ctx.modelId);
+    setCtxPct(
+      budget.enabled && budget.tokens > 0
+        ? Math.min(100, Math.round((estimateTokens(messagesRef.current) / budget.tokens) * 100))
+        : null,
+    );
+  }, [ctx.modelId]);
 
   const addHistory = useCallback((entry: HistoryEntry) => {
     setChat(prev => ({ ...prev, history: [...prev.history, entry] }));
@@ -429,10 +439,13 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       // (pre-stats records carry none; rounds before them count as partial).
       eventsRef.current = record.events ?? [];
       toolSessionRef.current = createToolSession(process.cwd());
+      // The resumed transcript's gauge shows immediately, not after the
+      // first resumed round (a long session can already be near budget).
+      refreshCtxGauge();
       // The confirmation line now lands WITH the streamed digest in
       // resumeWith (live region hosts the digest while compacting).
     },
-    [],
+    [refreshCtxGauge],
   );
 
   // @-mention file completion: lazy file list, active query, dismissed flag.
@@ -1066,12 +1079,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
         persist();
         // Context gauge for the mode line: transcript size vs the resolved
         // budget (capped at 100; null when the budget is disabled/zero).
-        const budget = resolveContextTokens(ctx.modelId);
-        setCtxPct(
-          budget.enabled && budget.tokens > 0
-            ? Math.min(100, Math.round((estimateTokens(messagesRef.current) / budget.tokens) * 100))
-            : null,
-        );
+        refreshCtxGauge();
         if (!conversation.titled && provider) {
           conversation.titled = true;
           const firstUserText = display ?? text;
@@ -1489,6 +1497,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       flushSessionStats();
       eventsRef.current = [];
       startNewConversation();
+      setCtxPct(null);
       addHistory({ input: trimmed, output: '已开始新对话。' });
       maybeContinueQueue(fromQueue);
       commitInput('');
