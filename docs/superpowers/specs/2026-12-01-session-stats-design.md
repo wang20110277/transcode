@@ -2,6 +2,8 @@
 
 日期:2026-12-01 · 状态:设计已确认 · 基线:transcode 0.18.0
 
+> 【裁定 2026-12-01·计划阶段】① permission 事件在 `requestPermission` **实现处**(REPL `askInTerminal` / ACP `askPermission`)发出,不在 loop——loop 的 `RequestPermission` 只回 boolean,拿不到 "always";规则/模式的机械 deny 不属人问,由 `toolCall.error` 覆盖。② decision 枚举拆为 `allowed` / `denied` / `alwaysAllowed` / `alwaysDenied`(ACP 的 `reject_always` 有极性);`ask` = 四者之和。③ usage 事件**始终发**(token 字段可缺省),`unknownCalls` 因此可数;原"没给就不记"语义作废。④ 对象归类:glob/grep 记 pattern(非路径);web_search 记 query 前两词(无域名);web_fetch 记 hostname。⑤ roundEnd 以一次 `runAgentLoop` 调用为一轮;子 agent 的 roundEnd 并入父回合时丢弃(父轮已计墙钟),usage/toolCall 保留。
+
 ## 意图
 
 每个会话结束后,把本次对话的观测数据落盘到 `~/.transcode/stats/`:token 消耗、调了哪些工具(含对象)、权限问答、slash 命令与 skill、轮次耗时、压缩次数。作为后续纠正与调优的依据,也是用量显示(roadmap 第 7 项)的数据层。
