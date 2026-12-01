@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import path from 'node:path';
-import type { SessionRecord } from './store.js';
+import { homedir } from 'node:os';
+import { projectSlugDir, type SessionRecord } from './store.js';
 import { splitTurns } from './compact.js';
 
 /** One observation inside a conversation; persisted on the session record. */
@@ -165,4 +167,30 @@ export function foldRecord(record: SessionRecord): SessionStats {
     skills,
     compactions,
   };
+}
+
+const statsRoot = (): string =>
+  process.env.TRANSCODE_STATS_DIR ?? path.join(homedir(), '.transcode', 'stats');
+
+export function statsFilePath(cwd: string, sessionId: string): string {
+  return path.join(statsRoot(), projectSlugDir(cwd), `${sessionId}.json`);
+}
+
+/** Atomic write, same tmp+rename pattern as saveSession. Returns the target path. */
+export function writeStatsFile(stats: SessionStats, cwd: string): string {
+  const target = statsFilePath(cwd, stats.sessionId);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const tmp = `${target}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(stats, null, 2));
+  try {
+    fs.renameSync(tmp, target);
+  } catch (error) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // best-effort cleanup
+    }
+    throw error;
+  }
+  return target;
 }

@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { HumanMessage } from '@langchain/core/messages';
-import { classifyToolObject, foldRecord, type SessionEvent } from './stats.js';
+import { classifyToolObject, foldRecord, statsFilePath, writeStatsFile, type SessionEvent } from './stats.js';
 import type { SessionRecord } from './store.js';
 
 const ev = (e: Omit<SessionEvent, 'ts'> & { ts?: number }): SessionEvent =>
@@ -69,5 +72,25 @@ describe('foldRecord', () => {
     expect(old.rounds).toBe(0);
     expect(old.tokens.unknownCalls).toBe(0);
     expect(Object.keys(old.tools)).toHaveLength(0);
+  });
+});
+
+describe('writeStatsFile', () => {
+  it('写到 TRANSCODE_STATS_DIR/<项目slug>/<sessionId>.json,原子无 .tmp 残留', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stats-dir-'));
+    process.env.TRANSCODE_STATS_DIR = root;
+    try {
+      const stats = foldRecord(record({ id: 'sess-1', events: [ev({ type: 'roundEnd', durationMs: 1 })] }));
+      const target = writeStatsFile(stats, '/some/project');
+      expect(target).toBe(path.join(root, '-some-project', 'sess-1.json'));
+      expect(fs.existsSync(target)).toBe(true);
+      expect(fs.readdirSync(path.join(root, '-some-project')).some((f) => f.endsWith('.tmp'))).toBe(false);
+      expect(JSON.parse(fs.readFileSync(target, 'utf8')).sessionId).toBe('sess-1');
+      // statsFilePath 是纯路径计算,不依赖 env 已设
+      expect(statsFilePath('/a/b', 'id9')).toContain('id9.json');
+    } finally {
+      delete process.env.TRANSCODE_STATS_DIR;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
