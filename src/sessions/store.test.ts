@@ -1,14 +1,17 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn, test } from 'bun:test';
 import fs from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from '@langchain/core/messages';
+import type { SessionEvent } from './stats.js';
 import {
   buildSessionRecord,
   getSession,
   listSessions,
   newSessionId,
+  projectSlugDir,
+  readSessionRecord,
   saveSession,
   searchSessions,
   type SessionRecord,
@@ -181,6 +184,43 @@ describe('session store', () => {
     saveSession(sample('新对话', 'b'));
 
     expect(listSessions()[0]!.id).toBe('ses_test1');
+  });
+});
+
+describe('SessionRecord.events', () => {
+  it('buildSessionRecord 带上非空 events,空/null 不写字段', () => {
+    const base = { id: 's1', title: 't', createdAt: 1, cwd: '/x', model: 'glm', messages: [new HumanMessage('hi')] };
+    const ev: SessionEvent = { type: 'roundEnd', durationMs: 5, ts: 2 };
+    const withEvents = buildSessionRecord({ ...base, events: [ev] });
+    expect(withEvents.events).toEqual([ev]);
+    const without = buildSessionRecord({ ...base, events: [] });
+    expect('events' in without).toBe(false);
+    const nulled = buildSessionRecord({ ...base, events: null });
+    expect('events' in nulled).toBe(false);
+  });
+
+  it('saveSession → readSessionRecord 往返保留 events;旧格式(无 events)读出 undefined', () => {
+    const statsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stats-store-'));
+    process.env.TRANSCODE_SESSIONS_DIR = statsDir;
+    try {
+      const record = buildSessionRecord({
+        id: 's2', title: 't', createdAt: 1, cwd: '/x', model: 'glm',
+        messages: [new AIMessage({ content: '', tool_calls: [{ id: 'c1', name: 'bash', args: { command: 'ls' } }] })],
+        events: [{ type: 'toolCall', name: 'bash', object: 'ls', error: false, durationMs: 3, ts: 1 }],
+      });
+      saveSession(record);
+      const back = readSessionRecord(path.join(process.env.TRANSCODE_SESSIONS_DIR, projectSlugDir('/x'), 's2.json'));
+      expect(back?.events).toEqual(record.events);
+      // 旧格式:手工写一份没有 events 的文件
+      const legacy = { ...JSON.parse(JSON.stringify({ ...record, events: undefined })), id: 's3' };
+      delete legacy.events;
+      fs.writeFileSync(path.join(process.env.TRANSCODE_SESSIONS_DIR, projectSlugDir('/x'), 's3.json'), JSON.stringify(legacy));
+      const old = readSessionRecord(path.join(process.env.TRANSCODE_SESSIONS_DIR, projectSlugDir('/x'), 's3.json'));
+      expect(old?.events).toBeUndefined();
+    } finally {
+      delete process.env.TRANSCODE_SESSIONS_DIR;
+      rmSync(statsDir, { recursive: true, force: true });
+    }
   });
 });
 

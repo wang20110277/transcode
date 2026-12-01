@@ -10,6 +10,7 @@ import {
   type BaseMessage,
   type MessageContent,
 } from '@langchain/core/messages';
+import type { SessionEvent } from './stats.js';
 
 /** A persisted conversation (one JSON file under ~/.transcode/sessions). */
 export interface SessionRecord {
@@ -22,6 +23,8 @@ export interface SessionRecord {
   messages: BaseMessage[];
   /** Distilled digest of turns older than the kept compaction window. */
   summary?: string;
+  /** Observability events, appended per round. Absent in pre-stats records. */
+  events?: SessionEvent[];
 }
 
 interface StoredMessage {
@@ -75,6 +78,8 @@ export interface SessionRecordInput {
   messages: BaseMessage[];
   /** Compaction digest; null/undefined records carry no summary field. */
   summary?: string | null;
+  /** Observability events; null/undefined records carry no events field. */
+  events?: SessionEvent[] | null;
 }
 
 /**
@@ -83,11 +88,12 @@ export interface SessionRecordInput {
  * from disk while the old turns are already discarded.
  */
 export function buildSessionRecord(input: SessionRecordInput): SessionRecord {
-  const { summary, ...rest } = input;
+  const { summary, events, ...rest } = input;
   return {
     ...rest,
     updatedAt: Date.now(),
     ...(summary ? { summary } : {}),
+    ...(events && events.length > 0 ? { events } : {}),
   };
 }
 
