@@ -6,7 +6,7 @@ const USAGE = `transcode v${VERSION}
 Usage:
   transcode                 Start the interactive REPL
   transcode models          Print the model catalog as one-line JSON
-  transcode run "prompt"    Non-interactive agent run (transcode run --help for details)
+  transcode run "prompt"    Non-interactive agent run (usage: transcode run --help)
   transcode acp             Start the ACP stdio server (for transonce, multica and other ACP clients)
   transcode mcp add|remove|list  Manage MCP servers (transcode mcp --help for details)
   transcode upgrade [version] Upgrade the npm global install to the latest or a specific version
@@ -88,13 +88,16 @@ export async function runCli(argv: string[]): Promise<void> {
       for (const call of result.toolCalls)
         process.stderr.write(`⚙ ${call.name}${call.object ? ` ${call.object}` : ''} ${call.error ? '✗' : '✓'}\n`);
       if (result.stderrHint) process.stderr.write(`${result.stderrHint}\n`);
-      process.stdout.write(format === 'json' ? renderRunJson(result) : renderRunText(result));
-      if (format !== 'json' && !renderRunText(result).endsWith('\n')) process.stdout.write('\n');
+      if (format === 'json') process.stdout.write(`${renderRunJson(result)}\n`);
+      else {
+        process.stdout.write(renderRunText(result));
+        if (!renderRunText(result).endsWith('\n')) process.stdout.write('\n');
+      }
       process.exitCode = result.exitCode;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       process.stderr.write(`error: ${message}\n`);
-      if (format === 'json') process.stdout.write(JSON.stringify({ ok: false, stopReason: 'refusal', error: message }));
+      if (format === 'json') process.stdout.write(`${JSON.stringify({ ok: false, stopReason: 'refusal', error: message })}\n`);
       process.exitCode = 1;
     }
     return;

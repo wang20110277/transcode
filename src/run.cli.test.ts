@@ -49,11 +49,12 @@ describe('transcode run 子进程', () => {
     expect(proc.stdout.trim()).toBe('[mock] 你好');
   }, 30000);
 
-  test('--format json:flag 值不混入提示词,stdout 单 JSON 对象', () => {
+  test('--format json:flag 值不混入提示词,stdout 单 JSON 对象(带尾随换行)', () => {
     const proc = spawnRun(['run', '你好', '--format', 'json'], {});
     expect(proc.status).toBe(0);
     const parsed = JSON.parse(proc.stdout) as { ok: boolean; reply: string };
     expect(parsed.ok).toBe(true);
     expect(parsed.reply).toBe('[mock] 你好');   // 不是 "[mock] 你好 json"
+    expect(proc.stdout.endsWith('\n')).toBe(true); // shell 提示符不接在 JSON 后面
   }, 30000);
 });

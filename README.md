@@ -171,9 +171,9 @@ REPL 启动时会在后台顺带检查一次更新（默认每次启动都查，
 transcode run "提示词" [--format text|json] [--mode readonly|auto|plan] [--model <spec>]
 ```
 
-- **默认 readonly**：只读与搜索照常，变更类操作（写/改文件、执行命令）被拒；任务因此无果而终时 stderr 提示加 `--mode auto` 放开，退出码 1。`plan` 同 REPL 的 plan 模式。非交互没有问人通道，不存在 `ask`
-- **stdout 保持纯净**：text 模式只输出最终回复全文；`--format json` 输出单个 JSON 对象（`reply`、`sessionId`、`usage`、`toolCalls`、`model`、`mode`、`cwd`、`stopReason`）。每个工具调用一行 `⚙ <工具> <对象> ✓/✗`、引导与报错都走 stderr，重定向不会混入诊断
-- **退出码**：0 = 正常结束（含模型答复“做不到”——那是回复，不是失败）；1 = 用法错误 / 运行错误 / 权限拦截无果而终，CI 直接据此判成败
+- **默认 readonly**：只读与搜索照常，变更类操作（写/改文件、执行命令）被拒；任务因此无果而终时 stderr 提示加 `--mode auto` 放开，退出码 1。`plan` 同 REPL 的 plan 模式。非交互没有问人通道，`ask` 判定（权限模式默认问询或配置的 `ask` 规则）一律按拒绝处理
+- **stdout 保持纯净**：text 模式只输出最终回复全文；`--format json` 输出单个 JSON 对象（`ok`、`stopReason`、`reply`、`sessionId`、`usage`、`toolCalls`、`model`、`mode`、`cwd`，失败时另有 `error` 给出 stderr 引导/错误原文）。`ok` 是脚本判断成败的字段（等价于退出码 0/1）。每个工具调用一行 `⚙ <工具> <对象> ✓/✗`、引导与报错都走 stderr，重定向不会混入诊断
+- **退出码**：0 = 正常结束（含模型答复“做不到”——那是回复，不是失败）；1 = 用法错误 / 运行错误（模型连接失败重试耗尽、轮次停滞或达到上限、被中断）/ 权限拦截无果而终，CI 直接据此判成败
 - **会话与统计照常落盘**：`--model` 缺省取配置里保存的模型，同 REPL（否则 `opus`），工作目录取当前目录；json 里的 `sessionId` 可在 REPL 里 `/resume <id>` 接着聊
 - v1 的 run 不接 MCP：配置了 MCP 服务器时忽略，stderr 提示一行
 
@@ -181,8 +181,9 @@ transcode run "提示词" [--format text|json] [--mode readonly|auto|plan] [--mo
 # 脚本管道：回复追加进日志，工具行与提示留在终端（stderr）
 transcode run "总结这个仓库的登录逻辑" >> report.log
 
-# Windows 计划任务：每晚代码体检，报告落盘
-schtasks /create /tn NightlyCheck /tr "transcode run \"检查 TODO 与过期依赖，汇总成报告\" --format json > C:\reports\nightly.json" /sc daily /st 23:00
+# Windows 计划任务：每晚代码体检，报告落盘。Task Scheduler 不解释 `>`（且 npm 全局装的是 cmd shim），
+# 要用 cmd /c 包一层，重定向才轮得到它做
+schtasks /create /tn NightlyCheck /tr "cmd /c transcode run \"检查 TODO 与过期依赖，汇总成报告\" --format json > C:\reports\nightly.json" /sc daily /st 23:00
 
 # CI：--mode auto 放开改动，json 供脚本解析，退出码驱动流水线
 transcode run "修复 lint 错误" --mode auto --format json

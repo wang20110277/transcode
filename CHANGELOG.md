@@ -6,7 +6,7 @@
 
 ### 新增
 
-- transcode run 非交互执行(默认 readonly,`--mode auto` 放开;`--format json` 含用量、工具清单与会话 id,供脚本与 CI 使用)。
+- transcode run 非交互执行(默认 readonly,`--mode auto` 放开;`--format json` 含 `ok`、用量、工具清单与会话 id,供脚本与 CI 使用)。失败(连接重试耗尽、轮次停滞/上限、中断)退出码 1 且 `ok:false`;非交互没有问人通道,`ask` 判定一律按拒绝处理。
 
 ### 变更
 
