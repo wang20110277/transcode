@@ -123,6 +123,8 @@ describe('quietLibraryNoise', () => {
     const { reply, warnings } = await streamAndCapture();
 
     expect(reply).toBe(REPLY.join('')); // the reply itself is untouched
-    expect(warnings.filter(line => line.includes(NOISE))).toEqual([]);
+    // 文案无关:该场景下库不应产生任何告警;1.x 改文案/改行为都会在此
+    // 暴露(旧断言只滤旧文案,新文案的噪音会静默漏过)。
+    expect(warnings).toEqual([]);
   });
 });
