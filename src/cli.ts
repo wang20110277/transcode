@@ -6,6 +6,7 @@ const USAGE = `transcode v${VERSION}
 Usage:
   transcode                 Start the interactive REPL
   transcode models          Print the model catalog as one-line JSON
+  transcode run "prompt"    Non-interactive agent run (transcode run --help for details)
   transcode acp             Start the ACP stdio server (for transonce, multica and other ACP clients)
   transcode mcp add|remove|list  Manage MCP servers (transcode mcp --help for details)
   transcode upgrade [version] Upgrade the npm global install to the latest or a specific version
@@ -46,6 +47,53 @@ export async function runCli(argv: string[]): Promise<void> {
     // same rules as the ACP agent/models method.
     const { fetchSelectableModelsLive } = await import('./provider/provider.js');
     process.stdout.write(`${JSON.stringify(await fetchSelectableModelsLive())}\n`);
+    return;
+  }
+
+  if (command === 'run') {
+    // v1 has no MCP in the one-shot run (spec §二): configured servers are
+    // silently ignored, but the user gets one stderr line saying so.
+    const { loadConfig } = await import('./config.js');
+    const mcpServers = loadConfig().mcpServers;
+    if (mcpServers && Object.keys(mcpServers).length > 0)
+      process.stderr.write('[transcode] MCP servers are not available in run (v1); ignoring\n');
+    const positional = rest.filter((arg, index) => {
+      if (index > 0 && ['--format', '--mode', '--model'].includes(rest[index - 1])) return false; // flag value, not a prompt word
+      return !arg.startsWith('--');
+    });
+    const flag = (name: string): string | undefined => {
+      const index = rest.indexOf(`--${name}`);
+      return index >= 0 ? rest[index + 1] : undefined;
+    };
+    const prompt = positional.join(' ').trim();
+    if (!prompt || rest.includes('--help') || rest.includes('-h')) {
+      process.stderr.write('Usage: transcode run "提示词" [--format text|json] [--mode readonly|auto|plan] [--model <spec>]\n');
+      process.exitCode = 1;
+      return;
+    }
+    const format = flag('format') ?? 'text';
+    const mode = (flag('mode') ?? 'readonly') as 'readonly' | 'auto' | 'plan';
+    const modelSpec = flag('model');
+    if (!['text', 'json'].includes(format) || !['readonly', 'auto', 'plan'].includes(mode)) {
+      process.stderr.write(`无效参数:--format ${format} / --mode ${mode}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    const { executeRun, renderRunText, renderRunJson } = await import('./run.js');
+    try {
+      const result = await executeRun({ prompt, cwd: process.cwd(), mode, modelSpec });
+      for (const call of result.toolCalls)
+        process.stderr.write(`⚙ ${call.name}${call.object ? ` ${call.object}` : ''} ${call.error ? '✗' : '✓'}\n`);
+      if (result.stderrHint) process.stderr.write(`${result.stderrHint}\n`);
+      process.stdout.write(format === 'json' ? renderRunJson(result) : renderRunText(result));
+      if (format !== 'json' && !renderRunText(result).endsWith('\n')) process.stdout.write('\n');
+      process.exitCode = result.exitCode;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`error: ${message}\n`);
+      if (format === 'json') process.stdout.write(JSON.stringify({ ok: false, stopReason: 'refusal', error: message }));
+      process.exitCode = 1;
+    }
     return;
   }
 

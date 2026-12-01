@@ -102,3 +102,22 @@ export async function executeRun(options: {
       : [])),
   };
 }
+
+export function renderRunText(result: RunResult): string {
+  return result.reply;
+}
+
+export function renderRunJson(result: RunResult): string {
+  return JSON.stringify({
+    ok: result.exitCode === 0,
+    stopReason: result.stopReason,
+    ...(result.stderrHint ? { error: result.stderrHint } : {}),
+    reply: result.reply,
+    sessionId: result.sessionId,
+    model: result.model,
+    mode: result.mode,
+    cwd: result.cwd,
+    usage: result.usage,
+    toolCalls: result.toolCalls,
+  });
+}

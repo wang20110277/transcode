@@ -2,7 +2,7 @@ import { describe, expect, test, beforeEach, afterEach } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { deriveRunOutcome, executeRun } from './run.js';
+import { deriveRunOutcome, executeRun, renderRunJson, renderRunText } from './run.js';
 import { usageTotals, type SessionEvent } from './sessions/stats.js';
 import { projectSlugDir } from './sessions/store.js';
 
@@ -116,5 +116,23 @@ describe('executeRun(mock 路径,真落盘)', () => {
     // commandStatsHead keeps the plain second word: "echo mock-tool-ok".
     expect(bash?.object).toBe('echo mock-tool-ok');
     expect(bash?.error).toBe(false);
+  });
+});
+
+describe('输出渲染', () => {
+  const base: import('./run.js').RunResult = {
+    exitCode: 0, stopReason: 'end_turn', reply: '结论:\n两行', permissionBlocked: false,
+    sessionId: 's1', model: 'glm-5.3', mode: 'readonly', cwd: '/x',
+    usage: { input: 12, output: 3, cacheRead: 0, unknownCalls: 0 },
+    toolCalls: [{ name: 'read_file', object: 'src', error: false, durationMs: 4 }],
+  };
+  test('text:stdout 恰为回复全文', () => {
+    expect(renderRunText(base)).toBe('结论:\n两行');
+  });
+  test('json:单对象,字段齐,可解析', () => {
+    const parsed = JSON.parse(renderRunJson(base));
+    expect(parsed).toMatchObject({ ok: true, stopReason: 'end_turn', reply: '结论:\n两行', sessionId: 's1', model: 'glm-5.3', mode: 'readonly', cwd: '/x' });
+    expect(parsed.usage).toEqual({ input: 12, output: 3, cacheRead: 0, unknownCalls: 0 });
+    expect(parsed.toolCalls).toEqual([{ name: 'read_file', object: 'src', error: false, durationMs: 4 }]);
   });
 });

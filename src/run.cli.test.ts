@@ -1,0 +1,59 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const bin = path.join(import.meta.dir, '..', 'bin', 'transcode.ts');
+
+// Same isolation conventions as run.test.ts: every override dir is a fresh
+// temp dir handed to the child through env, so a run never touches the
+// developer's real ~/.transcode (config, sessions, stats, user memory).
+const roots: string[] = [];
+
+function spawnRun(args: string[], config: unknown) {
+  const configPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cli-cfg-')), 'c.json');
+  const sessionsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-ses-'));
+  const statsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-sta-'));
+  const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-usr-'));
+  roots.push(path.dirname(configPath), sessionsDir, statsDir, userDir);
+  fs.writeFileSync(configPath, JSON.stringify(config));
+  const env = {
+    ...process.env,
+    TRANSCODE_MOCK: '1',
+    TRANSCODE_CONFIG_PATH: configPath,
+    TRANSCODE_SESSIONS_DIR: sessionsDir,
+    TRANSCODE_STATS_DIR: statsDir,
+    TRANSCODE_USER_DIR: userDir,
+  };
+  return spawnSync('bun', [bin, ...args], { env, encoding: 'utf8' });
+}
+
+afterEach(() => {
+  for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+  roots.length = 0;
+});
+
+describe('transcode run 子进程', () => {
+  test('text 模式:stdout 恰为 mock 回复,exit 0;工具行进 stderr', () => {
+    const proc = spawnRun(['run', '你好'], {});
+    expect(proc.status).toBe(0);
+    expect(proc.stdout.trim()).toBe('[mock] 你好');
+    expect(proc.stderr).not.toContain('⚙');   // 纯文本轮无工具行
+  }, 30000);
+
+  test('配置含 mcpServers:stderr 提示 v1 不接 MCP,继续执行', () => {
+    const proc = spawnRun(['run', '你好'], { mcpServers: { demo: { command: 'demo' } } });
+    expect(proc.status).toBe(0);
+    expect(proc.stderr).toContain('MCP servers are not available in run (v1); ignoring');
+    expect(proc.stdout.trim()).toBe('[mock] 你好');
+  }, 30000);
+
+  test('--format json:flag 值不混入提示词,stdout 单 JSON 对象', () => {
+    const proc = spawnRun(['run', '你好', '--format', 'json'], {});
+    expect(proc.status).toBe(0);
+    const parsed = JSON.parse(proc.stdout) as { ok: boolean; reply: string };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.reply).toBe('[mock] 你好');   // 不是 "[mock] 你好 json"
+  }, 30000);
+});
