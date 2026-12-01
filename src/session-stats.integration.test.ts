@@ -192,4 +192,30 @@ describe('session stats at the REPL seam', () => {
     expect(events.filter((event) => event.type === 'roundEnd')).toHaveLength(1);
     expect(events.filter((event) => event.type === 'slash' && event.name === 'exit')).toHaveLength(1);
   });
+
+  turnTest('an early-return builtin (/compact config view) also records a slash event', async () => {
+    const instance = await mount();
+
+    // A round first: the exit flush only fires once a conversation exists.
+    await submit(instance, 'MOCK_TOOL_BASH run a command');
+    await until(() => frame(instance).includes('[mock] tool completed: mock-tool-ok'));
+    await until(() => jsonFilesUnder(sessionsDir).length > 0);
+    await settle(200);
+
+    // Bare /compact only prints the context-budget config and returns long
+    // before the findCommand chain — the push must happen before the
+    // early-return builtin branches to be counted.
+    await submit(instance, '/compact');
+    await until(() => frame(instance).includes('上下文预算'));
+    await settle(200);
+
+    await submit(instance, '/exit');
+    await until(() => jsonFilesUnder(statsDir).length > 0);
+
+    const statsFiles = jsonFilesUnder(statsDir);
+    expect(statsFiles).toHaveLength(1);
+    const stats = JSON.parse(readFileSync(statsFiles[0]!, 'utf8')) as SessionStats;
+    // Both dispatches were recorded: the early-return builtin and /exit.
+    expect(stats.skills).toEqual({ compact: 1, exit: 1 });
+  });
 });

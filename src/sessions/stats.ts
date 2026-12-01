@@ -3,6 +3,7 @@ import path from 'node:path';
 import { homedir } from 'node:os';
 import { projectSlugDir, type SessionRecord } from './store.js';
 import { splitTurns } from './compact.js';
+import { commandStatsHead } from '../agent/permission-rules.js';
 
 /** One observation inside a conversation; persisted on the session record. */
 export type SessionEvent =
@@ -18,7 +19,7 @@ export type SessionEvent =
   | {
       type: 'toolCall';
       name: string;
-      /** Classified object: bash first two words / file path / url hostname / pattern / role. */
+      /** Classified object: bash command head (assignment values stripped) / file path / url hostname / pattern / role. */
       object?: string;
       error: boolean;
       durationMs: number;
@@ -70,7 +71,10 @@ function firstWords(text: unknown, count = 2): string | undefined {
 export function classifyToolObject(name: string, input: Record<string, unknown>): string | undefined {
   switch (name) {
     case 'bash':
-      return firstWords(input.command);
+      // Same reduction the permission "always" rule uses (assignments
+      // stripped, second word only when plain): `export KEY=sk-…` records
+      // `export`, never the value.
+      return commandStatsHead(String(input.command ?? ''));
     case 'read_file': {
       const value = String(input.path ?? '');
       if (!value) return undefined;

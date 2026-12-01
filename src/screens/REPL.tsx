@@ -1429,6 +1429,14 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
     const cmdName = parts[0];
     const args = parts.slice(1);
 
+    // A slash dispatch is a user-invoked command: record it up front, before
+    // any branch runs — the early-return builtins below (/models, /new,
+    // /sessions, /compact …) never reach the findCommand chain further down.
+    // The exit flush folds it into the stats file.
+    if (trimmed.startsWith('/')) {
+      eventsRef.current.push({ type: 'slash', name: cmdName, ts: Date.now() });
+    }
+
     if (cmdName === 'models') {
       addHistory({ input: trimmed, output: 'Select a model (↑↓ to navigate, Enter to select):' });
       enterModelSelect();
@@ -1449,6 +1457,11 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
     if (cmdName === 'new') {
       // The outgoing conversation's stats land on disk before its events
       // are discarded (startNewConversation drops the conversation ref).
+      // The /new slash event recorded above belongs to the conversation
+      // STARTED here, not the one being flushed — drop it before flushing
+      // (and the clear below reopens the log empty, /new included).
+      const last = eventsRef.current[eventsRef.current.length - 1];
+      if (last?.type === 'slash' && last.name === 'new') eventsRef.current.pop();
       flushSessionStats();
       eventsRef.current = [];
       startNewConversation();
@@ -1626,12 +1639,6 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       setSavedInput('');
       await runChat(INIT_PROMPT, trimmed);
       return;
-    }
-
-    // A slash dispatch is a user-invoked command: record it before the
-    // builtin/custom/skill chains run (the exit flush folds it into stats).
-    if (trimmed.startsWith('/')) {
-      eventsRef.current.push({ type: 'slash', name: cmdName, ts: Date.now() });
     }
 
     const cmd = findCommand(cmdName);

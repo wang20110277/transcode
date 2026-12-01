@@ -399,6 +399,20 @@ const PLAIN_WORD = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 const collapse = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
+/**
+ * True when the second word may be recorded next to the first: a plain word
+ * (never a flag, path or `KEY=value` pair), and not behind an interpreter or
+ * a runner subcommand that runs whatever it is given.
+ */
+function generalizesToSecondWord(words: string[]): boolean {
+  return (
+    words.length > 1 &&
+    !INTERPRETERS.has(words[0]!) &&
+    PLAIN_WORD.test(words[1]!) &&
+    !RUNNER_SUBCOMMANDS.has(words[1]!)
+  );
+}
+
 /** `npm test -- --watch` becomes `npm test*`; anything that hides what runs stays as written. */
 function commandAlwaysPattern(command: string): string {
   const { segments, unsafe } = parseSegments(command);
@@ -407,9 +421,28 @@ function commandAlwaysPattern(command: string): string {
 
   const words = stripAssignments(only.tokens);
   if (words.length <= 1) return only.raw;
-  const generalizable =
-    !INTERPRETERS.has(words[0]!) && PLAIN_WORD.test(words[1]!) && !RUNNER_SUBCOMMANDS.has(words[1]!);
-  return generalizable ? `${words[0]} ${words[1]}*` : only.raw;
+  return generalizesToSecondWord(words) ? `${words[0]} ${words[1]}*` : only.raw;
+}
+
+/**
+ * The command head the session stats file may record — the same reduction
+ * the "always" rule performs (leading `VAR=value` assignments dropped, then
+ * the first two words, the second kept only when the rule would generalize
+ * to it), except that anything not safe to keep falls back to the FIRST word
+ * alone instead of the raw text, so a value never reaches the stats file:
+ * `export OPENAI_API_KEY=sk-secret` records `export`. Unsafe or
+ * multi-segment commands have no safe pair either — first word only.
+ */
+export function commandStatsHead(command: string): string | undefined {
+  const { segments, unsafe } = parseSegments(command);
+  if (unsafe || segments.length !== 1) {
+    const first = collapse(command).split(' ')[0]!;
+    return first || undefined;
+  }
+  const words = stripAssignments(segments[0]!.tokens);
+  const first = words[0];
+  if (!first) return undefined;
+  return generalizesToSecondWord(words) ? `${first} ${words[1]}` : first;
 }
 
 /** `src/agent/loop.ts` becomes `src/agent/**`; a file at the workspace root stays a file. */
