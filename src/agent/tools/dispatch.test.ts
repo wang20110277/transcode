@@ -144,6 +144,25 @@ describe('dispatch_agent', () => {
     expect(emitted).toEqual([{ name: 'grep', title: '[research] search: auth' }]);
   });
 
+  test('子 agent 的 events 并入 ctx.collectEvents,子 roundEnd 被剥掉', async () => {
+    const collected: Array<{ type: string }> = [];
+    const runLoop = async () => ({
+      stopReason: 'end_turn' as const,
+      messages: [new AIMessage('report')],
+      events: [
+        { type: 'usage', model: 'deepseek', inputTokens: 7, outputTokens: 2, ts: 1 },
+        { type: 'roundEnd', durationMs: 9, ts: 2 },
+      ],
+    });
+    const tool = createDispatchAgentTool({ runLoop, tools: pool, model: noopModel });
+    await tool.execute(
+      { role: 'research', task: 'look' },
+      { cwd: '/x', session: createToolSession('/x'), collectEvents: (events) => collected.push(...events) } as never,
+    );
+    expect(collected).toHaveLength(1);
+    expect(collected[0]).toMatchObject({ type: 'usage', model: 'deepseek' });
+  });
+
   test('an empty sub-agent report is an error', async () => {
     const tool = createDispatchAgentTool({
       runLoop: async () => ({ stopReason: 'end_turn', messages: [new HumanMessage('t')] }),

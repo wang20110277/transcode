@@ -33,6 +33,8 @@ export interface ToolContext {
   emit?: (event: { type: 'tool_call' | 'tool_progress'; [key: string]: unknown }) => void;
   /** Permission mode of the run that owns this context, so nested agents are gated the same way. */
   permissionMode?: PermissionMode;
+  /** Observability sink: sub-agent loops push their session events here. */
+  collectEvents?: (events: import('../../sessions/stats.js').SessionEvent[]) => void;
 }
 
 /** Rich execute result: model-facing output plus optional extras. */

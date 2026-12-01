@@ -216,6 +216,10 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
         permissionMode: ctx.permissionMode,
       });
 
+      // Sub roundEnd is the sub-agent's own round accounting; the parent's
+      // roundEnd (pushed by the runAgentLoop shell) already covers this turn.
+      ctx.collectEvents?.(result.events?.filter((event) => event.type !== 'roundEnd') ?? []);
+
       const lastAi = [...result.messages].reverse().find((message) => message.getType() === 'ai');
       const content = lastAi?.content;
       const report =

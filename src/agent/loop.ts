@@ -640,6 +640,10 @@ async function runAgentLoopInner(
                   type: 'tool_call' | 'tool_progress';
                   [key: string]: unknown;
                 }) => void,
+                collectEvents: (subEvents) => {
+                  // 子 agent 的 usage/toolCall 并入本回合;roundEnd 已由外壳按父轮计,丢弃。
+                  events.push(...subEvents.filter((event) => event.type !== 'roundEnd'));
+                },
               })
             : { ok: false, output: 'Permission denied by the client.' };
 
