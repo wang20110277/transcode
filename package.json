@@ -13,7 +13,8 @@
     "src",
     "dist",
     "docs",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "bin": {
     "transcode": "./dist/cli.js"
