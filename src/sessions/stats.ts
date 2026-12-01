@@ -1,3 +1,7 @@
+import path from 'node:path';
+import type { SessionRecord } from './store.js';
+import { splitTurns } from './compact.js';
+
 /** One observation inside a conversation; persisted on the session record. */
 export type SessionEvent =
   | {
@@ -27,3 +31,138 @@ export type SessionEvent =
   | { type: 'slash'; name: string; ts: number }
   | { type: 'roundEnd'; durationMs: number; ts: number }
   | { type: 'compaction'; ts: number };
+
+export interface SessionStats {
+  schema: 1;
+  sessionId: string;
+  cwd: string;
+  title: string;
+  startedAt: number;
+  endedAt: number;
+  durationMs: number;
+  rounds: number;
+  coverage: 'full' | 'partial';
+  tokens: { input: number; output: number; cacheRead: number; unknownCalls: number };
+  models: Record<string, number>;
+  tools: Record<string, { count: number; errors: number; objects: string[] }>;
+  permissions: {
+    ask: number;
+    allowed: number;
+    denied: number;
+    alwaysAllowed: number;
+    alwaysDenied: number;
+    byTool: Record<string, number>;
+  };
+  skills: Record<string, number>;
+  compactions: number;
+}
+
+const MAX_OBJECTS_PER_TOOL = 50;
+
+function firstWords(text: unknown, count = 2): string | undefined {
+  const words = String(text ?? '').trim().split(/\s+/).filter(Boolean).slice(0, count).join(' ');
+  return words || undefined;
+}
+
+/** Tuning-oriented object classification (privacy: no full commands, paths only). */
+export function classifyToolObject(name: string, input: Record<string, unknown>): string | undefined {
+  switch (name) {
+    case 'bash':
+      return firstWords(input.command);
+    case 'read_file': {
+      const value = String(input.path ?? '');
+      if (!value) return undefined;
+      const dir = path.dirname(value);
+      return dir === '.' ? undefined : dir;
+    }
+    case 'write_file':
+    case 'edit_file':
+      return String(input.path ?? '') || undefined;
+    case 'glob':
+    case 'grep':
+      return String(input.pattern ?? '') || undefined;
+    case 'web_fetch':
+      try {
+        return new URL(String(input.url ?? '')).hostname || undefined;
+      } catch {
+        return undefined;
+      }
+    case 'web_search':
+      return firstWords(input.query);
+    case 'ask_model':
+    case 'dispatch_agent':
+      return String(input.role ?? '') || undefined;
+    default:
+      return undefined;
+  }
+}
+
+export function foldRecord(record: SessionRecord): SessionStats {
+  const events = record.events ?? [];
+  const tokens = { input: 0, output: 0, cacheRead: 0, unknownCalls: 0 };
+  const models: Record<string, number> = {};
+  const tools: SessionStats['tools'] = {};
+  const permissions = { ask: 0, allowed: 0, denied: 0, alwaysAllowed: 0, alwaysDenied: 0, byTool: {} as Record<string, number> };
+  const skills: Record<string, number> = {};
+  let rounds = 0;
+  let compactions = 0;
+
+  for (const event of events) {
+    switch (event.type) {
+      case 'usage': {
+        models[event.model] = (models[event.model] ?? 0) + 1;
+        if (event.inputTokens === undefined && event.outputTokens === undefined) {
+          tokens.unknownCalls += 1;
+        } else {
+          tokens.input += event.inputTokens ?? 0;
+          tokens.output += event.outputTokens ?? 0;
+          tokens.cacheRead += event.cacheReadTokens ?? 0;
+        }
+        break;
+      }
+      case 'toolCall': {
+        const entry = (tools[event.name] ??= { count: 0, errors: 0, objects: [] });
+        entry.count += 1;
+        if (event.error) entry.errors += 1;
+        if (event.object && !entry.objects.includes(event.object) && entry.objects.length < MAX_OBJECTS_PER_TOOL) {
+          entry.objects.push(event.object);
+        }
+        break;
+      }
+      case 'permission': {
+        permissions[event.decision] += 1;
+        permissions.byTool[event.name] = (permissions.byTool[event.name] ?? 0) + 1;
+        break;
+      }
+      case 'slash':
+        skills[event.name] = (skills[event.name] ?? 0) + 1;
+        break;
+      case 'roundEnd':
+        rounds += 1;
+        break;
+      case 'compaction':
+        compactions += 1;
+        break;
+    }
+  }
+  permissions.ask = permissions.allowed + permissions.denied + permissions.alwaysAllowed + permissions.alwaysDenied;
+
+  return {
+    schema: 1,
+    sessionId: record.id,
+    cwd: record.cwd,
+    title: record.title,
+    startedAt: record.createdAt,
+    endedAt: record.updatedAt,
+    durationMs: Math.max(0, record.updatedAt - record.createdAt),
+    rounds,
+    // 旧会话恢复后继续用:恢复前的轮次无事件,如实标注。
+    coverage: events.length === 0 && splitTurns(record.messages).turns.length > 0 ? 'partial' : 'full',
+    tokens,
+    models,
+    tools,
+    permissions,
+    skills,
+    compactions,
+  };
+}
