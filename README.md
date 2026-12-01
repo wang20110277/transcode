@@ -4,6 +4,7 @@
 
 - 终端侧：Ink REPL（`/help` 列出全部命令，一览见下文「REPL 命令」）
 - Agent 侧：`transcode acp` 启动 ACP v1 stdio 服务，供 transonce、multica 等客户端调用
+- 脚本侧：`transcode run "提示词"` 非交互执行一次任务，结果打到 stdout（见下文「非交互执行」）
 - 模型侧：档案（Profile）+ 角色（Role）路由——一个模型 ID 对应一个地址，不同任务可派发不同模型（含子 Agent）
 - 工具侧：`read_file` / `write_file` / `edit_file` / `glob` / `grep` / `bash` / `bash_output` / `todo_write` / `ask_model` / `dispatch_agent` / `web_fetch` / `web_search` / `memory_save` / `memory_delete`
 
@@ -133,6 +134,9 @@ bun bin/transcode.ts acp
 # 交互式 REPL
 bun run start
 
+# 非交互执行（脚本 / 计划任务 / CI，见下文「非交互执行」）
+bun bin/transcode.ts run "提示词"
+
 # 检查
 bun run typecheck
 bun test                  # 单元测试与 REPL 集成测试
@@ -158,6 +162,31 @@ REPL 启动时会在后台顺带检查一次更新（默认每次启动都查，
 - `"autoUpdate": { "target": "0.12.9" }` 钉住该版本，启动时发现版本不一致就装回它；`target` 缺省是 `"latest"`
 
 检查和安装都走官方 registry（`registry.npmjs.org`）。镜像的元数据和包是分开同步的，刚发布的版本可能查得到却装不到，走镜像会被“升级”成旧版。
+
+## 非交互执行
+
+`transcode run "提示词"` 不进 REPL，一次性执行完任务把结果打到 stdout——给内网脚本、Windows 计划任务、CI 与管道用，与 REPL（人）、ACP（宿主程序）共用同一个 agent 内核：
+
+```bash
+transcode run "提示词" [--format text|json] [--mode readonly|auto|plan] [--model <spec>]
+```
+
+- **默认 readonly**：只读与搜索照常，变更类操作（写/改文件、执行命令）被拒；任务因此无果而终时 stderr 提示加 `--mode auto` 放开，退出码 1。`plan` 同 REPL 的 plan 模式。非交互没有问人通道，不存在 `ask`
+- **stdout 保持纯净**：text 模式只输出最终回复全文；`--format json` 输出单个 JSON 对象（`reply`、`sessionId`、`usage`、`toolCalls`、`model`、`mode`、`cwd`、`stopReason`）。每个工具调用一行 `⚙ <工具> <对象> ✓/✗`、引导与报错都走 stderr，重定向不会混入诊断
+- **退出码**：0 = 正常结束（含模型答复“做不到”——那是回复，不是失败）；1 = 用法错误 / 运行错误 / 权限拦截无果而终，CI 直接据此判成败
+- **会话与统计照常落盘**：`--model` 缺省按 `TRANSCODE_MODEL` / 配置解析（同 REPL），工作目录取当前目录；json 里的 `sessionId` 可在 REPL 里 `/resume <id>` 接着聊
+- v1 的 run 不接 MCP：配置了 MCP 服务器时忽略，stderr 提示一行
+
+```bash
+# 脚本管道：回复追加进日志，工具行与提示留在终端（stderr）
+transcode run "总结这个仓库的登录逻辑" >> report.log
+
+# Windows 计划任务：每晚代码体检，报告落盘
+schtasks /create /tn NightlyCheck /tr "transcode run \"检查 TODO 与过期依赖，汇总成报告\" --format json > C:\reports\nightly.json" /sc daily /st 23:00
+
+# CI：--mode auto 放开改动，json 供脚本解析，退出码驱动流水线
+transcode run "修复 lint 错误" --mode auto --format json
+```
 
 ## REPL 命令
 

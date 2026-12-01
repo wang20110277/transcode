@@ -4,6 +4,10 @@
 
 ## [未发布]
 
+### 新增
+
+- transcode run 非交互执行(默认 readonly,`--mode auto` 放开;`--format json` 含用量、工具清单与会话 id,供脚本与 CI 使用)。
+
 ### 变更
 
 - 自动更新默认改为**每次启动都查** registry(原为 24h 节流——一天连发多版会被节流拦下,只能手动升级);`TRANSCODE_UPDATE_INTERVAL_HOURS` 可恢复节流窗口。
