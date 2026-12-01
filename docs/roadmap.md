@@ -37,14 +37,14 @@ transcode 的身份是**基建和产品并重**,资源按两个身份的交集�
 
 ### 第 1 周——还债 + 立项
 
-1. **CHANGELOG 与发布纪律**(小):新建 `CHANGELOG.md`,从 0.18.0 补记;此后每版必进,行为变化显著标注。
+1. **CHANGELOG 与发布纪律**(小,已完成):`CHANGELOG.md` 已建,0.18.0 起补记并纳入 npm 打包;此后每版必进,行为变化显著标注。
 2. **网络测试 mock 化**(小):`model-list.test.ts` 不再请求真实 DeepSeek,全量测试可离线跑。
 3. **Windows 手测清单**(小):把每次发版前要在真实 Windows 终端过一遍的用例写成清单——banner 边框错位、盘符目录名这类问题历史上都是手测才抓住的。
 4. **非交互运行**:写 spec 立项。
 
 ### 第 2–3 周——交付
 
-5. **非交互运行**(中,**第一优先**):`transcode run "提示词" --format json`,给内网脚本、Windows 计划任务和公开用户的 CI 自动化用;不经过 Ink REPL。当前 CLI 只有 version / help / models / acp / mcp / upgrade,这项是两个身份交集最大的一块空白。
+5. **非交互运行**(中,**第一优先**,已实现待发版):`transcode run "提示词" [--format text|json] [--mode readonly|auto|plan] [--model <spec>]`,默认 readonly(变更被拒时 stderr 引导 `--mode auto`),失败(连接断/空响应/停滞/轮次上限)退出码 1,会话与统计照常落盘,json 含 sessionId/用量/工具清单。设计与实现:`docs/superpowers/{specs,plans}/2026-12-01-transcode-run*`。
 6. **会话统计**(中):token 记账 + 工具/权限/skill/耗时事件随会话记录落盘,会话结束折叠写入 `~/.transcode/stats/`(设计:`docs/superpowers/specs/2026-12-01-session-stats-design.md`)。用量显示与后续调优的数据层,也是 friction 清单之外的第二条客观信号。
 7. **用量显示**(小,原第 6 项):REPL 每轮显示 token 用量,输入框下方显示上下文余量,消费第 6 项的数据层;自定义网关拿不到单价,先只显示 token,费用做成可选。
 
