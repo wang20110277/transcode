@@ -209,14 +209,23 @@ describe('planAutoUpdate', () => {
     });
   });
 
+  test('default: checks on every launch, even right after a check', () => {
+    // 2026-12-01: four releases landed inside one 24h window and every launch
+    // skipped the check by throttle. Default interval is now 0 (check per
+    // launch); a throttle window is opt-in via TRANSCODE_UPDATE_INTERVAL_HOURS.
+    expect(
+      planAutoUpdate(defaults({ lastCheck: NOW })),
+    ).toEqual({ action: 'install', spec: '@trans-ai/trans-code@latest', from: '0.4.0', to: '0.5.0' });
+  });
+
   test('throttled while the interval has not fully elapsed (even by 1ms)', () => {
     expect(
-      planAutoUpdate(defaults({ lastCheck: NOW - 24 * HOUR + 1 })),
+      planAutoUpdate(defaults({ lastCheck: NOW - 24 * HOUR + 1, intervalHours: 24 })),
     ).toEqual({ action: 'skip', reason: 'throttled' });
   });
 
   test('the boundary elapses exactly at now - lastCheck === interval', () => {
-    const plan = planAutoUpdate(defaults({ lastCheck: NOW - 24 * HOUR }));
+    const plan = planAutoUpdate(defaults({ lastCheck: NOW - 24 * HOUR, intervalHours: 24 }));
     expect(plan).toEqual({ action: 'install', spec: '@trans-ai/trans-code@latest', from: '0.4.0', to: '0.5.0' });
   });
 

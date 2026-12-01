@@ -74,7 +74,14 @@ const PKG = '@trans-ai/trans-code';
 // to the stale version.
 const OFFICIAL = 'https://registry.npmjs.org';
 
-const DEFAULT_INTERVAL_HOURS = 24;
+/**
+ * Default 0 = check the registry on every launch (a dist-tags query is a few
+ * hundred ms, silent, and only runs when a REPL starts). 24h until 2026-12-01:
+ * four releases landed inside one window that day and every launch skipped
+ * the check by throttle. A throttle window is opt-in via
+ * TRANSCODE_UPDATE_INTERVAL_HOURS.
+ */
+const DEFAULT_INTERVAL_HOURS = 0;
 
 export type AutoUpdatePlan =
   | { action: 'skip'; reason: 'env-skip' | 'disabled' | 'throttled' | 'up-to-date' | 'unknown-latest' }

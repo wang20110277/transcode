@@ -118,7 +118,7 @@ bun run test:acp:real        # 完整 ACP + 工具调用（会创建临时 works
 | `TRANSCODE_USER_DIR` | 用户目录，默认 `~/.transcode`（全局指令 `TRANS.md` 与 `memory/`） |
 | `TRANSCODE_SESSIONS_DIR` | 会话保存目录，默认 `~/.transcode/sessions` |
 | `TRANSCODE_SKIP_UPDATE` | 设为 `1` 关闭启动时的自动更新 |
-| `TRANSCODE_UPDATE_INTERVAL_HOURS` | 自动更新的检查间隔（小时），默认 24 |
+| `TRANSCODE_UPDATE_INTERVAL_HOURS` | 自动更新的检查间隔（小时），默认 0（每次启动都查） |
 | `TRANSCODE_MOCK` | 设为 `1` 使用本地 mock 模型（仅用于协议测试） |
 
 `provider:model` 支持的前缀：`openai`、`anthropic`、`deepseek`、`glm`、`glmc`、`minimax`、`kimi`、`moonshot`、`custom`。
@@ -150,7 +150,7 @@ transcode upgrade            # 升级到 registry 最新版
 transcode upgrade 0.12.9     # 安装指定版本
 ```
 
-REPL 启动时会在后台顺带检查一次更新（默认 24 小时内最多一次，不阻塞启动）：有新版本就静默安装，并在对话区提示一行 `⟳ 已自动更新 0.12.8 → 0.12.9，重启 transcode 生效`。当前会话继续运行旧版本，重启后才是新版；检查失败不出声，下次启动再试。
+REPL 启动时会在后台顺带检查一次更新（默认每次启动都查，不阻塞启动）：有新版本就静默安装，并在对话区提示一行 `⟳ 已自动更新 0.12.8 → 0.12.9，重启 transcode 生效`。当前会话继续运行旧版本，重启后才是新版；检查失败不出声，下次启动再试。想恢复节流可设 `TRANSCODE_UPDATE_INTERVAL_HOURS`（如 `24`）。
 
 在 `~/.transcode.json` 里控制：
 
