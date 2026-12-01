@@ -4,6 +4,9 @@
   "description": "AI-powered multi-model coding CLI",
   "type": "module",
   "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/wang20110277/transcode.git"
