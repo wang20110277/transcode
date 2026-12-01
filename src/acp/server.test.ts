@@ -16,25 +16,31 @@ interface Frame {
 }
 
 let sessionsDir: string;
+let statsDir: string;
 let workspaceA: string;
 let workspaceB: string;
 
 beforeEach(() => {
   sessionsDir = mkdtempSync(path.join(tmpdir(), 'transcode-acp-srv-sessions-'));
+  statsDir = mkdtempSync(path.join(tmpdir(), 'transcode-acp-srv-stats-'));
   workspaceA = mkdtempSync(path.join(tmpdir(), 'transcode-acp-srv-a-'));
   workspaceB = mkdtempSync(path.join(tmpdir(), 'transcode-acp-srv-b-'));
   // #29: tests must not read the developer's real ~/.transcode.json —
   // catalog assertions are key-scoped and machine keys would leak in.
   process.env.TRANSCODE_CONFIG_PATH = path.join(sessionsDir, 'config.json');
   process.env.TRANSCODE_SESSIONS_DIR = sessionsDir;
+  // session/close folds stats — keep that off the real ~/.transcode too.
+  process.env.TRANSCODE_STATS_DIR = statsDir;
   process.env.TRANSCODE_MOCK = '1';
 });
 
 afterEach(() => {
   delete process.env.TRANSCODE_SESSIONS_DIR;
+  delete process.env.TRANSCODE_STATS_DIR;
   delete process.env.TRANSCODE_MOCK;
   delete process.env.TRANSCODE_CONFIG_PATH;
   rmSync(sessionsDir, { recursive: true, force: true });
+  rmSync(statsDir, { recursive: true, force: true });
   rmSync(workspaceA, { recursive: true, force: true });
   rmSync(workspaceB, { recursive: true, force: true });
 });

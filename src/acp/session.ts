@@ -17,6 +17,7 @@ import { rememberAlways } from '../agent/permission-rules.js';
 import { buildSystemPrompt, loadProjectContext, withPlanMode } from '../agent/system-prompt.js';
 import { resolveContextTokens } from '../sessions/compact.js';
 import { buildSessionRecord, generateTitle, saveSession, type SessionRecord } from '../sessions/store.js';
+import { foldRecord, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
 import {
   RPC_ERRORS,
   RpcError,
@@ -89,6 +90,8 @@ export class AcpSession {
   private lastProviderModel?: { invoke: (input: string) => Promise<{ content: unknown }> };
   /** Compaction digest carried across rounds (REPL /compact invariant). */
   private summary?: string;
+  /** Observability events (usage/toolCall/permission/roundEnd/…) folded into stats on close. */
+  private events: SessionEvent[] = [];
   /** Set by close(): a late finally must not clobber the disk record. */
   private closed = false;
   /** In-flight background title upgrade (test seam + dedupe). */
@@ -130,6 +133,9 @@ export class AcpSession {
     session.title = record.title;
     session.createdAt = record.createdAt;
     session.summary = record.summary;
+    // The loaded session's event log continues where the record left it
+    // (pre-stats records carry none; rounds before them count as partial).
+    session.events = record.events ?? [];
     session.titleGenerated = true;
     return session;
   }
@@ -147,12 +153,39 @@ export class AcpSession {
         model: this.modelSpec,
         messages: this.messages,
         summary: this.summary,
+        events: this.events,
       }),
     );
   }
 
-  /** Closes the live session: cancels and blocks any late persist. */
+  /** Closes the live session: folds stats, cancels and blocks any late persist. */
   close(): void {
+    // Stats land before `closed` flips: a session that only ever asked
+    // nothing (empty events) writes nothing. Best-effort — closing must
+    // never fail because a stats write did.
+    if (this.events.length > 0) {
+      try {
+        writeStatsFile(
+          foldRecord(
+            buildSessionRecord({
+              id: this.id,
+              title: this.title,
+              createdAt: this.createdAt,
+              cwd: this.cwd,
+              model: this.modelSpec,
+              messages: this.messages,
+              summary: this.summary,
+              events: this.events,
+            }),
+          ),
+          this.cwd,
+        );
+      } catch (error) {
+        process.stderr.write(
+          `error: stats write failed: ${error instanceof Error ? error.message : String(error)}\n`,
+        );
+      }
+    }
     this.closed = true;
     this.cancel();
     // MCP stdio children must not outlive the session in a long-lived host.
@@ -317,6 +350,9 @@ export class AcpSession {
         onEvent: (event) => this.forwardEvent(event),
         requestPermission: (request) => this.askPermission(request, signal),
       });
+      // The finished round's events join the session log before the finally
+      // persists, so the record on disk carries them for session/load.
+      this.events.push(...result.events);
 
       this.trimHistory();
       // 'stalled' has no ACP counterpart; report it as the closest reason.
@@ -456,6 +492,21 @@ export class AcpSession {
       const call = { name: request.name, input: request.input };
       if (choice === 'always') rememberAlways(call, this.cwd, 'allow');
       if (choice === 'reject_always') rememberAlways(call, this.cwd, 'deny');
+      // A human-facing answer only: the mode's auto/readonly early-returns
+      // and the host-failure deny above are mechanical, not a decision.
+      this.events.push({
+        type: 'permission',
+        name: request.name,
+        decision:
+          choice === 'always'
+            ? 'alwaysAllowed'
+            : choice === 'reject_always'
+              ? 'alwaysDenied'
+              : choice === 'once'
+                ? 'allowed'
+                : 'denied',
+        ts: Date.now(),
+      });
       return choice === 'once' || choice === 'always';
     } catch (error) {
       process.stderr.write(

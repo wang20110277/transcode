@@ -1,11 +1,13 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dir, '..');
 // Keep the smoke session out of the user's real session list.
 const sessionsDir = mkdtempSync(path.join(tmpdir(), 'transcode-acp-smoke-'));
+// …and its close-time stats dump out of the user's real stats dir.
+const statsDir = mkdtempSync(path.join(tmpdir(), 'transcode-acp-smoke-stats-'));
 
 interface Frame {
   jsonrpc?: string;
@@ -93,7 +95,12 @@ class Client {
 function spawnClient(): Client {
   const child = spawn(process.execPath, ['bin/transcode.ts', 'acp'], {
     cwd: root,
-    env: { ...process.env, TRANSCODE_MOCK: '1', TRANSCODE_SESSIONS_DIR: sessionsDir },
+    env: {
+      ...process.env,
+      TRANSCODE_MOCK: '1',
+      TRANSCODE_SESSIONS_DIR: sessionsDir,
+      TRANSCODE_STATS_DIR: statsDir,
+    },
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   return new Client(child);
@@ -183,6 +190,16 @@ async function main(): Promise<void> {
   assert(third.stopReason === 'end_turn', 'restarted session answers a prompt');
   const closed = await restarted.request('session/close', { sessionId: session.sessionId });
   assert(closed === null, 'session/close returns null');
+  // close folds the accumulated events into a stats file: 3 rounds across
+  // the restart (the record's events survive session/load), full coverage.
+  const statsFiles = readdirSync(statsDir, { recursive: true }).filter((file) =>
+    String(file).endsWith('.json'),
+  );
+  assert(statsFiles.length === 1, `session/close wrote one stats file (got ${statsFiles.length})`);
+  const stats = JSON.parse(readFileSync(path.join(statsDir, statsFiles[0]!), 'utf8'));
+  assert(stats.sessionId === session.sessionId, 'stats file is keyed by the session id');
+  assert(stats.rounds === 3, `stats count 3 rounds (got ${stats.rounds})`);
+  assert(stats.coverage === 'full', `stats coverage is full (got ${stats.coverage})`);
   let closeRejected = false;
   try {
     await restarted.request('session/prompt', {
@@ -205,4 +222,5 @@ main()
   })
   .finally(() => {
     rmSync(sessionsDir, { recursive: true, force: true });
+    rmSync(statsDir, { recursive: true, force: true });
   });

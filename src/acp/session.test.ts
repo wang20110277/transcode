@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { getSession, type SessionRecord } from '../sessions/store.js';
+import { resetPermissionMode } from '../agent/permission.js';
+import { clearSessionRules } from '../agent/permission-rules.js';
 import { AcpSession, type AcpSessionHost } from './session.js';
 
 const fakeHost: AcpSessionHost = {
@@ -11,20 +13,36 @@ const fakeHost: AcpSessionHost = {
   requestPermission: async () => ({ outcome: { outcome: 'selected', optionId: 'once' } }),
 };
 
+/** The host's next permission answer (permission-polarity cases drive askPermission directly). */
+let mockOptionId = 'reject';
+const mockHost: AcpSessionHost = {
+  sendUpdate: () => {},
+  requestPermission: async () => ({ outcome: { outcome: 'selected', optionId: mockOptionId } }),
+};
+const mockHostRespond = (optionId: string): void => {
+  mockOptionId = optionId;
+};
+
 let sessionsDir: string;
+let statsDir: string;
 let workspace: string;
 
 beforeEach(() => {
   sessionsDir = mkdtempSync(path.join(tmpdir(), 'transcode-acp-sessions-'));
+  statsDir = mkdtempSync(path.join(tmpdir(), 'transcode-acp-stats-'));
   workspace = mkdtempSync(path.join(tmpdir(), 'transcode-acp-ws-'));
   process.env.TRANSCODE_SESSIONS_DIR = sessionsDir;
+  // close() folds stats — every close() here must stay off the real ~/.transcode.
+  process.env.TRANSCODE_STATS_DIR = statsDir;
   process.env.TRANSCODE_MOCK = '1';
 });
 
 afterEach(() => {
   delete process.env.TRANSCODE_SESSIONS_DIR;
+  delete process.env.TRANSCODE_STATS_DIR;
   delete process.env.TRANSCODE_MOCK;
   rmSync(sessionsDir, { recursive: true, force: true });
+  rmSync(statsDir, { recursive: true, force: true });
   rmSync(workspace, { recursive: true, force: true });
 });
 
@@ -301,5 +319,78 @@ describe('AcpSession MCP lifecycle', () => {
     await Bun.sleep(30);
     expect(firstClosed).toBe(true);
     session.close();
+  });
+});
+
+describe('AcpSession 会话统计', () => {
+  test('prompt 事件随 persist 落盘,close 写 stats;权限事件含极性;空会话 close 不写', async () => {
+    // ask 模式:auto/readonly 的早退不发权限事件,极性用例必须走到 host 问答。
+    resetPermissionMode();
+    clearSessionRules();
+    // 不存在的 cwd → projectSlugDir 走原文拼写 fallback(/tmp 是符号链接,realpath 会变 /private)。
+    const cwd = '/tmp/acp-stats-cwd';
+    try {
+      const session = new AcpSession(mockHost, cwd, 'glmc:glm-5.3-flash');
+      await round(session, 'hello');
+
+      const dir = path.join(sessionsDir, '-tmp-acp-stats-cwd');
+      const persisted = JSON.parse(readFileSync(path.join(dir, `${session.id}.json`), 'utf8')) as SessionRecord;
+      expect((persisted.events ?? []).length).toBeGreaterThanOrEqual(1); // mock 路径也有 roundEnd
+
+      // 权限事件极性:mock prompt 触发不了人问,直接驱动 askPermission
+      // (bind:取出方法会丢 this,host 就找不到了)。
+      const ask = (session as unknown as {
+        askPermission: (request: never, signal: AbortSignal) => Promise<boolean>;
+      }).askPermission.bind(session);
+      const signal = new AbortController().signal;
+      const mkRequest = (alwaysRule?: string) =>
+        ({
+          toolCallId: 'x',
+          name: 'bash',
+          title: 't',
+          kind: 'execute',
+          input: { command: 'make test' },
+          ...(alwaysRule ? { alwaysRule } : {}),
+        }) as never;
+      mockHostRespond('reject');
+      expect(await ask(mkRequest(), signal)).toBe(false);
+      mockHostRespond('reject_always');
+      expect(await ask(mkRequest('bash(make*)'), signal)).toBe(false);
+      mockHostRespond('allow_once');
+      expect(await ask(mkRequest('bash(make*)'), signal)).toBe(true);
+      mockHostRespond('allow_always');
+      expect(await ask(mkRequest('bash(make*)'), signal)).toBe(true);
+      // rememberAlways 只进内存 sessionRules(不落 ~/.transcode.json),清理见 finally。
+      const events = (session as unknown as { events: Array<{ type: string; decision?: string }> }).events;
+      expect(events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: 'permission', name: 'bash', decision: 'denied' }),
+          expect.objectContaining({ type: 'permission', decision: 'alwaysDenied' }),
+          expect.objectContaining({ type: 'permission', decision: 'allowed' }),
+          expect.objectContaining({ type: 'permission', decision: 'alwaysAllowed' }),
+        ]),
+      );
+
+      session.close();
+      const statsProjectDir = path.join(statsDir, '-tmp-acp-stats-cwd');
+      const files = readdirSync(statsProjectDir);
+      expect(files).toEqual([`${session.id}.json`]);
+      const stats = JSON.parse(readFileSync(path.join(statsProjectDir, files[0]!), 'utf8'));
+      expect(stats.rounds).toBe(1);
+      expect(stats.coverage).toBe('full');
+      expect(stats.permissions.allowed).toBe(1);
+      expect(stats.permissions.denied).toBe(1);
+      expect(stats.permissions.alwaysAllowed).toBe(1);
+      expect(stats.permissions.alwaysDenied).toBe(1);
+      expect(stats.permissions.ask).toBe(4);
+
+      // 全新空会话:close 不产生文件
+      const fresh = new AcpSession(mockHost, cwd, 'glmc:glm-5.3-flash');
+      fresh.close();
+      expect(readdirSync(statsProjectDir)).toHaveLength(1);
+    } finally {
+      resetPermissionMode();
+      clearSessionRules();
+    }
   });
 });
