@@ -2,6 +2,14 @@
 
 从 0.18.0 起记录每个用户可见的变更,更早版本见 git log。遵循语义化版本;行为变化以 **变更** 标注。
 
+## [未发布]
+
+### 变更
+
+- 依赖迁移至 @langchain 1.x + openai 7 + zod 4:根除每次启动的 Node `punycode` DEP0040 弃用告警(来自 openai 4 的 node-fetch 兜底链)。GLM 两个网关修复(assistant 历史 tool_calls 参数字符串出站、无 role SSE 流注入)经真实网关两阶段冒烟验证存活。
+- **Node 下限 20 → 22**(openai 7 的 engines 要求;Node 20 已于 2026-04 EOL)。
+- MCP 工具 schema 的出站 JSON Schema 形状随 LangChain 1.x 原生转换器修正:可选参数不再被标为必填,可空以 `["type","null"]` 表达,并附 `additionalProperties: false`。
+
 ## [0.20.0] - 2026-12-01
 
 ### 新增
