@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { ChatOpenAI } from '@langchain/openai';
-import { HumanMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import {
   ensureAssistantRoleInSSE,
   serializeToolCallArgsInBody,
@@ -196,6 +196,48 @@ describe('glm 无 role 流回归(@langchain/openai 消费)', () => {
       }
       expect(toolChunks).toBe(2);
       expect(names).toEqual(['read_file', 'bash']);
+    } finally {
+      await server.stop();
+    }
+  });
+});
+
+describe('出站 wire:assistant 历史 tool_calls arguments 字符串化', () => {
+  test('穿透真实 ChatOpenAI:服务端捕获的请求体里 arguments 是字符串', async () => {
+    let captured: any;
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        captured = await request.json(); // 服务端捕获 = 真实上线字节
+        return new Response(
+          'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' } }] }) + '\n\ndata: [DONE]\n\n',
+          { headers: { 'content-type': 'text/event-stream' } },
+        );
+      },
+    });
+    try {
+      const model = new ChatOpenAI({
+        modelName: 'm',
+        openAIApiKey: 'test-key',
+        temperature: 0,
+        configuration: {
+          baseURL: `http://localhost:${server.port}/v1`,
+          fetch: toolCallArgsSafeFetch,
+        },
+      });
+      const history = [
+        new HumanMessage('list files'),
+        new AIMessage({ content: '', tool_calls: [
+          { id: 'c1', name: 'glob', args: { pattern: 'src/**/*.ts' } }, // 对象 args;0.4.9 起上游也 stringify(chat_models.js:197),此处钉的是 wire 契约
+        ] }),
+        new HumanMessage('continue'),
+      ];
+      for await (const _ of await model.stream(history)) {
+        // 排空
+      }
+      const args = captured.messages[1].tool_calls[0].function.arguments;
+      expect(typeof args).toBe('string'); // wire 断言,版本无关
+      expect(JSON.parse(args)).toEqual({ pattern: 'src/**/*.ts' });
     } finally {
       await server.stop();
     }
