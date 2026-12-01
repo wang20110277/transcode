@@ -174,7 +174,7 @@ transcode run "提示词" [--format text|json] [--mode readonly|auto|plan] [--mo
 - **默认 readonly**：只读与搜索照常，变更类操作（写/改文件、执行命令）被拒；任务因此无果而终时 stderr 提示加 `--mode auto` 放开，退出码 1。`plan` 同 REPL 的 plan 模式。非交互没有问人通道，不存在 `ask`
 - **stdout 保持纯净**：text 模式只输出最终回复全文；`--format json` 输出单个 JSON 对象（`reply`、`sessionId`、`usage`、`toolCalls`、`model`、`mode`、`cwd`、`stopReason`）。每个工具调用一行 `⚙ <工具> <对象> ✓/✗`、引导与报错都走 stderr，重定向不会混入诊断
 - **退出码**：0 = 正常结束（含模型答复“做不到”——那是回复，不是失败）；1 = 用法错误 / 运行错误 / 权限拦截无果而终，CI 直接据此判成败
-- **会话与统计照常落盘**：`--model` 缺省按 `TRANSCODE_MODEL` / 配置解析（同 REPL），工作目录取当前目录；json 里的 `sessionId` 可在 REPL 里 `/resume <id>` 接着聊
+- **会话与统计照常落盘**：`--model` 缺省取配置里保存的模型，同 REPL（否则 `opus`），工作目录取当前目录；json 里的 `sessionId` 可在 REPL 里 `/resume <id>` 接着聊
 - v1 的 run 不接 MCP：配置了 MCP 服务器时忽略，stderr 提示一行
 
 ```bash
