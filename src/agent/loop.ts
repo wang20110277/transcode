@@ -18,6 +18,7 @@ import {
   type ToolSession,
 } from './tools/index.js';
 import { estimateTokens } from '../sessions/compact.js';
+import { classifyToolObject, type SessionEvent } from '../sessions/stats.js';
 import { askRole, getRouting } from '../provider/provider.js';
 import {
   evaluatePermission,
@@ -109,6 +110,14 @@ export interface AgentLoopOptions {
 export interface AgentLoopResult {
   stopReason: StopReason;
   messages: BaseMessage[];
+  /** Observability events (usage / toolCall / compaction / roundEnd) for session stats. */
+  events: SessionEvent[];
+}
+
+function modelIdOf(model: BaseChatModel | undefined): string {
+  if (!model) return 'unknown';
+  const candidate = model as unknown as { modelName?: string; model?: string };
+  return candidate.modelName ?? candidate.model ?? 'unknown';
 }
 
 interface PartialToolCall {
@@ -203,6 +212,7 @@ function lastHumanText(messages: BaseMessage[]): string {
 async function runMockTurn(
   options: AgentLoopOptions,
   prompt: string,
+  events: SessionEvent[],
 ): Promise<StopReason> {
   const toolSession = options.toolSession ?? createToolSession(options.cwd);
   if (prompt.includes('MOCK_TOOL_BASH')) {
@@ -250,6 +260,16 @@ async function runMockTurn(
       output: result.output,
       ok: result.ok,
       diff: result.diff,
+    });
+
+    const object = classifyToolObject('bash', input);
+    events.push({
+      type: 'toolCall',
+      name: 'bash',
+      ...(object ? { object } : {}),
+      error: !result.ok,
+      durationMs: 0,
+      ts: Date.now(),
     });
 
     options.messages.push(
@@ -335,9 +355,19 @@ async function compactMessages(
   ];
 }
 
-export async function runAgentLoop(
+export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoopResult> {
+  const events: SessionEvent[] = [];
+  const startedAt = Date.now();
+  const result = await runAgentLoopInner(options, events);
+  events.push({ type: 'roundEnd', durationMs: Date.now() - startedAt, ts: Date.now() });
+  return { ...result, events };
+}
+
+/** Inner loop: emits observability events into `events`; the shell adds roundEnd. */
+async function runAgentLoopInner(
   options: AgentLoopOptions,
-): Promise<AgentLoopResult> {
+  events: SessionEvent[],
+): Promise<Omit<AgentLoopResult, 'events'>> {
   const messages = options.messages;
   if (!messages.some((message) => message.getType() === 'system')) {
     messages.unshift(new SystemMessage(options.systemPrompt));
@@ -345,7 +375,7 @@ export async function runAgentLoop(
 
   if (process.env.TRANSCODE_MOCK === '1') {
     return {
-      stopReason: await runMockTurn(options, lastHumanText(messages)),
+      stopReason: await runMockTurn(options, lastHumanText(messages), events),
       messages,
     };
   }
@@ -415,6 +445,7 @@ export async function runAgentLoop(
         const compacted = await compactMessages(options.model, messages, options.systemPrompt);
         messages.length = 0;
         messages.push(...compacted);
+        events.push({ type: 'compaction', ts: Date.now() });
       } catch {
         // Compaction failed (e.g. provider error) — continue un-compacted.
       }
@@ -456,6 +487,18 @@ export async function runAgentLoop(
           }
         }
         consumed = true;
+
+        const usage = finalChunk?.usage_metadata;
+        events.push({
+          type: 'usage',
+          model: options.modelSpec ?? modelIdOf(options.model),
+          ...(usage && typeof usage.input_tokens === 'number' ? { inputTokens: usage.input_tokens } : {}),
+          ...(usage && typeof usage.output_tokens === 'number' ? { outputTokens: usage.output_tokens } : {}),
+          ...(usage && typeof usage.input_token_details?.cache_read === 'number'
+            ? { cacheReadTokens: usage.input_token_details.cache_read }
+            : {}),
+          ts: Date.now(),
+        });
       } catch (error) {
         if (options.signal?.aborted) return { stopReason: 'cancelled', messages };
         streamErrors++;
@@ -523,6 +566,7 @@ export async function runAgentLoop(
       if (options.signal?.aborted) return { stopReason: 'cancelled', messages };
 
       const input = (call.args ?? {}) as Record<string, unknown>;
+      const callStartedAt = Date.now();
       const tool = tools.find((item) => item.name === call.name) ?? findAgentTool(call.name);
       const toolCallId = call.id ?? `call_${turn}_${call.name}`;
       const title = tool ? tool.title(input) : call.name;
@@ -610,6 +654,16 @@ export async function runAgentLoop(
           }
         }
       }
+      const object = classifyToolObject(call.name, input);
+      events.push({
+        type: 'toolCall',
+        name: call.name,
+        ...(object ? { object } : {}),
+        error: !result.ok,
+        durationMs: Date.now() - callStartedAt,
+        ts: Date.now(),
+      });
+
       totalToolCalls++;
       callsSinceAction++;
 

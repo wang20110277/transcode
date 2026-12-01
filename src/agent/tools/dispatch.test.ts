@@ -18,6 +18,7 @@ const runLoopStub = async (options: AgentLoopOptions): Promise<AgentLoopResult> 
   return {
     stopReason: 'end_turn',
     messages: [new HumanMessage('task'), new AIMessage('调查结论：风险 A 和 B')],
+    events: [],
   };
 };
 const noopModel = {} as BaseChatModel;
