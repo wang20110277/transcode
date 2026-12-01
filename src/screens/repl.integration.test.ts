@@ -80,12 +80,20 @@ describe('REPL turn landing (static architecture)', () => {
     );
     try {
       pressEnter(instance, '帮我看下框架');
-      // Let the turn run to completion (scripted model is instant; the
-      // throttle/land pipeline needs a few macrotasks).
-      await new Promise((resolve) => setTimeout(resolve, 300));
-
-      const frame = instance.lastFrame();
-      textEvents.push(frame ?? '');
+      // The scripted model is instant, but the throttle/land pipeline needs a
+      // few macrotasks — a fixed sleep raced the landing under full-suite
+      // load (observed failing in back-to-back whole-suite runs while passing
+      // isolated). Poll with a deadline instead, like turnTest's convention.
+      const deadline = Date.now() + 8000;
+      let frame = instance.lastFrame() ?? '';
+      while (
+        Date.now() < deadline &&
+        !frame.includes('Vite + React,是一个示例应用。')
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        frame = instance.lastFrame() ?? '';
+      }
+      textEvents.push(frame);
       expect(frame).toContain('帮我看下框架');
       // THE assertion that failed in production: the model's reply text
       // must survive into the landed entry.
