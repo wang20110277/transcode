@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'bun:test';
-import { createTurnStats, recordCall, shouldCollapse, summaryLine } from './turn-summary.js';
+import {
+  createTurnStats,
+  formatTokens,
+  recordCall,
+  shouldCollapse,
+  summaryLine,
+  tokenLine,
+} from './turn-summary.js';
 
 describe('turn summary', () => {
   test('records calls per tool name with ok/fail counts', () => {
@@ -37,6 +44,25 @@ describe('turn summary', () => {
     const long = createTurnStats();
     for (let i = 0; i < 4; i++) recordCall(long, 'bash', true);
     expect(shouldCollapse(long)).toBe(true);
+  });
+});
+
+
+describe('token usage line', () => {
+  test('formatTokens: below 1000 verbatim, from 1000 one decimal in k', () => {
+    expect(formatTokens(999)).toBe('999');
+    expect(formatTokens(12345)).toBe('12.3k');
+    expect(formatTokens(1000)).toBe('1.0k');
+  });
+
+  test('tokenLine: empty with no usage events, honest-missing Σ ?', () => {
+    expect(tokenLine(0, 0, 0, 0)).toBe('');
+    expect(tokenLine(0, 0, 2, 2)).toBe('Σ ?');
+  });
+
+  test('tokenLine: sums the round, partial-missing still prints numbers', () => {
+    expect(tokenLine(12000, 456, 0, 3)).toBe('Σ in 12.0k · out 456');
+    expect(tokenLine(500, 0, 1, 2)).toBe('Σ in 500 · out 0');
   });
 });
 

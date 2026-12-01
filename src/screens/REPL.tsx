@@ -74,7 +74,7 @@ import {
 } from '../sessions/store.js';
 import { foldRecord, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
 import { listProjectSessions, resolveResumeTarget, splitResumeArgs } from '../sessions/resume.js';
-import { DEFAULT_KEEP_TURNS, compressSession, parseKeepCount, resolveContextTokens, shouldAutoCompact, transcriptEntries, splitTurns } from '../sessions/compact.js';
+import { DEFAULT_KEEP_TURNS, compressSession, estimateTokens, parseKeepCount, resolveContextTokens, shouldAutoCompact, transcriptEntries, splitTurns } from '../sessions/compact.js';
 import { walkFiles } from '../agent/tools/fs-utils.js';
 import { applyCompletion, filterFiles, mentionQuery } from './file-completion.js';
 import {
@@ -93,7 +93,7 @@ import { fuzzyFilter } from './fuzzy-filter.js';
 import { BRAND_GREEN } from './banner.js';
 import { quietLibraryNoise } from '../provider/library-noise.js';
 import { renderDiff } from './diff-render.js';
-import { createTurnStats, recordCall, renderCollapsed, shouldCollapse, summaryLine } from './turn-summary.js';
+import { createTurnStats, recordCall, renderCollapsed, shouldCollapse, summaryLine, tokenLine } from './turn-summary.js';
 import { sliceLiveTail } from './live-view.js';
 import { renderToolTail, textTailBudget } from './tool-tail.js';
 import { clearScreen } from './clear-screen.js';
@@ -316,6 +316,9 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   // Permission mode lives in the agent/permission.ts module store: subscribing
   // keeps the mode indicator current for every switch path (Shift+Tab, /mode).
   const permMode = useSyncExternalStore(subscribePermissionMode, getPermissionMode);
+  // Context-budget gauge next to the mode indicator: share of the resolved
+  // token budget the current transcript occupies (null = budget off/unknown).
+  const [ctxPct, setCtxPct] = useState<number | null>(null);
 
   const addHistory = useCallback((entry: HistoryEntry) => {
     setChat(prev => ({ ...prev, history: [...prev.history, entry] }));
@@ -1033,6 +1036,19 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
         // The finished round's events join the session log (after the
         // new-conversation reset above, so a fresh log opens with them).
         eventsRef.current.push(...result.events);
+
+        // Round-tail token line: sum the round's usage events. Calls where the
+        // gateway supplied no numbers count as unknown (honest-missing Σ ?).
+        const usageEvents = result.events.filter(
+          (e): e is Extract<SessionEvent, { type: 'usage' }> => e.type === 'usage',
+        );
+        let inSum = 0, outSum = 0, unknown = 0;
+        for (const e of usageEvents) {
+          if (e.inputTokens === undefined && e.outputTokens === undefined) unknown++;
+          inSum += e.inputTokens ?? 0; outSum += e.outputTokens ?? 0;
+        }
+        const line = tokenLine(inSum, outSum, unknown, usageEvents.length);
+        if (line) streamAppend(`\n${line}`);
         const conversation = conversationRef.current;
         const persist = () =>
           saveSession(
@@ -1048,6 +1064,14 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
             }),
           );
         persist();
+        // Context gauge for the mode line: transcript size vs the resolved
+        // budget (capped at 100; null when the budget is disabled/zero).
+        const budget = resolveContextTokens(ctx.modelId);
+        setCtxPct(
+          budget.enabled && budget.tokens > 0
+            ? Math.min(100, Math.round((estimateTokens(messagesRef.current) / budget.tokens) * 100))
+            : null,
+        );
         if (!conversation.titled && provider) {
           conversation.titled = true;
           const firstUserText = display ?? text;
@@ -2427,7 +2451,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
                   <Text>{entry.banner.model}</Text>
                 </Box>
                 <Box>
-                  <Text color="red">Dir: </Text>
+                  <Text color="yellow">Dir: </Text>
                   <Text>{entry.banner.dir}</Text>
                 </Box>
                 <Box marginTop={1}>
@@ -2709,6 +2733,12 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
           <Box>
             <Text color="gray" dimColor>mode: </Text>
             <Text color={MODE_COLOR[permMode]} bold>{permMode}</Text>
+            {ctxPct !== null && (
+              <>
+                <Text color="gray" dimColor> · ctx </Text>
+                <Text color={ctxPct >= 85 ? 'yellow' : undefined} dimColor={ctxPct < 85}>{ctxPct}%</Text>
+              </>
+            )}
             <Text color="gray" dimColor> · (shift+tab to cycle) · esc to cancel</Text>
           </Box>
         </Box>

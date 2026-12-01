@@ -193,6 +193,23 @@ describe('session stats at the REPL seam', () => {
     expect(events.filter((event) => event.type === 'slash' && event.name === 'exit')).toHaveLength(1);
   });
 
+  turnTest('a mock round shows the ctx gauge but no token line (no usage events)', async () => {
+    const instance = await mount();
+
+    await submit(instance, 'MOCK_TOOL_BASH run a command');
+    await until(() => frame(instance).includes('[mock] tool completed: mock-tool-ok'));
+    await until(() => jsonFilesUnder(sessionsDir).length > 0);
+    await settle(200);
+
+    // The mode line carries the ctx gauge once a round has filled the
+    // transcript (default budget applies for the stub model).
+    const settledFrame = frame(instance);
+    expect(settledFrame).toMatch(/ctx \d+%/);
+    // The mock model reports no usage_metadata → zero usage events → the
+    // round tail must not print a Σ line.
+    expect(settledFrame).not.toContain('Σ');
+  });
+
   turnTest('an early-return builtin (/compact config view) also records a slash event', async () => {
     const instance = await mount();
 

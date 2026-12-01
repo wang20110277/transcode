@@ -33,6 +33,26 @@ export function summaryLine(stats: TurnStats): string {
   return `⚙ ${stats.calls} tool calls · ${parts.join(' ')} · ${markers}`;
 }
 
+export function formatTokens(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+
+/**
+ * Round token line from the round's usage events. Empty when the round had
+ * no usage events at all (mock/no-model rounds); 'Σ ?' when the gateway
+ * never supplied numbers (honest-missing, mirrors unknownCalls).
+ */
+export function tokenLine(
+  inputTokens: number,
+  outputTokens: number,
+  unknownCalls: number,
+  totalUsageCalls: number,
+): string {
+  if (totalUsageCalls === 0) return '';
+  if (inputTokens === 0 && outputTokens === 0 && unknownCalls > 0) return 'Σ ?';
+  return `Σ in ${formatTokens(inputTokens)} · out ${formatTokens(outputTokens)}`;
+}
+
 /**
  * Collapsed turn line, stamped at creation time (static entries print once
  * and never re-render): summary plus the expand affordance.
