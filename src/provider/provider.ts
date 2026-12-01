@@ -267,24 +267,25 @@ export function modelLabel(id: string): string {
 }
 
 /**
- * Known context windows (tokens), keyed by model NAME (the part after any
- * provider prefix) so glm:/glmc:/profile specs all match. Numbers we have
- * verified only — unknown models display no suffix rather than a guess.
+ * Banner suffix like " [1M]" / " [200K]"; empty when unknown. Reads the
+ * per-model context budget (autoCompact.byModel in ~/.transcode.json, the
+ * value the /models flow writes) — the one user-maintained number per
+ * model: it drives auto-compact AND labels the banner. Nothing hardcoded:
+ * models without an entry display no suffix rather than a guess.
  */
-const MODEL_CONTEXT_TOKENS: Record<string, number> = {
-  'glm-5.3': 1_000_000,
-};
-
-/** The selected model's real context window, when known. */
-export function contextTokensFor(specOrId: string): number | undefined {
-  const model = resolveModel(specOrId).model || specOrId;
-  return MODEL_CONTEXT_TOKENS[model];
-}
-
-/** Banner suffix like " [1M]" / " [200K]"; empty when unknown. */
 export function contextSuffix(specOrId: string): string {
-  const tokens = contextTokensFor(specOrId);
-  if (!tokens || tokens <= 0) return '';
+  const raw = loadConfig().autoCompact;
+  const byModel =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as { byModel?: unknown }).byModel
+      : undefined;
+  if (!byModel || typeof byModel !== 'object' || Array.isArray(byModel)) return '';
+  // #22: own-property only — 'toString' & friends are not config entries.
+  if (!Object.prototype.hasOwnProperty.call(byModel, specOrId)) return '';
+  const entry = (byModel as Record<string, unknown>)[specOrId];
+  if (typeof entry !== 'number' || !Number.isFinite(entry)) return '';
+  const tokens = Math.floor(entry);
+  if (tokens <= 0) return '';
   if (tokens >= 1_000_000) {
     const millions = tokens / 1_000_000;
     return ` [${Number.isInteger(millions) ? millions : millions.toFixed(1)}M]`;

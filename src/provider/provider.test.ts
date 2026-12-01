@@ -480,20 +480,55 @@ describe('目录通道显示名(中性标签)', () => {
   });
 });
 
-describe('模型上下文长度后缀', () => {
-  test('已知模型按模型名匹配(跨前缀),未知不显示', async () => {
-    const { contextTokensFor, contextSuffix } = await import('./provider.js');
-    expect(contextTokensFor('glmc:glm-5.3')).toBe(1_000_000);
-    expect(contextTokensFor('glm:glm-5.3')).toBe(1_000_000);
-    expect(contextTokensFor('opus')).toBeUndefined();
-    expect(contextSuffix('glmc:glm-5.3')).toBe(' [1M]');
-    expect(contextSuffix('opus')).toBe('');
+describe('模型上下文长度后缀(读 autoCompact.byModel 配置)', () => {
+  test('设置过的模型按 spec 拼接后缀,没设置的不显示', async () => {
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(
+      process.env.TRANSCODE_CONFIG_PATH!,
+      JSON.stringify({
+        autoCompact: { byModel: { 'glmc:glm-5.4': 1_000_000, opus: 200_000 } },
+      }),
+    );
+    const { contextSuffix } = await import('./provider.js');
+    expect(contextSuffix('glmc:glm-5.4')).toBe(' [1M]');
+    expect(contextSuffix('opus')).toBe(' [200K]');
+    // 没设置过的模型(哪怕表里曾有 glm-5.3)不再凭空显示
+    expect(contextSuffix('glmc:glm-5.3')).toBe('');
   });
 
-  test('格式化:K 档与 1.5M 档', async () => {
+  test('0 表示该模型关闭压缩,不显示后缀;不同前缀是不同条目', async () => {
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(
+      process.env.TRANSCODE_CONFIG_PATH!,
+      JSON.stringify({
+        autoCompact: { byModel: { 'glmc:glm-5.3': 0 } },
+      }),
+    );
     const { contextSuffix } = await import('./provider.js');
-    expect(contextSuffix('glmc:glm-5.3')).toBe(' [1M]');
-    expect(contextSuffix('nope-unknown')).toBe('');
+    expect(contextSuffix('glmc:glm-5.3')).toBe('');
+    // glm: 前缀是另一条 spec,没有自己的条目
+    expect(contextSuffix('glm:glm-5.3')).toBe('');
+  });
+
+  test('格式化:1.5M 档', async () => {
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(
+      process.env.TRANSCODE_CONFIG_PATH!,
+      JSON.stringify({ autoCompact: { byModel: { 'x:y': 1_500_000 } } }),
+    );
+    const { contextSuffix } = await import('./provider.js');
+    expect(contextSuffix('x:y')).toBe(' [1.5M]');
+  });
+
+  test('#22 原型链键不当作配置条目', async () => {
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(
+      process.env.TRANSCODE_CONFIG_PATH!,
+      JSON.stringify({ autoCompact: { byModel: {} } }),
+    );
+    const { contextSuffix } = await import('./provider.js');
+    expect(contextSuffix('toString')).toBe('');
+    expect(contextSuffix('constructor')).toBe('');
   });
 });
 

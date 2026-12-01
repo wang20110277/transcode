@@ -370,6 +370,7 @@ transcode mcp list
 - `/models` 流程在连通测试后选档：默认(100k)/128k/256k/512k/1M/自定义——按所选模型写入 `autoCompact.byModel`
 - `/compact` 无参查看当前生效配置（模型、token 预算、来源层、keepTurns）；`/compact <N>` 仍为手动压缩
 - 手改 `~/.transcode.json`：`autoCompact: { contextTokens, byModel: { "glmc:glm-5.3": 1000000 } }`;优先级 byModel > 环境变量（`TRANSCODE_COMPACT_TOKENS`，旧 `TRANSCODE_COMPACT_CHARS` 自动 /4 折算）> 全局 > 默认 100k;`enabled: false` 一键关闭全部自动压缩,值 0 为按层暗门
+- 按模型设置的档位同时作为 banner 里模型名后的上下文标注（`[1M]`/`[200K]`，key 为完整 spec）；没设置或设为 0 的模型不显示标注
 
 ## 方案先行
 
