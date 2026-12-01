@@ -49,8 +49,8 @@ export function tokenLine(
   totalUsageCalls: number,
 ): string {
   if (totalUsageCalls === 0) return '';
-  if (inputTokens === 0 && outputTokens === 0 && unknownCalls > 0) return 'Σ ?';
-  return `Σ in ${formatTokens(inputTokens)} · out ${formatTokens(outputTokens)}`;
+  if (inputTokens === 0 && outputTokens === 0 && unknownCalls > 0) return 'Σ ? tokens';
+  return `Σ in ${formatTokens(inputTokens)} · out ${formatTokens(outputTokens)} tokens`;
 }
 
 /**

@@ -57,12 +57,12 @@ describe('token usage line', () => {
 
   test('tokenLine: empty with no usage events, honest-missing Σ ?', () => {
     expect(tokenLine(0, 0, 0, 0)).toBe('');
-    expect(tokenLine(0, 0, 2, 2)).toBe('Σ ?');
+    expect(tokenLine(0, 0, 2, 2)).toBe('Σ ? tokens');
   });
 
   test('tokenLine: sums the round, partial-missing still prints numbers', () => {
-    expect(tokenLine(12000, 456, 0, 3)).toBe('Σ in 12.0k · out 456');
-    expect(tokenLine(500, 0, 1, 2)).toBe('Σ in 500 · out 0');
+    expect(tokenLine(12000, 456, 0, 3)).toBe('Σ in 12.0k · out 456 tokens');
+    expect(tokenLine(500, 0, 1, 2)).toBe('Σ in 500 · out 0 tokens');
   });
 });
 
