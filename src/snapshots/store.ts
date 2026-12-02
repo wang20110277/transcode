@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
@@ -98,4 +98,42 @@ export function sessionIds(): string[] {
   return readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name);
+}
+
+/**
+ * Retention (spec ruling): delete turn directories older than maxAgeDays
+ * (mtime ≈ turn time) and keep only the highest-numbered keepPerSession
+ * turns per session. Sessions left empty are removed. Never throws.
+ */
+export async function gcSnapshots(opts?: { maxAgeDays?: number; keepPerSession?: number }): Promise<void> {
+  const maxAgeDays = opts?.maxAgeDays ?? 30;
+  const keepPerSession = opts?.keepPerSession ?? 50;
+  const root = snapshotsRoot();
+  if (!existsSync(root)) return;
+  const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
+
+  for (const sessionId of sessionIds()) {
+    const dir = path.join(root, sessionId);
+    const turns = readdirSync(dir)
+      .filter((name) => /^\d+$/.test(name))
+      .map(Number)
+      .sort((a, b) => a - b);
+    const keep = new Set(turns.slice(-keepPerSession));
+    for (const turnNo of turns) {
+      if (!keep.has(turnNo)) rmSync(path.join(dir, String(turnNo)), { recursive: true, force: true });
+    }
+    for (const turnNo of keep) {
+      const turnPath = path.join(dir, String(turnNo));
+      try {
+        if (statSync(turnPath).mtimeMs < cutoff) rmSync(turnPath, { recursive: true, force: true });
+      } catch {
+        // vanished mid-GC — nothing to do
+      }
+    }
+    try {
+      if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // session dir vanished — nothing to do
+    }
+  }
 }

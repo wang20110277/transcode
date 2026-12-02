@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -79,5 +79,33 @@ describe('snapshots store', () => {
   test('默认上限常量与 spec 一致(10 MiB / 100 MiB)', () => {
     expect(DEFAULT_MAX_FILE_BYTES).toBe(10 * 1024 * 1024);
     expect(DEFAULT_MAX_TURN_BYTES).toBe(100 * 1024 * 1024);
+  });
+});
+
+describe('gcSnapshots', () => {
+  test('超龄轮删除;每会话留最新 50 轮;新数据不动;空会话目录清掉', async () => {
+    const { gcSnapshots } = await import('./store.js');
+    const DAY = 24 * 60 * 60 * 1000;
+    const touch = (p: string, ageDays: number) => utimesSync(p, Date.now() - ageDays * DAY, Date.now() - ageDays * DAY);
+
+    // 会话 1:超龄轮
+    writeTurnMeta('old', 1, sampleMeta());
+    writeTurnMeta('old', 2, sampleMeta());
+    touch(turnDir('old', 1), 40);
+    touch(turnDir('old', 2), 40);
+    // 会话 2:55 个新轮
+    for (let i = 1; i <= 55; i++) writeTurnMeta('deep', i, sampleMeta());
+    // 会话 3:新鲜小会话
+    writeTurnMeta('fresh', 1, sampleMeta());
+
+    await gcSnapshots({ maxAgeDays: 30, keepPerSession: 50 });
+
+    expect(existsSync(turnDir('old', 1))).toBe(false);
+    expect(existsSync(turnDir('old', 2))).toBe(false);
+    expect(existsSync(path.join(dir, 'old'))).toBe(false); // 空会话目录清除
+    expect(latestTurnNo('deep')).toBe(55);
+    expect(existsSync(turnDir('deep', 5))).toBe(false);  // 深度裁剪
+    expect(existsSync(turnDir('deep', 6))).toBe(true);
+    expect(existsSync(turnDir('fresh', 1))).toBe(true);
   });
 });
