@@ -329,3 +329,21 @@ describe('dispatch_agent 文件式角色', () => {
     ).rejects.toThrow(/badmodel.*badmodel\.md|badmodel\.md.*badmodel/s);
   });
 });
+
+describe('snapshot 并轮', () => {
+  test('嵌套循环收到父 snapshot', async () => {
+    const session = createToolSession('/tmp');
+    let nested: unknown;
+    const tool = createDispatchAgentTool({
+      runLoop: async (options) => {
+        nested = options.snapshot;
+        return { stopReason: 'end_turn', messages: [new HumanMessage('t'), new AIMessage('ok')], events: [] };
+      },
+      tools: pool,
+      model: noopModel,
+    });
+    const parent = { ensureOriginal: () => Promise.resolve() } as unknown as import('../../snapshots/engine.js').TurnSnapshot;
+    await tool.execute({ role: 'research', task: 'x' }, { cwd: '/tmp', session, snapshot: parent });
+    expect(nested).toBe(parent);
+  });
+});

@@ -381,6 +381,13 @@ export const bashTool: AgentTool = {
     const timeoutMs = Number(input.timeout_ms ?? DEFAULT_TIMEOUT_MS);
     if (ctx.signal?.aborted) return 'Command cancelled before it started.';
 
+    // A non-read-only command may mutate files it never declares: run the
+    // git dirty-area baseline first (the turn's first mutating action).
+    if (!isReadOnlyCommand(command)) {
+      await ctx.snapshot?.ensureGitBaseline();
+      ctx.snapshot?.noteExternal('bash');
+    }
+
     const session = ctx.session;
     const shell = detectShell();
     const snapshotPath = isPowerShell(shell)

@@ -204,6 +204,8 @@ export const writeFileTool: AgentTool = {
     if (exists) {
       requireRead(ctx.session, absolute, displayPath(ctx.cwd, absolute));
     }
+    // Snapshot hook: capture the pre-write original BEFORE this turn writes.
+    await ctx.snapshot?.ensureOriginal(absolute);
 
     let previous: string | null = null;
     if (exists) {
@@ -266,6 +268,8 @@ export const editFileTool: AgentTool = {
   async execute(input, ctx) {
     const absolute = resolveInsideWorkspace(ctx.cwd, String(input.path));
     requireRead(ctx.session, absolute, displayPath(ctx.cwd, absolute));
+    // Snapshot hook: capture the pre-edit original BEFORE this turn writes.
+    await ctx.snapshot?.ensureOriginal(absolute);
 
     const original = await fs.readFile(absolute, 'utf8');
     const editList = Array.isArray(input.edits)

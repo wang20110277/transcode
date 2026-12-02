@@ -277,3 +277,23 @@ describe('edit_file', () => {
     expect(result.output).toMatch(/8\teight/);
   });
 });
+
+describe('snapshot 改前钩', () => {
+  test('write_file/edit_file 在写前触发 ensureOriginal(绝对路径)', async () => {
+    const dir = workspace();
+    const session = createToolSession(dir);
+    writeFileSync(path.join(dir, 'e.txt'), 'OLD');
+    const calls: Array<{ method: string; arg?: string }> = [];
+    const snapshot = {
+      ensureOriginal: (p: string) => { calls.push({ method: 'ensureOriginal', arg: p }); return Promise.resolve(); },
+    } as unknown as import('../../snapshots/engine.js').TurnSnapshot;
+    await writeFileTool.execute({ path: 'w.txt', content: 'X' }, { cwd: dir, session, snapshot });
+    const { markFileRead } = await import('./session.js');
+    markFileRead(session, path.join(dir, 'e.txt'));
+    await editFileTool.execute({ path: 'e.txt', old_string: 'OLD', new_string: 'NEW' }, { cwd: dir, session, snapshot });
+    expect(calls).toEqual([
+      { method: 'ensureOriginal', arg: path.join(dir, 'w.txt') },
+      { method: 'ensureOriginal', arg: path.join(dir, 'e.txt') },
+    ]);
+  });
+});

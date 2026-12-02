@@ -99,6 +99,8 @@ export interface AgentLoopOptions {
   modelSpec?: string;
   /** Plan mode: read-only exploration; mutating tools are denied with guidance. */
   planMode?: boolean;
+  /** This turn's file snapshot (REPL only); forwarded to every tool context. */
+  snapshot?: import('../snapshots/engine.js').TurnSnapshot;
   /**
    * Permission mode for this run, ask when omitted: the mode gates
    * mutations, then the configured and session rules apply. `planMode: true`
@@ -257,6 +259,7 @@ async function runMockTurn(
           cwd: toolSession.cwd,
           signal: options.signal,
           session: toolSession,
+          snapshot: options.snapshot,
           requestPermission: options.requestPermission,
         })
       : { ok: false, output: 'Permission denied.' };
@@ -639,11 +642,18 @@ async function runAgentLoopInner(
                   ...(verdict.alwaysRule ? { alwaysRule: verdict.alwaysRule } : {}),
                 });
 
+          // MCP tools execute out-of-process (no local fs write layer), so
+          // their mutations are bash-class: only the turn's git baseline can
+          // cover them. Record the channel for the /undo blind-spot report.
+          if (allowed && tool.isMutating && tool.name.startsWith('mcp__')) {
+            options.snapshot?.noteExternal(tool.name);
+          }
           result = allowed
             ? await invokeTool(tool, input, {
                 cwd: toolSession.cwd,
                 signal: options.signal,
                 session: toolSession,
+                snapshot: options.snapshot,
                 requestPermission: options.requestPermission,
                 permissionMode,
                 emit: options.onEvent as (event: {

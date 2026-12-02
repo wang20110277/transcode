@@ -201,3 +201,22 @@ describe('bash tool_progress 实时进度', () => {
     expect(events.filter((e) => e.type === 'tool_progress')).toHaveLength(0);
   });
 });
+
+describe('snapshot 基线钩', () => {
+  test('非只读命令触发 ensureGitBaseline+noteExternal;只读命令不触发', async () => {
+    const dir = workspace();
+    const session = createToolSession(dir);
+    const calls: Array<{ method: string; arg?: string }> = [];
+    const snapshot = {
+      ensureGitBaseline: () => { calls.push({ method: 'ensureGitBaseline' }); return Promise.resolve(); },
+      noteExternal: (t: string) => { calls.push({ method: 'noteExternal', arg: t }) },
+    } as unknown as import('../../snapshots/engine.js').TurnSnapshot;
+    await bashTool.execute({ command: 'echo hi' }, { cwd: dir, session, snapshot });
+    expect(calls).toEqual([]);
+    await bashTool.execute({ command: 'echo x > mut.txt' }, { cwd: dir, session, snapshot });
+    expect(calls).toEqual([
+      { method: 'ensureGitBaseline' },
+      { method: 'noteExternal', arg: 'bash' },
+    ]);
+  });
+});

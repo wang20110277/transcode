@@ -19,6 +19,8 @@ export interface ToolContext {
   signal?: AbortSignal;
   /** Session-scoped state shared across tool calls (shell cwd, read files). */
   session: ToolSession;
+  /** This turn's file snapshot (REPL only): first-touch hooks record originals here. */
+  snapshot?: import('../../snapshots/engine.js').TurnSnapshot;
   /** Forwarded permission asker, so nested agents respect the same gate. */
   requestPermission?: (request: {
     toolCallId: string;

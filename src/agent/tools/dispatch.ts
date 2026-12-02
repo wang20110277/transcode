@@ -201,6 +201,8 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
         maxTurns,
         ...(budget.enabled && budget.tokens > 0 ? { contextTokens: budget.tokens } : {}),
         toolSession: createToolSession(ctx.session.cwd),
+        // Sub-agent writes join the PARENT turn's snapshot (same loop-turn).
+        snapshot: ctx.snapshot,
         onEvent: (event) => {
           // Forward sub-agent tool calls (prefixed) so the parent UI shows
           // live progress; sub-agent text and results stay private.

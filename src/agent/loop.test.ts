@@ -910,3 +910,43 @@ describe('stream-error retry', () => {
     expect(events.some((e) => e.type === 'text' && (e.text ?? '').includes('⚠'))).toBe(true);
   });
 });
+
+describe('snapshot 透传', () => {
+  test('ctx.snapshot 到达工具;mutating MCP 工具记 noteExternal', async () => {
+    const { HumanMessage } = await import('@langchain/core/messages');
+    const { z } = await import('zod');
+    const calls: Array<{ method: string; arg?: string }> = [];
+    const snapshot = {
+      noteExternal: (t: string) => { calls.push({ method: 'noteExternal', arg: t }); },
+    } as unknown as import('../snapshots/engine.js').TurnSnapshot;
+    let seen: unknown;
+    const fakeMcp: AgentTool = {
+      name: 'mcp__srv__tool',
+      description: 'fake mcp',
+      kind: 'other',
+      isMutating: true,
+      schema: z.object({}),
+      title: () => 't',
+      async execute(_input, ctx) {
+        seen = ctx.snapshot;
+        return 'ok';
+      },
+    };
+    const dir = mkdtempSync(path.join(tmpdir(), 'transcode-loop-snap-'));
+    try {
+      await runAgentLoop({
+        model: scriptedModel([{ tool: 'mcp__srv__tool' }, { text: 'done' }]),
+        cwd: dir,
+        messages: [new HumanMessage('go')],
+        systemPrompt: 's',
+        tools: [fakeMcp],
+        onEvent: () => {},
+        snapshot,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(seen).toBe(snapshot);
+    expect(calls).toEqual([{ method: 'noteExternal', arg: 'mcp__srv__tool' }]);
+  });
+});
