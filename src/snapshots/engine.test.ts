@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { encodeRelPath, readTurnMeta, turnDir } from './store.js';
-import { TurnSnapshot, type GitOps } from './engine.js';
+import { TurnSnapshot, applyUndo, type GitOps } from './engine.js';
 
 const execFileAsync = promisify(execFile);
 const sha256Hex = (data: string | Buffer): string => createHash('sha256').update(data).digest('hex');
@@ -208,5 +208,105 @@ describe('TurnSnapshot git 层', () => {
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
+  });
+});
+
+describe('applyUndo', () => {
+  test('正常恢复+消费:连续 undo 逐轮回退,uncovered 透传', async () => {
+    const a = path.join(work, 'a.txt');
+    writeFileSync(a, 'ONE');
+    const s1 = new TurnSnapshot({ sessionId: 'u', turnNo: 1, root: work, git: { status: async () => null, show: async () => null } });
+    await s1.ensureOriginal(a);
+    writeFileSync(a, 'TWO'); // 第 1 轮的写
+    await s1.seal();
+    const s2 = new TurnSnapshot({ sessionId: 'u', turnNo: 2, root: work, git: { status: async () => null, show: async () => null } });
+    await s2.ensureOriginal(a);
+    writeFileSync(a, 'THREE'); // 第 2 轮的写
+    await s2.seal();
+    expect(readFileSync(a, 'utf8')).toBe('THREE');
+
+    const r1 = await applyUndo('u', work, { overwriteDiverged: false });
+    expect(r1.applied).toBe(true);
+    expect(r1.turnNo).toBe(2);
+    expect(r1.restored).toEqual(['a.txt']);
+    expect(readFileSync(a, 'utf8')).toBe('TWO');
+
+    const r2 = await applyUndo('u', work, { overwriteDiverged: false });
+    expect(r2.applied).toBe(true);
+    expect(r2.turnNo).toBe(1);
+    expect(readFileSync(a, 'utf8')).toBe('ONE');
+
+    const r3 = await applyUndo('u', work, { overwriteDiverged: false });
+    expect(r3.applied).toBe(false);
+    expect(r3.turnNo).toBe(null);
+  });
+
+  test('分歧:轮后手工改动 → 不覆盖并报告;overwriteDiverged 才盖', async () => {
+    const a = path.join(work, 'a.txt');
+    writeFileSync(a, 'BASE');
+    const s = new TurnSnapshot({ sessionId: 'u', turnNo: 1, root: work, git: { status: async () => null, show: async () => null } });
+    await s.ensureOriginal(a);
+    writeFileSync(a, 'TURN');
+    await s.seal();
+    writeFileSync(a, 'HACKED'); // 用户轮后手工改
+
+    const dry = await applyUndo('u', work, { overwriteDiverged: false });
+    expect(dry.applied).toBe(false);
+    expect(dry.diverged).toEqual(['a.txt']);
+    expect(readFileSync(a, 'utf8')).toBe('HACKED'); // 未动
+    expect(readTurnMeta('u', 1)).not.toBeNull(); // 栈未消费
+
+    const over = await applyUndo('u', work, { overwriteDiverged: true });
+    expect(over.applied).toBe(true);
+    expect(readFileSync(a, 'utf8')).toBe('BASE');
+    expect(readTurnMeta('u', 1)).toBeNull();
+  });
+
+  test('created 删除:轮内新建文件被移除', async () => {
+    const n = path.join(work, 'made', 'n.txt');
+    const s = new TurnSnapshot({ sessionId: 'u', turnNo: 1, root: work, git: { status: async () => null, show: async () => null } });
+    await s.ensureOriginal(n); // 不存在 → created
+    mkdirSync(path.dirname(n), { recursive: true });
+    writeFileSync(n, 'X');
+    await s.seal();
+    const r = await applyUndo('u', work, { overwriteDiverged: false });
+    expect(r.deleted).toEqual(['made/n.txt']);
+    expect(existsSync(n)).toBe(false);
+  });
+
+  test('gitRestore:从 HEAD 恢复;目标已存在算 diverged,overwrite 才写回', async () => {
+    const showGit = (buf: Buffer | null): GitOps => ({ status: async () => null, show: async () => buf });
+    const twoPhase = (before: string, after: string): GitOps => {
+      let i = 0;
+      return {
+        status: async () => ({ gitRoot: work, porcelain: ++i === 1 ? before : after }),
+        show: async () => Buffer.from('FROMHEAD'),
+      };
+    };
+    // 轮:基线干净(c.txt 未列出)→ 轮内被删 → seal 的 post-status 报 ' D'
+    const build = async (sessionId: string) => {
+      writeFileSync(path.join(work, 'c.txt'), 'C');
+      const snap = new TurnSnapshot({ sessionId, turnNo: 1, root: work, git: twoPhase('', ' D c.txt\0') });
+      await snap.ensureGitBaseline();
+      rmSync(path.join(work, 'c.txt'));
+      await snap.seal();
+      expect(readTurnMeta(sessionId, 1)!.gitRestore).toEqual(['c.txt']);
+    };
+
+    await build('u1');
+    const r1 = await applyUndo('u1', work, { git: showGit(Buffer.from('FROMHEAD')), overwriteDiverged: false });
+    expect(r1.applied).toBe(true);
+    expect(r1.gitRestored).toEqual(['c.txt']);
+    expect(readFileSync(path.join(work, 'c.txt'), 'utf8')).toBe('FROMHEAD');
+
+    await build('u2');
+    writeFileSync(path.join(work, 'c.txt'), 'RECREATED'); // 用户轮后重建
+    const dry = await applyUndo('u2', work, { git: showGit(Buffer.from('FROMHEAD')), overwriteDiverged: false });
+    expect(dry.applied).toBe(false);
+    expect(dry.diverged).toEqual(['c.txt']);
+    expect(readFileSync(path.join(work, 'c.txt'), 'utf8')).toBe('RECREATED');
+    const over = await applyUndo('u2', work, { git: showGit(Buffer.from('FROMHEAD')), overwriteDiverged: true });
+    expect(over.applied).toBe(true);
+    expect(readFileSync(path.join(work, 'c.txt'), 'utf8')).toBe('FROMHEAD');
   });
 });

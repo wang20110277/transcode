@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gitRootOf } from '../agent/context-files.js';
 import {
@@ -8,6 +8,8 @@ import {
   DEFAULT_MAX_TURN_BYTES,
   deleteTurn,
   encodeRelPath,
+  latestTurnNo,
+  readTurnMeta,
   turnDir,
   writeTurnMeta,
   type TurnMeta,
@@ -296,4 +298,96 @@ export class TurnSnapshot {
 
 function sha256Hex(data: Buffer): string {
   return createHash('sha256').update(data).digest('hex');
+}
+
+/** What one /undo did (or, when not applied, would do). */
+export interface UndoReport {
+  /** The turn consumed (or examined); null when the stack is empty. */
+  turnNo: number | null;
+  restored: string[];
+  deleted: string[];
+  gitRestored: string[];
+  uncovered: string[];
+  /** Paths whose current content no longer matches the turn-end record. */
+  diverged: string[];
+}
+
+/**
+ * Multi-level undo: consume the latest turn with a snapshot, restoring its
+ * originals, deleting its creations, and writing back HEAD content for its
+ * gitRestore list. Divergent paths (changed after the turn ended) block the
+ * undo unless overwriteDiverged — restoring would destroy those changes,
+ * and that decision stays with the user.
+ */
+export async function applyUndo(
+  sessionId: string,
+  root: string,
+  opts: { git?: GitOps; overwriteDiverged: boolean },
+): Promise<UndoReport & { applied: boolean }> {
+  const git = opts.git ?? realGitOps;
+  const rootAbs = path.resolve(root);
+
+  let turnNo = latestTurnNo(sessionId);
+  let meta = turnNo > 0 ? readTurnMeta(sessionId, turnNo) : null;
+  while (turnNo > 0 && meta === null) {
+    turnNo -= 1;
+    meta = readTurnMeta(sessionId, turnNo);
+  }
+  if (meta === null || turnNo <= 0) {
+    return { turnNo: null, restored: [], deleted: [], gitRestored: [], uncovered: [], diverged: [], applied: false };
+  }
+
+  const report: UndoReport = {
+    turnNo,
+    restored: [],
+    deleted: [],
+    gitRestored: [],
+    uncovered: [...meta.uncovered],
+    diverged: [],
+  };
+
+  for (const rel of [...Object.values(meta.files), ...meta.created]) {
+    const recorded = meta.touchedAfter[rel] ?? '';
+    let current: string | null = null;
+    try {
+      current = sha256Hex(readFileSync(path.join(rootAbs, rel)));
+    } catch {
+      current = null;
+    }
+    // '' sentinel: missing at seal; matching only if still missing now.
+    const matches = current === null ? recorded === '' : recorded === current;
+    if (!matches) report.diverged.push(rel);
+  }
+  for (const rel of meta.gitRestore) {
+    if (existsSync(path.join(rootAbs, rel))) report.diverged.push(rel);
+  }
+
+  if (report.diverged.length > 0 && !opts.overwriteDiverged) {
+    return { ...report, applied: false };
+  }
+
+  for (const [encoded, rel] of Object.entries(meta.files)) {
+    const dest = path.join(rootAbs, rel);
+    mkdirSync(path.dirname(dest), { recursive: true });
+    copyFileSync(path.join(turnDir(sessionId, turnNo), 'files', encoded), dest);
+    report.restored.push(rel);
+  }
+  for (const rel of meta.created) {
+    rmSync(path.join(rootAbs, rel), { force: true });
+    report.deleted.push(rel);
+  }
+  for (const rel of meta.gitRestore) {
+    const content = await git.show(rootAbs, rel);
+    if (content === null) {
+      report.uncovered.push(rel);
+      continue;
+    }
+    const dest = path.join(rootAbs, rel);
+    mkdirSync(path.dirname(dest), { recursive: true });
+    writeFileSync(dest, content);
+    report.gitRestored.push(rel);
+  }
+
+  deleteTurn(sessionId, turnNo);
+  return { ...report, applied: true };
 }
