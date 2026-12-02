@@ -86,7 +86,10 @@ describe('gcSnapshots', () => {
   test('超龄轮删除;每会话留最新 50 轮;新数据不动;空会话目录清掉', async () => {
     const { gcSnapshots } = await import('./store.js');
     const DAY = 24 * 60 * 60 * 1000;
-    const touch = (p: string, ageDays: number) => utimesSync(p, Date.now() - ageDays * DAY, Date.now() - ageDays * DAY);
+    const touch = (p: string, ageDays: number) => {
+      const t = new Date(Date.now() - ageDays * DAY);
+      utimesSync(p, t, t);
+    };
 
     // 会话 1:超龄轮
     writeTurnMeta('old', 1, sampleMeta());
