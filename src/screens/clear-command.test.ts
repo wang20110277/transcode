@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 import { render } from 'ink-testing-library';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AIMessageChunk, type BaseMessage } from '@langchain/core/messages';
@@ -28,6 +28,14 @@ const turnTest = (name: string, run: () => Promise<void>) => test(name, run, TUR
 /** What one model call was handed, as plain text. */
 const seen: string[] = [];
 
+/**
+ * Scripted tool-call turns for the /undo tests: a human message of the form
+ * `SCRIPT:<json steps>` replays one step per stream call — {tool,args} emits
+ * a tool_call chunk, {text} ends the turn. `SLOW:<text>` sleeps before its
+ * text reply (busy-window tests). Keyed by the full human text.
+ */
+const scriptStep = new Map<string, number>();
+
 const scriptedModel = {
   config: { name: 'Scripted Model' },
   model: {
@@ -35,7 +43,32 @@ const scriptedModel = {
       async stream(messages: BaseMessage[]) {
         const last = (type: string): string =>
           String(messages.filter((message) => message.getType() === type).at(-1)?.content ?? '');
+        const lastHuman = last('human');
         seen.push(messages.map((message) => String(message.content)).join('\n'));
+        if (lastHuman.startsWith('SCRIPT:')) {
+          const steps = JSON.parse(lastHuman.slice('SCRIPT:'.length)) as Array<{
+            tool?: string;
+            args?: Record<string, unknown>;
+            text?: string;
+            slow?: boolean;
+          }>;
+          const index = scriptStep.get(lastHuman) ?? 0;
+          scriptStep.set(lastHuman, index + 1);
+          const step = steps[Math.min(index, steps.length - 1)]!;
+          if (step.slow) await settle(1200);
+          const chunk = step.tool
+            ? new AIMessageChunk({
+                content: '',
+                tool_call_chunks: [
+                  { id: `c_${index}_${step.tool}`, name: step.tool, args: JSON.stringify(step.args ?? {}), index: 0 },
+                ],
+              })
+            : new AIMessageChunk({ content: step.text ?? 'done' });
+          return (async function* () {
+            yield chunk;
+          })();
+        }
+        if (lastHuman.startsWith('SLOW:')) await settle(1200);
         const chunk = new AIMessageChunk({ content: `reply to ${last('human')}` });
         return (async function* () {
           yield chunk;
@@ -301,5 +334,105 @@ describe('清账轮审查修复', () => {
   test('#4b model_check 相位也掩码', async () => {
     const { inputEcho } = await import('./REPL.js');
     expect(inputEcho('model_check', 'sk-1')).toBe('****');
+  });
+});
+
+describe('/undo', () => {
+  let realCwd: string;
+  beforeEach(async () => {
+    realCwd = process.cwd();
+    // The REPL roots its turn snapshot at process.cwd(): work from the
+    // isolated tmp root so write_file lands there, not in the repo.
+    process.chdir(root);
+    process.env.TRANSCODE_SNAPSHOTS_DIR = path.join(root, 'snapshots');
+    // Permission mode is module state (earlier describes init it to ask):
+    // re-read the env so write_file runs without an interactive prompt.
+    process.env.TRANSCODE_PERMISSION_MODE = 'auto';
+    const { resetPermissionMode } = await import('../agent/permission.js');
+    resetPermissionMode();
+    scriptStep.clear();
+  });
+  afterEach(async () => {
+    delete process.env.TRANSCODE_SNAPSHOTS_DIR;
+    delete process.env.TRANSCODE_PERMISSION_MODE;
+    const { resetPermissionMode } = await import('../agent/permission.js');
+    resetPermissionMode();
+    process.chdir(realCwd);
+  });
+
+  const script = (steps: Array<{ tool?: string; args?: Record<string, unknown>; text?: string; slow?: boolean }>): string =>
+    `SCRIPT:${JSON.stringify(steps)}`;
+
+  const fileState = (): string => {
+    try {
+      return readFileSync(path.join(root, 'f.txt'), 'utf8');
+    } catch {
+      return '';
+    }
+  };
+
+  /** 等磁盘状态而非帧标记:SCRIPT 文本会出现在输入回显里,帧等待是竞态。 */
+  const writeTurn = (content: string, slowTail = false): string =>
+    script([
+      { tool: 'read_file', args: { path: 'f.txt' } },
+      { tool: 'write_file', args: { path: 'f.txt', content } },
+      { text: 'done', slow: slowTail },
+    ]);
+
+  turnTest('写轮后 /undo:磁盘回轮前,系统通告进模型可见对话', async () => {
+    writeFileSync(path.join(root, 'f.txt'), 'BASE');
+    const instance = await mount();
+    await submit(instance, writeTurn('TURN'));
+    await until(() => fileState() === 'TURN');
+    await settle(300);
+    expect(fileState()).toBe('TURN');
+
+    await submit(instance, '/undo');
+    await until(() => frame(instance).includes('已回退第 1 轮'));
+    expect(fileState()).toBe('BASE');
+
+    seen.length = 0;
+    await runTurn(instance, 'after undo');
+    expect(seen[0]).toContain('[系统通告]');
+    expect(seen[0]).toContain('已回滚第 1 轮');
+  });
+
+  turnTest('busy 中 /undo 入队延后:轮中不动磁盘,轮结束才执行撤销', async () => {
+    writeFileSync(path.join(root, 'f.txt'), 'BASE');
+    const instance = await mount();
+    // 写完睡一秒再收尾:写已落盘、轮未结束,/undo 会进输入队列(#9)
+    await submit(instance, writeTurn('TURN', true));
+    await until(() => fileState() === 'TURN');
+    await submit(instance, '/undo');
+    // 轮仍在 slow 尾段:磁盘未被轮中撤销动过
+    expect(fileState()).toBe('TURN');
+
+    // 轮自然结束后,队列里的 /undo 链式执行
+    await until(() => frame(instance).includes('已回退第 1 轮'));
+    await settle(300);
+    expect(fileState()).toBe('BASE');
+  });
+
+  turnTest('空会话 /undo:提示无可撤销', async () => {
+    const instance = await mount();
+    await submit(instance, '/undo');
+    await until(() => frame(instance).includes('无可撤销'));
+  });
+
+  turnTest('分歧:轮后手工改动先提示确认,/undo confirm 才覆盖', async () => {
+    writeFileSync(path.join(root, 'f.txt'), 'BASE');
+    const instance = await mount();
+    await submit(instance, writeTurn('TURN'));
+    await until(() => fileState() === 'TURN');
+    await settle(300);
+    writeFileSync(path.join(root, 'f.txt'), 'HACKED'); // 轮后手工改
+
+    await submit(instance, '/undo');
+    await until(() => frame(instance).includes('/undo confirm'));
+    expect(fileState()).toBe('HACKED'); // 未动
+
+    await submit(instance, '/undo confirm');
+    await until(() => frame(instance).includes('已回退第 1 轮'));
+    expect(readFileSync(path.join(root, 'f.txt'), 'utf8')).toBe('BASE');
   });
 });

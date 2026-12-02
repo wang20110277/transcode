@@ -13,6 +13,8 @@ import {
 } from '../commands.js';
 import { expandSkill } from '../skills/skills.js';
 import { removeSkillDir, syncCompatSkills } from '../skills/skills.js';
+import { TurnSnapshot, applyUndo } from '../snapshots/engine.js';
+import { gcSnapshots, latestTurnNo } from '../snapshots/store.js';
 import {
   canDeleteSkill,
   detailLines,
@@ -356,6 +358,9 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   // ---- chat state ----
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  /** Monotonic per-conversation turn counter (/undo snapshot addressing;
+   *  /resume continues from the session's highest on-disk turn). */
+  const turnNoRef = useRef(0);
   const abortRef = useRef<AbortController | undefined>(undefined);
   const messagesRef = useRef<BaseMessage[]>([]);
   // Observability events of this session (usage/toolCall/permission/slash/
@@ -439,6 +444,8 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       // (pre-stats records carry none; rounds before them count as partial).
       eventsRef.current = record.events ?? [];
       toolSessionRef.current = createToolSession(process.cwd());
+      // The /undo stack reconnects to the resumed session's on-disk turns.
+      turnNoRef.current = latestTurnNo(record.id);
       // The resumed transcript's gauge shows immediately, not after the
       // first resumed round (a long session can already be near budget).
       refreshCtxGauge();
@@ -461,6 +468,10 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
   useEffect(() => {
     setMentionCursor(0);
   }, [mention]);
+  // Snapshot retention (spec ruling): age + depth GC at startup, best-effort.
+  useEffect(() => {
+    void gcSnapshots().catch(() => {});
+  }, []);
   // Load the workspace file list on first use; refresh on next open after a
   // prompt so files the agent created/removed show up.
   useEffect(() => {
@@ -893,7 +904,26 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
 
       let endedNaturally = false;
       let turnHiddenLines: string[] | undefined;
+      let snapshot: TurnSnapshot | undefined;
       try {
+        // Mint the conversation BEFORE the loop runs: this turn's snapshot
+        // is addressed by sessionId/<turnNo> (mint-at-submit ruling).
+        if (!conversationRef.current) {
+          eventsRef.current = [];
+          conversationRef.current = {
+            id: newSessionId(),
+            createdAt: Date.now(),
+            titled: false,
+          };
+          // Display string, never the expansion — a /skill turn's text is
+          // a 16k body (I4).
+          conversationTitleRef.current = (display ?? text).replace(/\s+/g, ' ').trim().slice(0, 24) || '新对话';
+        }
+        snapshot = new TurnSnapshot({
+          sessionId: conversationRef.current.id,
+          turnNo: ++turnNoRef.current,
+          root: process.cwd(),
+        });
         // Inside the try (#10): a throw in the pre-turn段 (auto-compaction,
         // live-region setup) must still clear busy in the finally below.
         await autoCompactIfNeeded();
@@ -956,6 +986,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
             : {}),
           signal: controller.signal,
           toolSession: toolSessionRef.current,
+          snapshot,
           onEvent: event => {
             if (event.type === 'text') {
               streamAppend(lastWasTool ? `\n${event.text}` : event.text);
@@ -1032,22 +1063,9 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
             ),
         );
 
-        // Persist the conversation for /sessions and /resume.
-        if (!conversationRef.current) {
-          // A brand-new conversation starts its event log at zero; this
-          // round's events (pushed right below) then open it.
-          eventsRef.current = [];
-          conversationRef.current = {
-            id: newSessionId(),
-            createdAt: Date.now(),
-            titled: false,
-          };
-          // Display string, never the expansion — a /skill turn's text is
-          // a 16k body (I4).
-          conversationTitleRef.current = (display ?? text).replace(/\s+/g, ' ').trim().slice(0, 24) || '新对话';
-        }
-        // The finished round's events join the session log (after the
-        // new-conversation reset above, so a fresh log opens with them).
+        // Persist the conversation for /sessions and /resume. The new-
+        // conversation mint lives at turn start (snapshot addressing); only
+        // the event join remains here.
         eventsRef.current.push(...result.events);
 
         // Round-tail token line: sum the round's usage events. Calls where the
@@ -1102,6 +1120,8 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
           streamAppend(`\n(run "models" to switch model + set key, or export its env var)`);
         }
       } finally {
+        // Seal even on cancel/error: a partially-applied turn stays undoable.
+        await snapshot?.seal().catch(() => {});
         // Land the whole turn as one immutable static entry and clear the
         // live region in a single commit, then let the queue continue.
         landLive({
@@ -1361,6 +1381,7 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
     summaryRef.current = null;
     messagesRef.current = [];
     toolSessionRef.current = createToolSession(process.cwd());
+    turnNoRef.current = 0; // new session id → snapshot numbering restarts
   }, []);
 
   /** Queued-command chain (#9 + review): fires the next queued prompt, but
@@ -1493,6 +1514,59 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       startNewConversation();
       setCtxPct(null);
       addHistory({ input: trimmed, output: '已开始新对话。' });
+      maybeContinueQueue(fromQueue);
+      commitInput('');
+      setHistoryIndex(-1);
+      setSavedInput('');
+      dragFlush();
+      return;
+    }
+
+    if (cmdName === 'undo') {
+      const conversation = conversationRef.current;
+      if (busyRef.current) {
+        addHistory({ input: trimmed, output: '轮进行中,等本轮结束后再 /undo。' });
+      } else if (!conversation) {
+        addHistory({ input: trimmed, output: '无可撤销:本会话还没有轮次。' });
+      } else {
+        const report = await applyUndo(conversation.id, process.cwd(), {
+          overwriteDiverged: args[0] === 'confirm',
+        });
+        if (report.turnNo === null) {
+          addHistory({ input: trimmed, output: '无可撤销:没有可回退的轮次。' });
+        } else if (!report.applied) {
+          addHistory({
+            input: trimmed,
+            output: [
+              `第 ${report.turnNo} 轮结束后以下文件被改动过,恢复会覆盖它们:`,
+              ...report.diverged.map(rel => `  · ${rel}`),
+              '确认覆盖请输入 /undo confirm',
+            ].join('\n'),
+          });
+        } else {
+          const parts = [
+            `已回退第 ${report.turnNo} 轮:恢复 ${report.restored.length + report.gitRestored.length}、删除 ${report.deleted.length}`,
+          ];
+          if (report.restored.length) parts.push(`恢复:${report.restored.join('、')}`);
+          if (report.gitRestored.length) parts.push(`自 git HEAD 恢复:${report.gitRestored.join('、')}`);
+          if (report.deleted.length) parts.push(`删除新建:${report.deleted.join('、')}`);
+          if (report.uncovered.length) parts.push(`未覆盖(不可恢复):${report.uncovered.join('、')}`);
+          if (report.toolsSeen.bash || report.toolsSeen.mcp.length > 0) {
+            parts.push('⚠ 本轮含 bash/MCP 调用,gitignored 文件的改动不在保证范围');
+          }
+          addHistory({ input: trimmed, output: parts.join('\n') });
+          // Model-visible receipt: the transcript still claims edits that no
+          // longer exist on disk — announce the rollback so it re-reads.
+          messagesRef.current.push(
+            new HumanMessage(
+              `[系统通告] /undo 已回滚第 ${report.turnNo} 轮的文件改动(恢复 ${report.restored.length + report.gitRestored.length}、删除 ${report.deleted.length});后续请基于当前磁盘状态作答。`,
+            ),
+          );
+          for (const rel of [...report.restored, ...report.deleted, ...report.gitRestored]) {
+            toolSessionRef.current.readFileState.delete(path.resolve(process.cwd(), rel));
+          }
+        }
+      }
       maybeContinueQueue(fromQueue);
       commitInput('');
       setHistoryIndex(-1);

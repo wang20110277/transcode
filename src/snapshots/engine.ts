@@ -310,6 +310,8 @@ export interface UndoReport {
   uncovered: string[];
   /** Paths whose current content no longer matches the turn-end record. */
   diverged: string[];
+  /** Mutation channels seen in the consumed turn (blind-spot report). */
+  toolsSeen: { bash: boolean; mcp: string[] };
 }
 
 /**
@@ -334,7 +336,16 @@ export async function applyUndo(
     meta = readTurnMeta(sessionId, turnNo);
   }
   if (meta === null || turnNo <= 0) {
-    return { turnNo: null, restored: [], deleted: [], gitRestored: [], uncovered: [], diverged: [], applied: false };
+    return {
+      turnNo: null,
+      restored: [],
+      deleted: [],
+      gitRestored: [],
+      uncovered: [],
+      diverged: [],
+      toolsSeen: { bash: false, mcp: [] },
+      applied: false,
+    };
   }
 
   const report: UndoReport = {
@@ -344,6 +355,7 @@ export async function applyUndo(
     gitRestored: [],
     uncovered: [...meta.uncovered],
     diverged: [],
+    toolsSeen: meta.toolsSeen,
   };
 
   for (const rel of [...Object.values(meta.files), ...meta.created]) {
