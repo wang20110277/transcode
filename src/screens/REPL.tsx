@@ -1529,42 +1529,49 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
       } else if (!conversation) {
         addHistory({ input: trimmed, output: '无可撤销:本会话还没有轮次。' });
       } else {
-        const report = await applyUndo(conversation.id, process.cwd(), {
-          overwriteDiverged: args[0] === 'confirm',
-        });
-        if (report.turnNo === null) {
-          addHistory({ input: trimmed, output: '无可撤销:没有可回退的轮次。' });
-        } else if (!report.applied) {
-          addHistory({
-            input: trimmed,
-            output: [
-              `第 ${report.turnNo} 轮结束后以下文件被改动过,恢复会覆盖它们:`,
-              ...report.diverged.map(rel => `  · ${rel}`),
-              '确认覆盖请输入 /undo confirm',
-            ].join('\n'),
+        try {
+          const report = await applyUndo(conversation.id, process.cwd(), {
+            overwriteDiverged: args[0] === 'confirm',
           });
-        } else {
-          const parts = [
-            `已回退第 ${report.turnNo} 轮:恢复 ${report.restored.length + report.gitRestored.length}、删除 ${report.deleted.length}`,
-          ];
-          if (report.restored.length) parts.push(`恢复:${report.restored.join('、')}`);
-          if (report.gitRestored.length) parts.push(`自 git HEAD 恢复:${report.gitRestored.join('、')}`);
-          if (report.deleted.length) parts.push(`删除新建:${report.deleted.join('、')}`);
-          if (report.uncovered.length) parts.push(`未覆盖(不可恢复):${report.uncovered.join('、')}`);
-          if (report.toolsSeen.bash || report.toolsSeen.mcp.length > 0) {
-            parts.push('⚠ 本轮含 bash/MCP 调用,gitignored 文件的改动不在保证范围');
+          if (report.turnNo === null) {
+            addHistory({ input: trimmed, output: '无可撤销:没有可回退的轮次。' });
+          } else if (!report.applied) {
+            addHistory({
+              input: trimmed,
+              output: [
+                `第 ${report.turnNo} 轮结束后以下文件被改动过,恢复会覆盖它们:`,
+                ...report.diverged.map(rel => `  · ${rel}`),
+                '确认覆盖请输入 /undo confirm',
+              ].join('\n'),
+            });
+          } else {
+            const parts = [
+              `已回退第 ${report.turnNo} 轮:恢复 ${report.restored.length + report.gitRestored.length}、删除 ${report.deleted.length}`,
+            ];
+            if (report.restored.length) parts.push(`恢复:${report.restored.join('、')}`);
+            if (report.gitRestored.length) parts.push(`自 git HEAD 恢复:${report.gitRestored.join('、')}`);
+            if (report.deleted.length) parts.push(`删除新建:${report.deleted.join('、')}`);
+            if (report.uncovered.length) parts.push(`未覆盖(不可恢复):${report.uncovered.join('、')}`);
+            if (report.toolsSeen.bash || report.toolsSeen.mcp.length > 0) {
+              parts.push('⚠ 本轮含 bash/MCP 调用,gitignored 文件的改动不在保证范围');
+            }
+            addHistory({ input: trimmed, output: parts.join('\n') });
+            // Model-visible receipt: the transcript still claims edits that no
+            // longer exist on disk — announce the rollback so it re-reads.
+            messagesRef.current.push(
+              new HumanMessage(
+                `[系统通告] /undo 已回滚第 ${report.turnNo} 轮的文件改动(恢复 ${report.restored.length + report.gitRestored.length}、删除 ${report.deleted.length});后续请基于当前磁盘状态作答。`,
+              ),
+            );
+            for (const rel of [...report.restored, ...report.deleted, ...report.gitRestored]) {
+              toolSessionRef.current.readFileState.delete(path.resolve(process.cwd(), rel));
+            }
           }
-          addHistory({ input: trimmed, output: parts.join('\n') });
-          // Model-visible receipt: the transcript still claims edits that no
-          // longer exist on disk — announce the rollback so it re-reads.
-          messagesRef.current.push(
-            new HumanMessage(
-              `[系统通告] /undo 已回滚第 ${report.turnNo} 轮的文件改动(恢复 ${report.restored.length + report.gitRestored.length}、删除 ${report.deleted.length});后续请基于当前磁盘状态作答。`,
-            ),
-          );
-          for (const rel of [...report.restored, ...report.deleted, ...report.gitRestored]) {
-            toolSessionRef.current.readFileState.delete(path.resolve(process.cwd(), rel));
-          }
+        } catch (error) {
+          // Filesystem failures (snapshot file gone, path became a directory,
+          // EACCES…) must never take the REPL down (Review Focus #4).
+          const message = error instanceof Error ? error.message : String(error);
+          addHistory({ input: trimmed, output: `撤销失败:${message}(快照栈未消费,可重试)` });
         }
       }
       maybeContinueQueue(fromQueue);

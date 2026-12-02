@@ -644,8 +644,12 @@ async function runAgentLoopInner(
 
           // MCP tools execute out-of-process (no local fs write layer), so
           // their mutations are bash-class: only the turn's git baseline can
-          // cover them. Record the channel for the /undo blind-spot report.
+          // cover them. A mutating MCP call IS a mutating action — the
+          // baseline must run BEFORE it, or the snapshot would store the
+          // post-MCP content as the "original". Record the channel for the
+          // /undo blind-spot report.
           if (allowed && tool.isMutating && tool.name.startsWith('mcp__')) {
+            await options.snapshot?.ensureGitBaseline();
             options.snapshot?.noteExternal(tool.name);
           }
           result = allowed

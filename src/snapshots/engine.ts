@@ -108,6 +108,7 @@ export class TurnSnapshot {
     created: [],
     uncovered: [],
     gitRestore: [],
+    gitModified: [],
     touchedAfter: {},
     toolsSeen: { bash: false, mcp: [] },
   };
@@ -207,11 +208,20 @@ export class TurnSnapshot {
             // from HEAD (read-only git access).
             this.seen.add(rel);
             this.meta.gitRestore.push(rel);
+          } else {
+            // Clean at baseline, changed this turn (bash/MCP write, staged
+            // add, …) with no local copy: pre-turn content is HEAD.
+            this.seen.add(rel);
+            this.meta.gitModified.push(rel);
           }
         }
       }
     }
-    for (const rel of [...Object.values(this.meta.files), ...this.meta.created]) {
+    for (const rel of [
+      ...Object.values(this.meta.files),
+      ...this.meta.created,
+      ...this.meta.gitModified,
+    ]) {
       try {
         this.meta.touchedAfter[rel] = sha256Hex(readFileSync(path.join(this.root, rel)));
       } catch {
@@ -221,7 +231,8 @@ export class TurnSnapshot {
     const restorable =
       Object.keys(this.meta.files).length > 0 ||
       this.meta.created.length > 0 ||
-      this.meta.gitRestore.length > 0;
+      this.meta.gitRestore.length > 0 ||
+      this.meta.gitModified.length > 0;
     if (!restorable) {
       deleteTurn(this.sessionId, this.turnNo);
       return;
@@ -358,7 +369,7 @@ export async function applyUndo(
     toolsSeen: meta.toolsSeen,
   };
 
-  for (const rel of [...Object.values(meta.files), ...meta.created]) {
+  for (const rel of [...Object.values(meta.files), ...meta.created, ...meta.gitModified]) {
     const recorded = meta.touchedAfter[rel] ?? '';
     let current: string | null = null;
     try {
@@ -388,7 +399,7 @@ export async function applyUndo(
     rmSync(path.join(rootAbs, rel), { force: true });
     report.deleted.push(rel);
   }
-  for (const rel of meta.gitRestore) {
+  for (const rel of [...meta.gitRestore, ...meta.gitModified]) {
     const content = await git.show(rootAbs, rel);
     if (content === null) {
       report.uncovered.push(rel);

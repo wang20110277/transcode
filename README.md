@@ -200,7 +200,7 @@ transcode run "修复 lint 错误" --mode auto --format json
 | `/route [角色 档案]` | 查看或设置角色 → 模型档案的路由；`/route 角色 -` 删除角色 |
 | `/compact [N]` | 无参查看上下文预算；`/compact <N>` 把旧轮提炼成前情提要，保留最近 N 轮（默认 1） |
 | `/new` | 开始新对话 |
-| `/undo [confirm]` | 回滚最近一个有文件改动的轮次（连续使用逐轮回退）：恢复被改文件、删除本轮新建文件。轮结束后被手工改过的文件先列出待确认，`/undo confirm` 才覆盖。bash/MCP 对 gitignored 文件的改动不在保证范围 |
+| `/undo [confirm]` | 回滚最近一个有文件改动的轮次（连续使用逐轮回退）：恢复被改文件、删除本轮新建文件；bash/MCP 动过的干净已跟踪文件（含被删）从 git HEAD 写回。轮结束后被手工改过的文件先列出待确认，`/undo confirm` 才覆盖。bash/MCP 对 gitignored 文件的改动不在保证范围 |
 | `/sessions [关键词]` | 列出或搜索历史对话（见「会话」） |
 | `/resume [序号\|id\|标题片段] [N]` | 恢复历史对话（见「会话」） |
 | `/init` | 让 Agent 分析项目并生成 `TRANS.md` |

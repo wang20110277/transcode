@@ -310,3 +310,43 @@ describe('applyUndo', () => {
     expect(readFileSync(path.join(work, 'c.txt'), 'utf8')).toBe('FROMHEAD');
   });
 });
+
+describe('seal 补盲:bash 改动基线时干净的已跟踪文件', () => {
+  test('记入 gitModified,轮不删,undo 从 HEAD 写回;轮后再手工改算分歧', async () => {
+    const showGit = (buf: Buffer | null): GitOps => ({ status: async () => null, show: async () => buf });
+    const twoPhase = (before: string, after: string): GitOps => {
+      let i = 0;
+      return {
+        status: async () => ({ gitRoot: work, porcelain: ++i === 1 ? before : after }),
+        show: async () => Buffer.from('FROMHEAD'),
+      };
+    };
+    const build = async (sessionId: string) => {
+      writeFileSync(path.join(work, 'c.txt'), 'CLEAN'); // 基线时干净
+      const snap = new TurnSnapshot({ sessionId, turnNo: 1, root: work, git: twoPhase('', ' M c.txt\0') });
+      await snap.ensureGitBaseline();
+      writeFileSync(path.join(work, 'c.txt'), 'BASHED'); // bash 轮中改动
+      await snap.seal();
+    };
+
+    await build('m1');
+    const meta = readTurnMeta('m1', 1)!;
+    expect(meta.gitModified).toEqual(['c.txt']);
+    expect(meta.touchedAfter['c.txt']).toBe(sha256Hex('BASHED'));
+    expect(existsSync(turnDir('m1', 1))).toBe(true); // 不再当空轮删除
+
+    const r = await applyUndo('m1', work, { git: showGit(Buffer.from('FROMHEAD')), overwriteDiverged: false });
+    expect(r.applied).toBe(true);
+    expect(r.gitRestored).toEqual(['c.txt']);
+    expect(readFileSync(path.join(work, 'c.txt'), 'utf8')).toBe('FROMHEAD');
+
+    await build('m2');
+    writeFileSync(path.join(work, 'c.txt'), 'HAND'); // 轮结束后手工改
+    const dry = await applyUndo('m2', work, { git: showGit(Buffer.from('FROMHEAD')), overwriteDiverged: false });
+    expect(dry.applied).toBe(false);
+    expect(dry.diverged).toEqual(['c.txt']);
+    const over = await applyUndo('m2', work, { git: showGit(Buffer.from('FROMHEAD')), overwriteDiverged: true });
+    expect(over.applied).toBe(true);
+    expect(readFileSync(path.join(work, 'c.txt'), 'utf8')).toBe('FROMHEAD');
+  });
+});

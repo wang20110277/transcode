@@ -33,6 +33,7 @@ const sampleMeta = (): TurnMeta => ({
   created: ['新文件.ts'],
   uncovered: ['超大.bin'],
   gitRestore: ['删掉.ts'],
+  gitModified: ['改掉.ts'],
   touchedAfter: { 'a b.ts': 'deadbeef', '删掉.ts': '' },
   toolsSeen: { bash: true, mcp: ['mcp__x__y'] },
 });

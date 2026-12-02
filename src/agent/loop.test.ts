@@ -912,14 +912,16 @@ describe('stream-error retry', () => {
 });
 
 describe('snapshot 透传', () => {
-  test('ctx.snapshot 到达工具;mutating MCP 工具记 noteExternal', async () => {
+  test('ctx.snapshot 到达工具;mutating MCP 工具记 noteExternal 且基线先于其执行', async () => {
     const { HumanMessage } = await import('@langchain/core/messages');
     const { z } = await import('zod');
     const calls: Array<{ method: string; arg?: string }> = [];
     const snapshot = {
+      ensureGitBaseline: () => { calls.push({ method: 'ensureGitBaseline' }); return Promise.resolve(); },
       noteExternal: (t: string) => { calls.push({ method: 'noteExternal', arg: t }); },
     } as unknown as import('../snapshots/engine.js').TurnSnapshot;
     let seen: unknown;
+    let baselineHadRunWhenToolExecuted = false;
     const fakeMcp: AgentTool = {
       name: 'mcp__srv__tool',
       description: 'fake mcp',
@@ -929,6 +931,7 @@ describe('snapshot 透传', () => {
       title: () => 't',
       async execute(_input, ctx) {
         seen = ctx.snapshot;
+        baselineHadRunWhenToolExecuted = calls.some((c) => c.method === 'ensureGitBaseline');
         return 'ok';
       },
     };
@@ -947,6 +950,10 @@ describe('snapshot 透传', () => {
       rmSync(dir, { recursive: true, force: true });
     }
     expect(seen).toBe(snapshot);
-    expect(calls).toEqual([{ method: 'noteExternal', arg: 'mcp__srv__tool' }]);
+    expect(baselineHadRunWhenToolExecuted).toBe(true);
+    expect(calls).toEqual([
+      { method: 'ensureGitBaseline' },
+      { method: 'noteExternal', arg: 'mcp__srv__tool' },
+    ]);
   });
 });

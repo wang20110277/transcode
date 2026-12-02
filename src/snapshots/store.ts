@@ -12,6 +12,8 @@ export interface TurnMeta {
   uncovered: string[];
   /** Clean tracked paths deleted this turn; undo restores them from HEAD. */
   gitRestore: string[];
+  /** Clean tracked paths MODIFIED this turn (bash/MCP); pre-turn content is HEAD. */
+  gitModified: string[];
   /** sha256 hex recorded at seal; '' means the path was missing at seal. */
   touchedAfter: Record<string, string>;
   /** Mutation channels seen this turn, for the /undo blind-spot report. */
@@ -46,6 +48,7 @@ const EMPTY_META: TurnMeta = {
   created: [],
   uncovered: [],
   gitRestore: [],
+  gitModified: [],
   touchedAfter: {},
   toolsSeen: { bash: false, mcp: [] },
 };

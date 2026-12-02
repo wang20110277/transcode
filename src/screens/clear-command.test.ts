@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 import { render } from 'ink-testing-library';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AIMessageChunk, type BaseMessage } from '@langchain/core/messages';
@@ -434,5 +434,45 @@ describe('/undo', () => {
     await submit(instance, '/undo confirm');
     await until(() => frame(instance).includes('已回退第 1 轮'));
     expect(readFileSync(path.join(root, 'f.txt'), 'utf8')).toBe('BASE');
+  });
+});
+
+describe('/undo 文件系统错误', () => {
+  let realCwd: string;
+  beforeEach(async () => {
+    realCwd = process.cwd();
+    process.chdir(root);
+    process.env.TRANSCODE_SNAPSHOTS_DIR = path.join(root, 'snapshots');
+    process.env.TRANSCODE_PERMISSION_MODE = 'auto';
+    const { resetPermissionMode } = await import('../agent/permission.js');
+    resetPermissionMode();
+    scriptStep.clear();
+  });
+  afterEach(async () => {
+    delete process.env.TRANSCODE_SNAPSHOTS_DIR;
+    delete process.env.TRANSCODE_PERMISSION_MODE;
+    const { resetPermissionMode } = await import('../agent/permission.js');
+    resetPermissionMode();
+    process.chdir(realCwd);
+  });
+
+  turnTest('created 路径变成目录:EISDIR 不崩 REPL,给出错误行,后续轮次照常', async () => {
+    const instance = await mount();
+    await submit(instance, `SCRIPT:${JSON.stringify([
+      { tool: 'write_file', args: { path: 'n.txt', content: 'X' } },
+      { text: 'done' },
+    ])}`);
+    await until(() => {
+      try { return readFileSync(path.join(root, 'n.txt'), 'utf8') === 'X'; } catch { return false; }
+    });
+    await settle(400);
+    rmSync(path.join(root, 'n.txt'));
+    mkdirSync(path.join(root, 'n.txt')); // created 路径变目录 → rmSync EISDIR
+
+    await submit(instance, '/undo');
+    await until(() => frame(instance).includes('撤销失败'));
+    // REPL 还活着:再来一轮
+    await runTurn(instance, 'still alive');
+    expect(frame(instance)).toContain('reply to still alive');
   });
 });
