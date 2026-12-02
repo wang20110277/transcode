@@ -1,9 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { readTurnMeta, turnDir } from './store.js';
-import { TurnSnapshot } from './engine.js';
+import { promisify } from 'node:util';
+import { encodeRelPath, readTurnMeta, turnDir } from './store.js';
+import { TurnSnapshot, type GitOps } from './engine.js';
+
+const execFileAsync = promisify(execFile);
+const sha256Hex = (data: string | Buffer): string => createHash('sha256').update(data).digest('hex');
 
 let work: string;
 let snapDir: string;
@@ -94,5 +100,113 @@ describe('TurnSnapshot 声明式改前钩', () => {
     const meta = readTurnMeta('s', 7)!;
     expect(meta.toolsSeen).toEqual({ bash: true, mcp: ['mcp__srv__tool'] });
     expect(existsSync(turnDir('s', 7))).toBe(true);
+  });
+});
+
+describe('TurnSnapshot git 层', () => {
+  /** status 依次返回 calls 中的值(null = 非仓库);show 透传 showResult。 */
+  const fakeGit = (calls: Array<string | null>, showResult: Buffer | null = null): GitOps => {
+    let i = 0;
+    return {
+      status: async () => {
+        const z = calls[Math.min(i++, calls.length - 1)] ?? null;
+        return z === null ? null : { gitRoot: work, porcelain: z };
+      },
+      show: async () => showResult,
+    };
+  };
+
+  test('非 git 目录:ensureGitBaseline 无操作,inGitRepo 为 false', async () => {
+    const snap = new TurnSnapshot({ sessionId: 'g', turnNo: 1, root: work, git: fakeGit([null]) });
+    await snap.ensureGitBaseline();
+    expect(snap.inGitRepo).toBe(false);
+    await snap.seal();
+    expect(existsSync(turnDir('g', 1))).toBe(false);
+  });
+
+  test('脏区基线:dirty + untracked 拷原内容,路径含空格/CJK(NUL 分隔)解析正确', async () => {
+    writeFileSync(path.join(work, 'd.txt'), 'DIRTY');
+    mkdirSync(path.join(work, 'a b'));
+    writeFileSync(path.join(work, 'a b', '中 文.ts'), 'SPACED');
+    writeFileSync(path.join(work, 'u.txt'), 'UNTRACKED');
+    const z = ' M d.txt\0?? u.txt\0 M a b/中 文.ts\0';
+    const snap = new TurnSnapshot({ sessionId: 'g', turnNo: 2, root: work, git: fakeGit([z, z]) });
+    await snap.ensureGitBaseline();
+    expect(snap.inGitRepo).toBe(true);
+    const meta = readTurnMeta('g', 2)!;
+    expect(Object.values(meta.files).sort()).toEqual(['a b/中 文.ts', 'd.txt', 'u.txt']);
+    expect(readFileSync(path.join(turnDir('g', 2), 'files', 'd.txt'), 'utf8')).toBe('DIRTY');
+    expect(readFileSync(path.join(turnDir('g', 2), 'files', encodeRelPath('a b/中 文.ts')), 'utf8')).toBe('SPACED');
+  });
+
+  test('D/R 条目不崩溃:已删旧路径进 uncovered,重命名新路径拷贝', async () => {
+    writeFileSync(path.join(work, 'r-new.ts'), 'NEW');
+    const z = ' D gone.ts\0R  r-new.ts\0r-old.ts\0';
+    const snap = new TurnSnapshot({ sessionId: 'g', turnNo: 3, root: work, git: fakeGit([z, z]) });
+    await snap.ensureGitBaseline();
+    const meta = readTurnMeta('g', 3)!;
+    expect(meta.uncovered.sort()).toEqual(['gone.ts', 'r-old.ts']);
+    expect(Object.values(meta.files)).toEqual(['r-new.ts']);
+  });
+
+  test('ensureOriginal 先跑基线:未触碰的脏文件也进快照(次序裁定)', async () => {
+    writeFileSync(path.join(work, 'dirty.txt'), 'D');
+    writeFileSync(path.join(work, 'touched.txt'), 'T');
+    const z = ' M dirty.txt\0';
+    const snap = new TurnSnapshot({ sessionId: 'g', turnNo: 4, root: work, git: fakeGit([z, z]) });
+    await snap.ensureOriginal(path.join(work, 'touched.txt')); // 本轮首个声明式写
+    const meta = readTurnMeta('g', 4)!;
+    expect(Object.values(meta.files).sort()).toEqual(['dirty.txt', 'touched.txt']);
+  });
+
+  test('seal:轮内 bash 新建进 created;干净被删进 gitRestore;touchedAfter 全记', async () => {
+    writeFileSync(path.join(work, 'd.txt'), 'D1');
+    writeFileSync(path.join(work, 'u.txt'), 'U');
+    writeFileSync(path.join(work, 'c.txt'), 'CLEAN'); // 基线时干净:不出现在 status
+    const before = ' M d.txt\0?? u.txt\0';
+    const after = ' M d.txt\0?? u.txt\0?? v.txt\0 D c.txt\0';
+    const snap = new TurnSnapshot({ sessionId: 'g', turnNo: 5, root: work, git: fakeGit([before, after]) });
+    await snap.ensureGitBaseline();
+    writeFileSync(path.join(work, 'v.txt'), 'V'); // bash 新建
+    rmSync(path.join(work, 'c.txt')); // bash 删掉干净跟踪文件
+    await snap.seal();
+    const meta = readTurnMeta('g', 5)!;
+    expect(meta.created).toEqual(['v.txt']);
+    expect(meta.gitRestore).toEqual(['c.txt']);
+    expect(meta.touchedAfter['d.txt']).toBe(sha256Hex('D1'));
+    expect(meta.touchedAfter['v.txt']).toBe(sha256Hex('V'));
+    expect(meta.touchedAfter['u.txt']).toBe(sha256Hex('U'));
+  });
+
+  test('真仓库集成:基线→改→删→seal,快照是轮前字节', async () => {
+    const repo = mkdtempSync(path.join(tmpdir(), 'transcode-snapgit-test-'));
+    try {
+      await execFileAsync('git', ['init', '-q'], { cwd: repo });
+      await execFileAsync('git', ['config', 'user.email', 't@t'], { cwd: repo });
+      await execFileAsync('git', ['config', 'user.name', 't'], { cwd: repo });
+      writeFileSync(path.join(repo, 'clean.txt'), 'CLEAN');
+      writeFileSync(path.join(repo, 'dirty.txt'), 'BEFORE');
+      await execFileAsync('git', ['add', '-A'], { cwd: repo });
+      await execFileAsync('git', ['commit', '-qm', 'init'], { cwd: repo });
+      writeFileSync(path.join(repo, 'dirty.txt'), 'AFTER'); // 制造脏区
+      writeFileSync(path.join(repo, 'untracked.txt'), 'UN');
+
+      const snap = new TurnSnapshot({ sessionId: 'g', turnNo: 6, root: repo }); // realGitOps 默认
+      await snap.ensureGitBaseline();
+      expect(snap.inGitRepo).toBe(true);
+      writeFileSync(path.join(repo, 'dirty.txt'), 'MIDTURN');
+      writeFileSync(path.join(repo, 'bashnew.txt'), 'BN');
+      rmSync(path.join(repo, 'clean.txt'));
+      await snap.seal();
+
+      const meta = readTurnMeta('g', 6)!;
+      // 快照存轮前(脏区)字节 'AFTER',此刻磁盘已是 'MIDTURN'
+      expect(readFileSync(path.join(turnDir('g', 6), 'files', 'dirty.txt'), 'utf8')).toBe('AFTER');
+      expect(readFileSync(path.join(turnDir('g', 6), 'files', 'untracked.txt'), 'utf8')).toBe('UN');
+      expect(meta.created).toContain('bashnew.txt');
+      expect(meta.gitRestore).toContain('clean.txt');
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 });
