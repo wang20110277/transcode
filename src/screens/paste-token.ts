@@ -1,0 +1,77 @@
+/**
+ * Paste tokenization for the REPL: a paste over the threshold never lands in
+ * the input box as a wall — the box gets a compact token like
+ * `[Pasted text #7 +3 lines]` and the full text goes to a session-scoped
+ * content map. On submit `expandPasteTokens` splices the full text back in,
+ * so the model receives the original paste while every display surface
+ * (input box, turn echo, queue preview, conversation title) keeps the token.
+ *
+ * Thresholds live here and only here. A token is PLAIN TEXT: backspacing
+ * part of it breaks it, and a broken or unknown-id token is sent through
+ * verbatim — never a crash, never a silent swallow.
+ */
+
+import { insertTextAtCursor } from './input-edit.js';
+
+export const PASTE_CHAR_THRESHOLD = 800;
+export const PASTE_LINE_THRESHOLD = 2;
+
+/** Tokenize decision: null = below threshold, insert the blob as-is. */
+export function tokenizePaste(blob: string, id: number): { token: string; content: string } | null {
+  const newlines = (blob.match(/\n/g) ?? []).length;
+  if (blob.length <= PASTE_CHAR_THRESHOLD && newlines <= PASTE_LINE_THRESHOLD) return null;
+  const suffix = newlines > 0 ? ` +${newlines} lines` : '';
+  return { token: `[Pasted text #${id}${suffix}]`, content: blob };
+}
+
+const TOKEN_RE = /\[Pasted text #(\d+)(?: \+\d+ lines)?\]/g;
+
+/** All token occurrences in `text`, with their match intervals. */
+export function parsePasteTokens(text: string): Array<{ id: number; start: number; end: number }> {
+  const matches: Array<{ id: number; start: number; end: number }> = [];
+  for (const m of text.matchAll(TOKEN_RE)) {
+    matches.push({ id: Number(m[1]), start: m.index, end: m.index + m[0].length });
+  }
+  return matches;
+}
+
+/**
+ * Expand tokens whose id exists in `contents` to their full text. One pass
+ * over the ORIGINAL text (spliced content is never re-parsed, so pasted-in
+ * token lookalikes stay literal), reverse order so earlier offsets survive
+ * later replacements. `consumed` lists expanded ids in occurrence order; the
+ * caller deletes them from the map (consume-on-submit, ids never reused).
+ */
+export function expandPasteTokens(text: string, contents: Map<number, string>): { text: string; consumed: number[] } {
+  const matches = parsePasteTokens(text);
+  const consumed: number[] = [];
+  let expanded = text;
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const m = matches[i]!;
+    const content = contents.get(m.id);
+    if (content === undefined) continue;
+    expanded = expanded.slice(0, m.start) + content + expanded.slice(m.end);
+    consumed.unshift(m.id);
+  }
+  return { text: expanded, consumed };
+}
+
+/**
+ * The paste entry decision: what the input box and cursor become, and what
+ * (if anything) must be stored for submit-time expansion. Composes
+ * `tokenizePaste` with the plain insert so the REPL branch stays three lines.
+ */
+export function applyPaste(
+  blob: string,
+  text: string,
+  cursor: number,
+  nextId: number,
+): { text: string; cursor: number; stored: { id: number; content: string } | null } {
+  const tokenized = tokenizePaste(blob, nextId);
+  const edit = insertTextAtCursor(text, cursor, tokenized ? tokenized.token : blob);
+  return {
+    text: edit.text,
+    cursor: edit.cursor,
+    stored: tokenized ? { id: nextId, content: tokenized.content } : null,
+  };
+}
