@@ -39,10 +39,12 @@ export function expandPasteTokens(text: string, contents: Map<number, string>): 
 ## 三、三条管线
 
 1. **粘贴入口**(REPL.tsx onPaste,bracketed-paste effect):`PASTE_INSERT_PHASES` 相位闸不动;闸后先 `tokenizePaste`,命中则 `ref.set(id, 全文)` + 框内插 token,否则维持 0.22.6 原样插入。
-2. **直接提交**:`expandPasteTokens` 后 `runChat(展开文, token 形)`——`runChat(text, display)` 双轨已存在(`/skill` 的 16k body 走 display,即 I4),此处只是第二个用户。
-3. **队列**:`string[]` 不改,存 token 形;移出发送时同样展开再 `runChat(展开文, token 形)`。0.22.5 的 `queuePreview` 对 token 天然单行。
+2. **提交展开(单一展开点)**:展开在 `runChat` 过 busy 闸之后——busy 闸先把 token 形入队(id 不消费),真正发模型的 turn 才展开消费。直接提交与队列移出都汇到这一点;`runChat(text, display)` 双轨已存在(`/skill` 的 16k body 走 display,即 I4),粘贴只是第二个用户。不在提交处展开的理由:忙时提交要按 token 形入队,提交即消费会让排队 token 变成无内容可展开的空壳。
+3. **队列**:`string[]` 不改,存 display 形;移出发送重入 `handleSubmit`,经 `runChat` 时才展开。0.22.5 的 `queuePreview` 对 token 天然单行。
 
-模型消息(REPL.tsx:1027 `new HumanMessage(text)`)拿到的已是展开文;会话落盘、`/resume` 上下文与今天完全一致。
+模型消息拿到的已是展开文;会话落盘、`/resume` 上下文与今天完全一致。
+
+边界事实:技能与自定义命令把参数拼进正文送 `runChat`,参数内的 token 一并展开(模型收全文);内置命令参数不经过 `runChat`,token 按字面传入。
 
 ## 四、显示面归属
 
@@ -56,7 +58,7 @@ export function expandPasteTokens(text: string, contents: Map<number, string>): 
 
 ## 已知盲区(如实报告)
 
-- 粘入的文本里恰好含形似 token 的字串、且该 id 未消费时,会被展开为该 id 的内容——窗口已压到最小,接受。
+- 粘入的文本或技能/命令正文里恰好含形似 token 的字串、且该 id 未消费时,会被展开为该 id 的内容(正文拼进模型文本后同样经过展开点)——窗口已压到最小,接受。
 - 用户退格改坏 token:残缺 token 按普通文字发出去,对应内容丢弃。
 - `/resume` 回放显示展开后的全文(与今天一致,非本设计引入)。
 - 队列 Esc 清空后,未消费 id 留在表里成孤儿,随进程退出释放。
