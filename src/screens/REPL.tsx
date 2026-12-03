@@ -28,7 +28,6 @@ import {
   backspaceAtCursor,
   deleteForwardAtCursor,
   insertAtCursor,
-  insertTextAtCursor,
   killToEnd,
   killToStart,
   killWordBack,
@@ -36,6 +35,7 @@ import {
   shiftCursor,
   type InputSnapshot,
 } from './input-edit.js';
+import { applyPaste } from './paste-token.js';
 import {
   getAvailableModels,
   createModel,
@@ -245,6 +245,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // pair and can never drift apart.
   const [inputCursor, setInputCursor] = useState(0);
   const inputCursorRef = useRef(0);
+  // Paste tokenization: id→全文内容表(ref 足矣——无渲染依赖,零重画);
+  // 提交时展开消费掉的 id 随即删除,计数器不复用。
+  const pasteIdRef = useRef(1);
+  const pasteContentsRef = useRef(new Map<number, string>());
   // Ctrl+z restores these; only DESTRUCTIVE edits push (deletions and
   // kills — undoing plain typing is noise), submission clears the stack.
   const undoStackRef = useRef<InputSnapshot[]>([]);
@@ -2561,7 +2565,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // Enter — so a pasted multi-line message inserts into the input buffer
   // whole, and ONE Enter later submits (or queues, while busy) it as ONE
   // message instead of one conversation turn per line. Terminals without
-  // paste markers never emit this event; typing is unaffected.
+  // paste markers never emit this event; typing is unaffected. A paste over
+  // the paste-token threshold inserts only a compact token; the full text
+  // goes to the content map and is expanded at submit (see paste-token.ts).
   const { stdin } = useStdin();
   useEffect(() => {
     const emitter = stdin as
@@ -2578,8 +2584,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       // hidden buffer. Paste NEVER submits, enqueues, or answers a
       // permission prompt — that is by design, keep it.
       if (!PASTE_INSERT_PHASES.has(phaseRef.current)) return;
-      const edit = insertTextAtCursor(inputRef.current, inputCursorRef.current, text);
-      commitInput(edit.text, edit.cursor);
+      const applied = applyPaste(text, inputRef.current, inputCursorRef.current, pasteIdRef.current);
+      if (applied.stored) {
+        pasteContentsRef.current.set(applied.stored.id, applied.stored.content);
+        pasteIdRef.current++;
+      }
+      commitInput(applied.text, applied.cursor);
       // Same Bun flush nudge as the keystroke path: stdin-event updates
       // can otherwise miss the render flush.
       dragFlush();
