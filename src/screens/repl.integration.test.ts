@@ -143,4 +143,25 @@ describe('REPL turn landing (static architecture)', () => {
       delete process.env.TRANSCODE_CONFIG_PATH;
     }
   });
+
+  test('paste 相位门控与键入插入分支同一契约(picker/permission 相位丢弃)', async () => {
+    const mod = await import('./REPL.js');
+    const phases = mod.PASTE_INSERT_PHASES;
+    // 键入能落到共享插入分支的相位,paste 同样插入
+    for (const p of [
+      'idle', 'model_pick', 'model_name', 'custom_baseurl',
+      'vendor_apikey', 'model_apikey', 'model_check',
+      'search_apikey', 'search_check', 'model_context_custom',
+    ] as const) {
+      expect(phases.has(p)).toBe(true);
+    }
+    // 分支以无条件 return 吞掉普通字符的相位,paste 必须同样丢弃,
+    // 不得写入(多数相位不可见的)输入缓冲
+    for (const p of [
+      'permission', 'model_select', 'custom_list', 'skills_select',
+      'skills_detail', 'session_select', 'model_context', 'search_provider',
+    ] as const) {
+      expect(phases.has(p)).toBe(false);
+    }
+  });
 });

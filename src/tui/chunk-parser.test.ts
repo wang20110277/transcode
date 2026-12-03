@@ -91,4 +91,29 @@ describe('ChunkParser — bracketed paste', () => {
     const p = new ChunkParser();
     expect(p.feed('\x1b[200~\x1b[201~')).toEqual([]);
   });
+
+  test('CRLF 被 chunk 边界劈开不产生多余换行(\\r 持有到下一块)', () => {
+    const p = new ChunkParser();
+    // 尾部孤立 \r 可能是 CRLF 的前半 — 持有,先发前面的部分
+    expect(p.feed('\x1b[200~pre\rcrlf-inside\r')).toEqual([
+      { type: 'paste', text: 'pre\ncrlf-inside' },
+    ]);
+    // 拼回后:\r\n 仍是恰好一个换行
+    expect(p.feed('\nx\r\ny\x1b[201~')).toEqual([{ type: 'paste', text: '\nx\ny' }]);
+  });
+
+  test('负载以 \\r 结尾、结束标记在下个 chunk:该 \\r 归一为末尾一个换行', () => {
+    const p = new ChunkParser();
+    expect(p.feed('\x1b[200~end\r')).toEqual([{ type: 'paste', text: 'end' }]);
+    expect(p.feed('\x1b[201~x')).toEqual([
+      { type: 'paste', text: '\n' },
+      { type: 'keys', keys: ['x'] },
+    ]);
+  });
+
+  test('负载中孤立的 \\r(下一块不是 \\n)仍归一为一个换行', () => {
+    const p = new ChunkParser();
+    expect(p.feed('\x1b[200~a\r')).toEqual([{ type: 'paste', text: 'a' }]);
+    expect(p.feed('b\x1b[201~')).toEqual([{ type: 'paste', text: '\nb' }]);
+  });
 });

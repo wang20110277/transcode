@@ -109,8 +109,12 @@ export class ChunkParser {
           buf = buf.slice(end + END_MARKER.length);
           continue;
         }
-        // Inside a paste even a lone \x1b might start the end marker.
-        const held = heldSuffixLen(buf, END_MARKER, 1);
+        // Hold two kinds of undecided tail: a possible end-marker prefix
+        // (inside a paste even a lone \x1b might start it), and a lone \r —
+        // it may be the first half of a CRLF split across chunks; emitting
+        // it now would normalize it to \n and then the \n of the next chunk
+        // would add a SECOND newline, silently altering the payload.
+        const held = Math.max(heldSuffixLen(buf, END_MARKER, 1), buf.endsWith('\r') ? 1 : 0);
         this.hold = held ? buf.slice(buf.length - held) : '';
         this.emitPaste(events, buf.slice(0, buf.length - held));
         buf = '';

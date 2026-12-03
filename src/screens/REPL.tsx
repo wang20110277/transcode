@@ -195,6 +195,29 @@ type PromptPhase =
 const SEARCH_PROVIDERS: WebSearchConfig['provider'][] = ['tavily', 'brave'];
 
 /**
+ * Phases whose keys reach the shared insert branch at the end of the key
+ * handler (plain characters land in the input buffer). Every other phase —
+ * the pickers (model_select, custom_list, skills_select, skills_detail,
+ * session_select, model_context, search_provider) and permission — ends its
+ * branch with an unconditional return and swallows plain keys. Paste must
+ * honor the SAME contract: it inserts in these phases and is dropped in the
+ * rest. model_pick is the one picker that falls through (typed characters
+ * filter its search list).
+ */
+export const PASTE_INSERT_PHASES: ReadonlySet<PromptPhase> = new Set([
+  'idle',
+  'model_pick',
+  'model_name',
+  'custom_baseurl',
+  'vendor_apikey',
+  'model_apikey',
+  'model_check',
+  'search_apikey',
+  'search_check',
+  'model_context_custom',
+]);
+
+/**
  * Mode indicator (bottom-left, under the input box): color of the mode name —
  * green prompts before mutating tools, red prompts for nothing, blue denies them.
  */
@@ -2549,6 +2572,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       | undefined;
     if (!emitter || typeof emitter.on !== 'function') return;
     const onPaste = (text: string) => {
+      // Paste inserts ONLY where typing inserts: pickers and the permission
+      // prompt swallow plain keys (their branches end in unconditional
+      // returns), so paste must be dropped there too, not written into a
+      // hidden buffer. Paste NEVER submits, enqueues, or answers a
+      // permission prompt — that is by design, keep it.
+      if (!PASTE_INSERT_PHASES.has(phaseRef.current)) return;
       const edit = insertTextAtCursor(inputRef.current, inputCursorRef.current, text);
       commitInput(edit.text, edit.cursor);
       // Same Bun flush nudge as the keystroke path: stdin-event updates
