@@ -25,6 +25,12 @@ import {
   type PickerState,
 } from './skills-picker.js';
 import {
+  backspaceAtCursor,
+  deleteForwardAtCursor,
+  insertAtCursor,
+  shiftCursor,
+} from './input-edit.js';
+import {
   getAvailableModels,
   createModel,
   getRouting,
@@ -131,6 +137,34 @@ export function inputEcho(phase: PromptPhase, input: string): string {
   return secret ? '*'.repeat(input.length) : input;
 }
 
+/**
+ * The input echo with the cursor rendered inside the text: the character
+ * under the cursor is inverted; at the end of the line the tail glyph shows.
+ * Masked phases echo '*' 1:1, so the cursor column maps straight through.
+ */
+function InputEchoWithCursor({ phase, input, cursor }: {
+  phase: PromptPhase;
+  input: string;
+  cursor: number;
+}) {
+  const echo = inputEcho(phase, input);
+  if (cursor >= echo.length) {
+    return (
+      <>
+        <Text>{echo}</Text>
+        <Text color="gray">▎</Text>
+      </>
+    );
+  }
+  return (
+    <>
+      <Text>{echo.slice(0, cursor)}</Text>
+      <Text inverse>{echo[cursor]}</Text>
+      <Text>{echo.slice(cursor + 1)}</Text>
+    </>
+  );
+}
+
 type PromptPhase =
   | 'idle'
   | 'model_select'
@@ -177,9 +211,16 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // Enter after a fast paste would submit without the last characters).
   // The ref is the source of truth; the state mirrors it for rendering.
   const inputRef = useRef('');
-  const commitInput = useCallback((next: string) => {
+  // Cursor column into `input` (0..input.length), mirrored the same way.
+  // Edits go through the input-edit helpers so text and cursor move as a
+  // pair and can never drift apart.
+  const [inputCursor, setInputCursor] = useState(0);
+  const inputCursorRef = useRef(0);
+  const commitInput = useCallback((next: string, cursor = next.length) => {
     inputRef.current = next;
     setInput(next);
+    inputCursorRef.current = cursor;
+    setInputCursor(cursor);
   }, []);
   // Single commit for history + live stream: the legacy reconciler paints
   // per commit, so landing a turn and clearing the live region in two
@@ -2380,8 +2421,27 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       return;
     }
 
+    // ←/→ move the cursor inside the line (pickers that use them handle
+    // their own arrows earlier and never reach this branch).
+    if (key.leftArrow || key.rightArrow) {
+      inputCursorRef.current = shiftCursor(
+        inputRef.current,
+        inputCursorRef.current,
+        key.leftArrow ? -1 : 1,
+      );
+      setInputCursor(inputCursorRef.current);
+      return;
+    }
+
     if (key.backspace || key.delete) {
-      commitInput(inputRef.current.slice(0, -1));
+      // Backspace deletes before the cursor; forward delete deletes under
+      // it. (Both used to chop the tail regardless of any cursor.)
+      const edit = key.backspace
+        ? backspaceAtCursor(inputRef.current, inputCursorRef.current)
+        : deleteForwardAtCursor(inputRef.current, inputCursorRef.current);
+      if (edit.text !== inputRef.current || edit.cursor !== inputCursorRef.current) {
+        commitInput(edit.text, edit.cursor);
+      }
       return;
     }
 
@@ -2428,7 +2488,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     }
 
     if (ch && !key.ctrl && !key.meta) {
-      commitInput(inputRef.current + ch);
+      const edit = insertAtCursor(inputRef.current, inputCursorRef.current, ch);
+      commitInput(edit.text, edit.cursor);
     }
   };
   const forwardKey = useCallback<KeyHandler>((ch, key) => keyHandlerRef.current(ch, key), []);
@@ -2804,8 +2865,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
           <Box>
             <Text color={phase === 'idle' ? 'green' : 'yellow'}>{promptLabel}</Text>
-            <Text>{inputEcho(phase, input)}</Text>
-            <Text color="gray">▎</Text>
+            <InputEchoWithCursor phase={phase} input={input} cursor={inputCursor} />
           </Box>
           <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
           {/* Mode indicator: its own line, bottom-left of the input box. */}
