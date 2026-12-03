@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   PASTE_CHAR_THRESHOLD, PASTE_LINE_THRESHOLD,
   tokenizePaste, parsePasteTokens, expandPasteTokens, applyPaste,
+  truncateEchoDisplay, ECHO_MAX_DISPLAY_CHARS,
 } from './paste-token.js';
 
 describe('tokenizePaste', () => {
@@ -84,5 +85,27 @@ describe('applyPaste', () => {
     const r = applyPaste('', 'x', 1, 1);
     expect(r.text).toBe('x');
     expect(r.stored).toBeNull();
+  });
+});
+
+describe('truncateEchoDisplay', () => {
+  test('阈值以内原样返回(含恰 10k 边界)', () => {
+    expect(ECHO_MAX_DISPLAY_CHARS).toBe(10_000);
+    expect(truncateEchoDisplay('短输入')).toBe('短输入');
+    expect(truncateEchoDisplay('x'.repeat(10_000))).toBe('x'.repeat(10_000));
+  });
+  test('超 10k 截头尾 2500,中段折叠为 … +N lines …(N 记被折叠段的换行数)', () => {
+    const head = 'h'.repeat(2500);
+    const tail = 't'.repeat(2500);
+    const middle = 'm\n'.repeat(3000); // 3000 换行
+    const r = truncateEchoDisplay(head + middle + tail);
+    expect(r.startsWith(head)).toBe(true);
+    expect(r.endsWith(tail)).toBe(true);
+    expect(r).toContain('… +3000 lines …');
+    expect(r.length).toBeLessThan(10_000);
+  });
+  test('被折叠段无换行时记 +0 lines', () => {
+    const r = truncateEchoDisplay('a'.repeat(10_501));
+    expect(r).toContain('… +0 lines …');
   });
 });

@@ -35,7 +35,7 @@ import {
   shiftCursor,
   type InputSnapshot,
 } from './input-edit.js';
-import { applyPaste, expandPasteTokens } from './paste-token.js';
+import { applyPaste, expandPasteTokens, truncateEchoDisplay } from './paste-token.js';
 import {
   getAvailableModels,
   createModel,
@@ -123,6 +123,12 @@ interface BannerData {
 
 interface HistoryEntry {
   input: string;
+  /**
+   * Landed-echo form of `input` (0.23.1): the display text with its paste
+   * tokens expanded — the record shows what was sent. `input` keeps the
+   * token/command-line form for up-arrow recall. Equal forms omit this.
+   */
+  inputEcho?: string;
   output: string;
   /** Tool-log detail hidden behind the collapse summary (ctrl+o reveals). */
   hiddenLines?: string[];
@@ -292,6 +298,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   }));
   const liveOutputRef = useRef('');
   const turnDisplayRef = useRef('');
+  // Landed-echo form of the running turn (paste tokens expanded); set in
+  // runChat alongside turnDisplayRef, consumed by the landing commit.
+  const turnEchoRef = useRef('');
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [savedInput, setSavedInput] = useState('');
   const [phase, setPhaseState] = useState<PromptPhase>('idle');
@@ -823,6 +832,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   const landLive = useCallback(
     (entry: {
       input: string;
+      /** Landed-echo form; stored only when it differs from `input`. */
+      inputEcho?: string;
       prefix?: string;
       suffix?: string;
       hiddenLines?: string[];
@@ -837,9 +848,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         );
       }
       liveOutputRef.current = '';
+      const inputEcho =
+        entry.inputEcho && entry.inputEcho !== entry.input ? entry.inputEcho : undefined;
       setChat(prev => ({
         ...prev,
-        history: [...prev.history, { input: entry.input, output, hiddenLines: entry.hiddenLines }],
+        history: [...prev.history, { input: entry.input, inputEcho, output, hiddenLines: entry.hiddenLines }],
         liveOutput: '',
         turnInput: '',
       }));
@@ -975,12 +988,18 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         return;
       }
       // Paste tokens expand HERE — the one place a submit's text actually
-      // goes to the model. Expansion at handleSubmit entry would consume
-      // the ids and leave a busy-queued token form with nothing to expand
-      // into when the queue shifts (queue-shifted turns re-expand here).
-      // The display surfaces above all read `display ?? text` (token form).
-      const pasteExpansion = expandPasteTokens(text, pasteContentsRef.current);
-      for (const id of pasteExpansion.consumed) pasteContentsRef.current.delete(id);
+      // goes to the model. Expansion at handleSubmit entry would leave a
+      // busy-queued token form with nothing to expand into when the queue
+      // shifts (queue-shifted turns re-expand here). The map is NOT pruned
+      // on submit: it lives for the whole session, so an up-arrow-recalled
+      // token can be re-submitted and expand again.
+      const pasteContents = pasteContentsRef.current;
+      const pasteExpansion = expandPasteTokens(text, pasteContents);
+      // Landed-echo form: the display text with its tokens expanded against
+      // the same map — the landed record shows what was sent, while the busy
+      // echo above stays compact (live-region tail budget).
+      const echoText = expandPasteTokens(display ?? text, pasteContents).text;
+      turnEchoRef.current = echoText;
       const modelText = pasteExpansion.text;
       setBusyBoth(true);
       const controller = new AbortController();
@@ -1002,9 +1021,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             createdAt: Date.now(),
             titled: false,
           };
-          // Display string, never the expansion — a /skill turn's text is
-          // a 16k body (I4).
-          conversationTitleRef.current = (display ?? text).replace(/\s+/g, ' ').trim().slice(0, 24) || '新对话';
+          // Echo form (paste tokens expanded), never the model text — a
+          // /skill turn's model text is a 16k body (I4); a pasted turn's
+          // token string carries no information as a title (0.23.1).
+          conversationTitleRef.current = echoText.replace(/\s+/g, ' ').trim().slice(0, 24) || '新对话';
         }
         snapshot = new TurnSnapshot({
           sessionId: conversationRef.current.id,
@@ -1213,6 +1233,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         // live region in a single commit, then let the queue continue.
         landLive({
           input: turnDisplayRef.current,
+          inputEcho: turnEchoRef.current,
           hiddenLines: turnHiddenLines,
         });
         setBusyBoth(false);
@@ -1489,9 +1510,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     if (phase === 'vendor_apikey' || phase === 'model_apikey' || phase === 'model_check') {
       // This submit never reaches runChat, so paste tokens expand here:
       // a pasted blob's full text is what the key handler gets (degenerate
-      // case — thresholds make it unreachable with real keys).
+      // case — thresholds make it unreachable with real keys). No prune:
+      // the content map lives for the whole session.
       const keyExpansion = expandPasteTokens(trimmed, pasteContentsRef.current);
-      for (const id of keyExpansion.consumed) pasteContentsRef.current.delete(id);
       await handleApiKey(keyExpansion.text);
       commitInput('');
       return;
@@ -2690,7 +2711,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
                 <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
                 <Box>
                   <Text color="green" bold>&gt; </Text>
-                  <Text color={BRAND_GREEN} bold>{entry.input}</Text>
+                  <Text color={BRAND_GREEN} bold>{truncateEchoDisplay(entry.inputEcho ?? entry.input)}</Text>
                 </Box>
                 <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
               </Box>

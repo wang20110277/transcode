@@ -34,34 +34,35 @@ export function expandPasteTokens(text: string, contents: Map<number, string>): 
 ## 二、内容表
 
 - `useRef(new Map<number, string>())` 存 id → 全文。**用 ref 不用 state**:没有任何渲染依赖它,零重画。
-- **提交即消费**:一次提交展开用掉的 id 从表中删除;队列里待发 token 的 id 不受影响(它们要到移出时才消费)。id 计数器不复用,把"粘入形似 token 的文本被误展开"的窗口压到"该 id 尚未消费"这一小段。
+- **内容表存活整个会话**(0.23.1 裁定,推翻"提交即消费"):上箭头回溯回 token 形、重新提交要能再展开——提交即删会让回溯出的 token 变成发不出去的空壳。代价是"形似 token 的字串被误展开"的窗口从"未消费期"放宽到"会话内",如实记入盲区。id 计数器仍不复用。
 
 ## 三、三条管线
 
 1. **粘贴入口**(REPL.tsx onPaste,bracketed-paste effect):`PASTE_INSERT_PHASES` 相位闸不动;闸后先 `tokenizePaste`,命中则 `ref.set(id, 全文)` + 框内插 token,否则维持 0.22.6 原样插入。
-2. **提交展开(单一展开点)**:展开在 `runChat` 过 busy 闸之后——busy 闸先把 token 形入队(id 不消费),真正发模型的 turn 才展开消费。直接提交与队列移出都汇到这一点;`runChat(text, display)` 双轨已存在(`/skill` 的 16k body 走 display,即 I4),粘贴只是第二个用户。不在提交处展开的理由:忙时提交要按 token 形入队,提交即消费会让排队 token 变成无内容可展开的空壳。
+2. **提交展开(单一展开点)**:展开在 `runChat` 过 busy 闸之后——busy 闸先把 token 形入队,真正发模型的 turn 才展开。直接提交与队列移出都汇到这一点;`runChat(text, display)` 双轨已存在(`/skill` 的 16k body 走 display,即 I4),粘贴只是第二个用户。展开算三态:模型文(`text` 的展开文)、忙时回显(token 形)、**落地回显形**(`display ?? text` 的展开文,0.23.1 引入,从未消费的同一张表现算)。
 3. **队列**:`string[]` 不改,存 display 形;移出发送重入 `handleSubmit`,经 `runChat` 时才展开。0.22.5 的 `queuePreview` 对 token 天然单行。
 
 模型消息拿到的已是展开文;会话落盘、`/resume` 上下文与今天完全一致。
 
-边界事实:技能与自定义命令把参数拼进正文送 `runChat`,参数内的 token 一并展开(模型收全文);内置命令参数不经过 `runChat`,token 按字面传入。
+边界事实:技能与自定义命令把参数拼进正文送 `runChat`,参数内的 token 一并展开(模型收全文);内置命令参数不经过 `runChat`,token 按字面传入。上箭头回溯(`chat.history[].input`)仍回 token 形,回溯再提交因内容表存活而能再展开。
 
 ## 四、显示面归属
 
 | 面 | 形态 | 来源 |
 | --- | --- | --- |
-| 输入框 | token | 插入即 token |
-| 忙时 echo(`turnInput`)、落地历史 `entry.input` | token | `display ?? text`(现有) |
-| 会话标题(前 24 字) | token | 同上(:992) |
-| 队列预览 | token | `queuePreview`(现有) |
+| 输入框 / 上箭头回溯 / 队列预览 | token | 插入即 token;`HistoryEntry.input` 保持 token 形 |
+| 忙时 echo(`turnInput`) | token | `display ?? text`(live 区有尾窗预算,墙会挤掉流式输出) |
+| **落地历史渲染** | **全文** | `HistoryEntry.inputEcho`(0.23.1 新增,展开文;`/resume` 回放走同一渲染,两处从此一致) |
+| 落地回显渲染上限 | 超 10k 截 head/tail 2500 + `… +N lines …` | 渲染层 `truncateEchoDisplay`,手打超长输入一并适用;全文仍在会话文件与模型上下文 |
+| 会话标题(前 24 字) | 展开文头 24 字 | 0.23.1 改(token 串做标题无信息量) |
 | 模型消息 / 会话文件 | 全文 | 展开文 |
 
 ## 已知盲区(如实报告)
 
-- 粘入的文本或技能/命令正文里恰好含形似 token 的字串、且该 id 未消费时,会被展开为该 id 的内容(正文拼进模型文本后同样经过展开点)——窗口已压到最小,接受。
+- 粘入的文本或技能/命令正文里恰好含形似 token 的字串时,会被展开为该 id 的内容(正文拼进模型文本后同样经过展开点)——内容表存活整个会话,窗口即整个会话(0.23.1 用回溯可用性换了这一点)。
 - 用户退格改坏 token:残缺 token 按普通文字发出去,对应内容丢弃。
-- `/resume` 回放显示展开后的全文(与今天一致,非本设计引入)。
-- 队列 Esc 清空后,未消费 id 留在表里成孤儿,随进程退出释放。
+- 落地回显超 10k 只显示头尾各 2500,中段折叠为 `… +N lines …`(全文在会话文件)。
+- 队列 Esc 清空后,表内 id 成孤儿,随进程退出释放。
 - 阈值以下的多行粘贴(≤3 行)仍整段进框。
 
 ## 非目标

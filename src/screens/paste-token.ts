@@ -16,6 +16,25 @@ import { insertTextAtCursor } from './input-edit.js';
 export const PASTE_CHAR_THRESHOLD = 800;
 export const PASTE_LINE_THRESHOLD = 2;
 
+/**
+ * Landed-echo display cap: anything longer than this renders as head +
+ * `… +N lines …` + tail instead of the full text. Display-only — the model
+ * message and the session file keep the full text.
+ */
+export const ECHO_MAX_DISPLAY_CHARS = 10_000;
+export const ECHO_HEAD_CHARS = 2_500;
+export const ECHO_TAIL_CHARS = 2_500;
+
+/** Cap a landed input echo at the display budget. */
+export function truncateEchoDisplay(text: string): string {
+  if (text.length <= ECHO_MAX_DISPLAY_CHARS) return text;
+  const head = text.slice(0, ECHO_HEAD_CHARS);
+  const tail = text.slice(-ECHO_TAIL_CHARS);
+  const hidden = text.slice(ECHO_HEAD_CHARS, -ECHO_TAIL_CHARS);
+  const hiddenNewlines = (hidden.match(/\n/g) ?? []).length;
+  return `${head}\n… +${hiddenNewlines} lines …\n${tail}`;
+}
+
 /** Tokenize decision: null = below threshold, insert the blob as-is. */
 export function tokenizePaste(blob: string, id: number): { token: string; content: string } | null {
   const newlines = (blob.match(/\n/g) ?? []).length;
