@@ -1,10 +1,12 @@
 /**
  * Paste tokenization for the REPL: a paste over the threshold never lands in
  * the input box as a wall — the box gets a compact token like
- * `[Pasted text #7 +3 lines]` and the full text goes to a session-scoped
+ * `[Pasted text #7 +3 lines]` and the full text goes to a process-lifetime
  * content map. On submit `expandPasteTokens` splices the full text back in,
- * so the model receives the original paste while every display surface
- * (input box, turn echo, queue preview, conversation title) keeps the token.
+ * so the model receives the original paste. The token form lives on only
+ * where compactness matters while composing: the input box, the busy echo,
+ * the queue preview, and up-arrow recall; the landed echo and the title
+ * read the expanded text (0.23.1).
  *
  * Thresholds live here and only here. A token is PLAIN TEXT: backspacing
  * part of it breaks it, and a broken or unknown-id token is sent through
@@ -58,8 +60,9 @@ export function parsePasteTokens(text: string): Array<{ id: number; start: numbe
  * Expand tokens whose id exists in `contents` to their full text. One pass
  * over the ORIGINAL text (spliced content is never re-parsed, so pasted-in
  * token lookalikes stay literal), reverse order so earlier offsets survive
- * later replacements. `consumed` lists expanded ids in occurrence order; the
- * caller deletes them from the map (consume-on-submit, ids never reused).
+ * later replacements. `consumed` lists expanded ids in occurrence order.
+ * No caller prunes (0.23.1: the map lives for the whole process so a
+ * recalled token can be resubmitted and expand again).
  */
 export function expandPasteTokens(text: string, contents: Map<number, string>): { text: string; consumed: number[] } {
   const matches = parsePasteTokens(text);

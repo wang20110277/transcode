@@ -10,6 +10,8 @@ import { AIMessageChunk } from '@langchain/core/messages';
  */
 
 const textEvents: string[] = [];
+/** Captured generateTitle prompt: pins WHICH form the title model receives. */
+let titlePrompt = '';
 let real: typeof import('../provider/provider.js');
 
 beforeAll(async () => {
@@ -21,6 +23,12 @@ beforeAll(async () => {
   const scriptedModel = {
     config: { name: 'Stub Model' },
     model: {
+      // generateTitle path: capture the prompt so tests can pin that the
+      // title model reads the expanded paste content, never the token form.
+      invoke: async (input: string) => {
+        titlePrompt = input;
+        return { content: '标题完成' };
+      },
       bindTools: () => ({
         async stream() {
           call++;
@@ -140,6 +148,47 @@ describe('REPL turn landing (static architecture)', () => {
     } finally {
       instance.unmount();
       rmSync('/tmp/transcode-repl-it-paste-config.json', { force: true });
+      delete process.env.TRANSCODE_CONFIG_PATH;
+    }
+  });
+
+  test('粘贴轮:框内只见 token,落地回显与标题提示词读展开文', async () => {
+    process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-token-config.json';
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-token-config.json', '{}');
+    const { default: REPL } = await import('./REPL.js');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    try {
+      // 3 newlines > threshold: the box holds only the token.
+      instance.stdin.emit('paste', '标题轮第一行内容\n第二行\n第三行\n第四行尾部');
+      let frame = instance.lastFrame() ?? '';
+      expect(frame).toContain('[Pasted text #1 +3 lines]');
+      instance.stdin.write('\r');
+      const deadline = Date.now() + 8000;
+      while (
+        Date.now() < deadline &&
+        (!titlePrompt || !frame.includes('第四行尾部'))
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        frame = instance.lastFrame() ?? '';
+      }
+      // Landed echo shows the expanded content — the tail line only ever
+      // existed inside the paste, never in the token.
+      expect(frame).toContain('标题轮第一行内容');
+      expect(frame).toContain('第四行尾部');
+      // After landing, no surface renders the token form anymore.
+      expect(frame).not.toContain('[Pasted text #1');
+      // The title model reads the expanded head, not "[Pasted text #…]".
+      expect(titlePrompt).toContain('标题轮第一行内容');
+      expect(titlePrompt).not.toContain('[Pasted text');
+    } finally {
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-token-config.json', { force: true });
       delete process.env.TRANSCODE_CONFIG_PATH;
     }
   });

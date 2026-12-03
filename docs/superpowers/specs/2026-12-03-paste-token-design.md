@@ -34,7 +34,7 @@ export function expandPasteTokens(text: string, contents: Map<number, string>): 
 ## 二、内容表
 
 - `useRef(new Map<number, string>())` 存 id → 全文。**用 ref 不用 state**:没有任何渲染依赖它,零重画。
-- **内容表存活整个会话**(0.23.1 裁定,推翻"提交即消费"):上箭头回溯回 token 形、重新提交要能再展开——提交即删会让回溯出的 token 变成发不出去的空壳。代价是"形似 token 的字串被误展开"的窗口从"未消费期"放宽到"会话内",如实记入盲区。id 计数器仍不复用。
+- **内容表存活整个进程**(0.23.1 裁定,推翻"提交即消费"):上箭头回溯回 token 形、重新提交要能再展开——提交即删会让回溯出的 token 变成发不出去的空壳。表跨 `/new`、`/resume` 存活(`chat.history` 亦不随 /new 清空,回溯连续性),代价是"形似 token 的字串被误展开"的窗口从"未消费期"放宽到"进程内、跨对话",如实记入盲区。id 计数器仍不复用。
 
 ## 三、三条管线
 
@@ -67,7 +67,7 @@ export function expandPasteTokens(text: string, contents: Map<number, string>): 
 
 ## 非目标
 
-图片粘贴;上箭头输入历史(无此功能);独立磁盘 paste store(会话文件已是磁盘库);echo 10k 显示截断(方案 B,留待 friction);输入框行数上限;粘贴净化(ANSI/制表符,维持 0.22.6 行为)。
+图片粘贴;独立磁盘 paste store(会话文件已是磁盘库);输入框行数上限;粘贴净化(ANSI/制表符,维持 0.22.6 行为)。
 
 ## 留给实现
 

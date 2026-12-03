@@ -251,8 +251,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // pair and can never drift apart.
   const [inputCursor, setInputCursor] = useState(0);
   const inputCursorRef = useRef(0);
-  // Paste tokenization: id→全文内容表(ref 足矣——无渲染依赖,零重画);
-  // 提交时展开消费掉的 id 随即删除,计数器不复用。
+  // Paste tokenization: id→全文内容表(ref 足矣——无渲染依赖,零重画)。
+  // 表存活整个进程:上箭头回溯出的 token 重新提交要能再展开;计数器
+  // 不复用,误展开窗口(跨对话)如实记入 spec 盲区。
   const pasteIdRef = useRef(1);
   const pasteContentsRef = useRef(new Map<number, string>());
   // Ctrl+z restores these; only DESTRUCTIVE edits push (deletions and
@@ -1201,7 +1202,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         refreshCtxGauge();
         if (!conversation.titled && provider) {
           conversation.titled = true;
-          const firstUserText = display ?? text;
+          // Echo form (paste tokens expanded): the title model reads the
+          // content head, and generateTitle's internal failure fallback
+          // derives from the same string — never the token form.
+          const firstUserText = echoText;
           void (async () => {
             try {
               conversationTitleRef.current = await generateTitle(
