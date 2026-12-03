@@ -5,7 +5,7 @@ import { type CommandContext } from './commands.js';
 import REPL from './screens/REPL.js';
 import { BANNER_TITLE, bannerLines } from './screens/banner.js';
 import { createKeyedStdin } from './tui/keyed-stdin.js';
-import { autoUpdateNotice } from './upgrade.js';
+import { onAutoUpdateMessage } from './upgrade.js';
 import { VERSION } from './version.js';
 const DEFAULT_MODEL: string = preferredModelId() ?? 'opus';
 
@@ -32,7 +32,7 @@ function App() {
       {/* A saved model choice (from the models flow) wins over the env label */}
 
       <REPL
-        banner={bannerData(modelId, cwd, preferredModelId() ? undefined : envModelLabel())} ctx={ctx} updateNotice={autoUpdateNotice()} />
+        banner={bannerData(modelId, cwd, preferredModelId() ? undefined : envModelLabel())} ctx={ctx} onUpdateNotice={onAutoUpdateMessage} />
     </Box>
   );
 }

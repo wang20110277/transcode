@@ -1,18 +1,24 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
-  autoUpdateNotice,
+  acquireUpdateLock,
+  autoUpdateDone,
+  autoUpdateMessages,
   isDevInstall,
   npmCommandLine,
   npmSpawnSpec,
   planAutoUpdate,
+  releaseUpdateLock,
+  resetAutoUpdateMessages,
   startAutoUpdate,
   startNpm,
+  tryAcquireUpdateLock,
 } from './upgrade.js';
 
 let configDir: string | undefined;
+let lockDir: string | undefined;
 
 function useTempConfig(raw: unknown): void {
   configDir = mkdtempSync(path.join(tmpdir(), 'transcode-autoupdate-test-'));
@@ -20,11 +26,22 @@ function useTempConfig(raw: unknown): void {
   writeFileSync(process.env.TRANSCODE_CONFIG_PATH, JSON.stringify({ autoUpdate: raw }));
 }
 
+function useTempLock(): string {
+  lockDir = mkdtempSync(path.join(tmpdir(), 'transcode-lock-test-'));
+  process.env.TRANSCODE_UPDATE_LOCK_PATH = path.join(lockDir, 'update.lock');
+  return process.env.TRANSCODE_UPDATE_LOCK_PATH;
+}
+
 afterEach(() => {
   delete process.env.TRANSCODE_CONFIG_PATH;
   if (configDir) {
     rmSync(configDir, { recursive: true, force: true });
     configDir = undefined;
+  }
+  delete process.env.TRANSCODE_UPDATE_LOCK_PATH;
+  if (lockDir) {
+    rmSync(lockDir, { recursive: true, force: true });
+    lockDir = undefined;
   }
 });
 
@@ -164,15 +181,18 @@ describe('npm through a shell', () => {
   );
 });
 
-describe('autoUpdateNotice / startAutoUpdate', () => {
-  test('autoUpdateNotice resolves null before startAutoUpdate runs', async () => {
-    expect(await autoUpdateNotice()).toBeNull();
+describe('auto-update messages / startAutoUpdate', () => {
+  test('no messages before startAutoUpdate runs', () => {
+    resetAutoUpdateMessages();
+    expect(autoUpdateMessages()).toEqual([]);
   });
 
-  test('a disabled config settles the notice to null without touching npm', async () => {
+  test('a disabled config stays silent without touching npm or lastCheck', async () => {
+    resetAutoUpdateMessages();
     useTempConfig(false);
     startAutoUpdate();
-    expect(await autoUpdateNotice()).toBeNull();
+    await autoUpdateDone();
+    expect(autoUpdateMessages()).toEqual([]);
     // lastCheck must not be written for a disabled updater.
     const saved = JSON.parse(
       await Bun.file(process.env.TRANSCODE_CONFIG_PATH!).text(),
@@ -359,5 +379,273 @@ describe('background update silence (spawned-runner E2E)', () => {
       expect(stderr).not.toContain('fake-network-boom');
     },
     15_000,
+  );
+});
+
+describe('update lock', () => {
+  test('busy while held, free after release', () => {
+    useTempLock();
+    expect(tryAcquireUpdateLock()).toBe(true);
+    expect(existsSync(process.env.TRANSCODE_UPDATE_LOCK_PATH!)).toBe(true);
+    // A second taker — same process or another — must see it busy.
+    expect(tryAcquireUpdateLock()).toBe(false);
+    releaseUpdateLock();
+    expect(tryAcquireUpdateLock()).toBe(true);
+    releaseUpdateLock();
+  });
+
+  test('a lock left by a dead process is broken and reacquired', () => {
+    useTempLock();
+    // pid 999999999 is not a live process on any CI host.
+    writeFileSync(
+      process.env.TRANSCODE_UPDATE_LOCK_PATH!,
+      JSON.stringify({ pid: 999999999, startedAt: Date.now() }),
+    );
+    expect(tryAcquireUpdateLock()).toBe(true);
+    releaseUpdateLock();
+  });
+
+  test('acquireUpdateLock times out while a live holder keeps the lock', async () => {
+    useTempLock();
+    // Our own pid is by definition alive, so it must never be stale-broken.
+    writeFileSync(
+      process.env.TRANSCODE_UPDATE_LOCK_PATH!,
+      JSON.stringify({ pid: process.pid, startedAt: Date.now() }),
+    );
+    const started = Date.now();
+    let waited = 0;
+    await expect(
+      acquireUpdateLock({ waitMs: 250, pollMs: 50, onWait: () => { waited += 1; } }),
+    ).resolves.toBe(false);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+    expect(waited).toBeGreaterThan(0);
+  });
+
+  test('acquireUpdateLock takes over once the holder releases', async () => {
+    useTempLock();
+    const lockPath = process.env.TRANSCODE_UPDATE_LOCK_PATH!;
+    writeFileSync(lockPath, JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
+    // A "foreign" holder that releases 150ms in.
+    const timer = setTimeout(() => rmSync(lockPath), 150);
+    try {
+      await expect(
+        acquireUpdateLock({ waitMs: 5_000, pollMs: 50 }),
+      ).resolves.toBe(true);
+    } finally {
+      clearTimeout(timer);
+      releaseUpdateLock();
+    }
+  });
+});
+
+/**
+ * Spawns a runner (bun) against a fake npm that logs every invocation to a
+ * file. The runner script lives INSIDE the fake npm root, so the
+ * dev-install guard passes and installs are attempted. TRANSCODE_CONFIG_PATH
+ * and TRANSCODE_UPDATE_LOCK_PATH point into the temp dir, keeping the
+ * child fully hermetic.
+ */
+async function spawnUpgradeRunner(opts: {
+  npmLines: string[];
+  runnerLines: string[];
+}): Promise<{
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  npmLog: string;
+  configJson: string;
+}> {
+  const dir = mkdtempSync(path.join(tmpdir(), 'transcode-upgrade-e2e-'));
+  try {
+    const bin = path.join(dir, 'bin');
+    mkdirSync(bin);
+    const npmLog = path.join(dir, 'npm.log');
+    writeFileSync(
+      path.join(bin, 'npm'),
+      ['#!/bin/sh', `echo "$*" >> ${JSON.stringify(npmLog)}`, ...opts.npmLines, 'exit 0'].join('\n'),
+    );
+    const { chmodSync } = await import('node:fs');
+    chmodSync(path.join(bin, 'npm'), 0o755);
+
+    // The runner must run code that LIVES under the fake npm root, or the
+    // dev-install guard bails before installing. Bundle the module (its
+    // graph is node builtins + config + version only) into the fake root.
+    const fakeRoot = path.join(dir, 'fake-root');
+    mkdirSync(fakeRoot);
+    const configPath = path.join(dir, 'config.json');
+    writeFileSync(configPath, JSON.stringify({ autoUpdate: { lastCheck: 0 } }));
+    const { spawnSync } = await import('node:child_process');
+    const build = spawnSync(process.execPath, [
+      'build', path.join(import.meta.dir, 'upgrade.ts'),
+      '--target=bun', '--outdir', path.join(fakeRoot, 'dist'),
+    ], { encoding: 'utf8' });
+    if (build.status !== 0) throw new Error(`bun build failed: ${build.stderr}`);
+
+    const runner = path.join(fakeRoot, 'runner.ts');
+    writeFileSync(
+      runner,
+      `import { startAutoUpdate, autoUpdateDone, autoUpdateMessages, runUpgrade } from './dist/upgrade.js';\n` +
+        opts.runnerLines.join('\n') + '\n',
+    );
+    const cleanEnv: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined && !key.startsWith('BUN_')) cleanEnv[key] = value;
+    }
+    const result = spawnSync(process.execPath, [runner], {
+      timeout: 20_000,
+      encoding: 'utf8',
+      env: {
+        ...cleanEnv,
+        PATH: `${bin}:${process.env.PATH}`,
+        TRANSCODE_CONFIG_PATH: configPath,
+        TRANSCODE_UPDATE_LOCK_PATH: path.join(dir, 'update.lock'),
+        FAKE_ROOT: fakeRoot,
+        NPM_LOG: npmLog,
+      },
+    });
+    return {
+      status: result.status,
+      stdout: result.stdout ?? '',
+      stderr: result.stderr ?? '',
+      npmLog: existsSync(npmLog) ? readFileSync(npmLog, 'utf8') : '',
+      // Read before the finally below deletes the temp dir.
+      configJson: existsSync(configPath) ? readFileSync(configPath, 'utf8') : '',
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Fake npm behavior shared by the repair scenarios: the first `i -g` exits 0
+ * having written nothing (the gutted-tree failure mode), the second writes a
+ * healthy install. With broken=true it never writes. */
+function repairNpmLines(broken: boolean): string[] {
+  return [
+    'if [ "$1" = "root" ]; then echo "$FAKE_ROOT"; fi',
+    'if [ "$1" = "view" ]; then echo "99.0.0"; fi',
+    'if [ "$1" = "i" ]; then',
+    // `:` keeps the branch non-empty — a bare then/fi is a shell syntax
+    // error that would kill the whole fake npm script.
+    ...(broken
+      ? [':']
+      : [
+          'if [ -f "$FAKE_ROOT/.done" ]; then',
+          '  mkdir -p "$FAKE_ROOT/@trans-ai/trans-code/dist"',
+          '  printf \'{"version":"99.0.0"}\' > "$FAKE_ROOT/@trans-ai/trans-code/package.json"',
+          '  printf \'#!/usr/bin/env node\\n\' > "$FAKE_ROOT/@trans-ai/trans-code/dist/cli.js"',
+          'else',
+          '  touch "$FAKE_ROOT/.done"',
+          'fi',
+        ]),
+    'fi',
+  ];
+}
+
+describe('background auto-update serialization (spawned-runner E2E)', () => {
+  test(
+    'a held lock means no npm install is spawned and nothing is reported',
+    async () => {
+      const { status, stdout, npmLog } = await spawnUpgradeRunner({
+        npmLines: [
+          'if [ "$1" = "root" ]; then echo "$FAKE_ROOT"; fi',
+          'if [ "$1" = "view" ]; then echo "99.0.0"; fi',
+        ],
+        runnerLines: [
+          "import { writeFileSync } from 'node:fs';",
+          // The REPL's background updater holds the lock: same pid = alive.
+          "writeFileSync(process.env.TRANSCODE_UPDATE_LOCK_PATH!, JSON.stringify({ pid: process.pid, startedAt: Date.now() }));",
+          'startAutoUpdate();',
+          'await autoUpdateDone();',
+          "console.log('MSG:' + JSON.stringify(autoUpdateMessages()));",
+        ],
+      });
+      expect(status).toBe(0);
+      // The check commands ran, but no install must ever be spawned.
+      expect(npmLog).toContain('view @trans-ai/trans-code@latest version');
+      expect(npmLog).not.toContain('i -g');
+      expect(stdout).toContain('MSG:[]');
+    },
+    25_000,
+  );
+
+  test(
+    'npm exit 0 with a gutted tree: one repair install, then a success message',
+    async () => {
+      const { status, stdout, npmLog } = await spawnUpgradeRunner({
+        npmLines: repairNpmLines(false),
+        runnerLines: [
+          'startAutoUpdate();',
+          'await autoUpdateDone();',
+          "console.log('MSG:' + JSON.stringify(autoUpdateMessages()));",
+        ],
+      });
+      expect(status).toBe(0);
+      const installs = npmLog.split('\n').filter(line => line.includes('i -g'));
+      expect(installs).toHaveLength(2);
+      expect(stdout).toContain('后台更新');
+      expect(stdout).toContain('已自动更新');
+    },
+    25_000,
+  );
+
+  test(
+    'unverifiable after the repair attempt: silent for the background path',
+    async () => {
+      const { status, stdout, npmLog, configJson } = await spawnUpgradeRunner({
+        npmLines: repairNpmLines(true),
+        runnerLines: [
+          'startAutoUpdate();',
+          'await autoUpdateDone();',
+          "console.log('MSG:' + JSON.stringify(autoUpdateMessages()));",
+        ],
+      });
+      expect(status).toBe(0);
+      const installs = npmLog.split('\n').filter(line => line.includes('i -g'));
+      expect(installs).toHaveLength(2);
+      // No "installed" claim — and the next startup retries (no lastCheck).
+      expect(stdout).not.toContain('已自动更新');
+      expect(JSON.parse(configJson).autoUpdate.lastCheck).toBe(0);
+    },
+    25_000,
+  );
+});
+
+describe('interactive runUpgrade (spawned-runner E2E)', () => {
+  test(
+    'a gutted first install is repaired, and the honest version is reported',
+    async () => {
+      const { status, stdout, npmLog } = await spawnUpgradeRunner({
+        npmLines: repairNpmLines(false),
+        runnerLines: [
+          'await runUpgrade();',
+          "console.log('EXIT:' + (process.exitCode ?? 0));",
+        ],
+      });
+      expect(status).toBe(0);
+      const installs = npmLog.split('\n').filter(line => line.includes('i -g'));
+      expect(installs).toHaveLength(2);
+      expect(stdout).toContain('Upgraded to v99.0.0');
+      expect(stdout).toContain('EXIT:0');
+    },
+    25_000,
+  );
+
+  test(
+    'unverifiable after the repair attempt: exit 1 with a manual hint',
+    async () => {
+      const { status, stdout, stderr, npmLog } = await spawnUpgradeRunner({
+        npmLines: repairNpmLines(true),
+        runnerLines: [
+          'await runUpgrade();',
+          "console.log('EXIT:' + (process.exitCode ?? 0));",
+        ],
+      });
+      expect(status).toBe(1);
+      const installs = npmLog.split('\n').filter(line => line.includes('i -g'));
+      expect(installs).toHaveLength(2);
+      expect(stdout).toContain('EXIT:1');
+      expect(stderr + stdout).toContain('npm i -g @trans-ai/trans-code');
+    },
+    25_000,
   );
 });

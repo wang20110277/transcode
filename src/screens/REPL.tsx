@@ -165,10 +165,10 @@ interface REPLProps {
   /** Startup banner data; printed once as the first Static entry. */
   banner?: BannerData;
   /** Background auto-update outcome; a non-null message shows as a banner. */
-  updateNotice?: Promise<string | null>;
+  onUpdateNotice?: (cb: (message: string) => void) => () => void;
 }
 
-export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
+export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   const { exit } = useApp();
   const { stdout } = useStdout();
   const [input, setInput] = useState('');
@@ -587,18 +587,13 @@ export default function REPL({ ctx, banner, updateNotice }: REPLProps) {
 
   // Background auto-update outcome: surface as a history banner once settled.
   useEffect(() => {
-    if (!updateNotice) return;
-    let cancelled = false;
-    void updateNotice.then(message => {
-      if (!cancelled && message) {
-        addHistory({ input: '', output: message });
-        dragFlush();
-      }
+    if (!onUpdateNotice) return;
+    const off = onUpdateNotice(message => {
+      addHistory({ input: '', output: message });
+      dragFlush();
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [updateNotice, addHistory, dragFlush]);
+    return off;
+  }, [onUpdateNotice, addHistory, dragFlush]);
   // Web search misconfiguration: one line on startup; a simply-absent
   // section stays silent (never nags unconfigured users).
   useEffect(() => {
