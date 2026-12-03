@@ -32,3 +32,29 @@ export function deleteForwardAtCursor(text: string, cursor: number): { text: str
   if (cursor >= text.length) return { text, cursor };
   return { text: text.slice(0, cursor) + text.slice(cursor + 1), cursor };
 }
+
+/** Ctrl+U: removes everything before the cursor (the whole line from EOL). */
+export function killToStart(text: string, cursor: number): { text: string; cursor: number } {
+  return { text: text.slice(cursor), cursor: 0 };
+}
+
+/** Ctrl+K: removes the cursor and everything after it. */
+export function killToEnd(text: string, cursor: number): { text: string; cursor: number } {
+  return { text: text.slice(0, cursor), cursor };
+}
+
+/**
+ * Ctrl+W (bash unix-word-rubout): removes the word before the cursor plus
+ * the whitespace behind that word; the single separator space before it
+ * survives ('hello world  ' at EOL → 'hello '). Inside a word it cuts back
+ * to that word's start.
+ */
+export function killWordBack(text: string, cursor: number): { text: string; cursor: number } {
+  let start = cursor;
+  while (start > 0 && /\s/.test(text[start - 1]!)) start--;
+  while (start > 0 && !/\s/.test(text[start - 1]!)) start--;
+  return { text: text.slice(0, start) + text.slice(cursor), cursor: start };
+}
+
+/** One restorable input state (ctrl+z pops these). */
+export type InputSnapshot = { text: string; cursor: number };

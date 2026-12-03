@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import React from 'react';
 import { render } from 'ink-testing-library';
+import { splitKeys } from '../tui/keyed-stdin.js';
 
 /**
  * Credential and gateway variables inherited from the developer's shell.
@@ -69,13 +70,15 @@ async function mountRepl(): Promise<ReturnType<typeof render>> {
 }
 
 async function typeText(instance: ReturnType<typeof render>, text: string): Promise<void> {
-  for (const ch of text) instance.stdin.write(ch);
+  // Route through splitKeys like production's keyed-stdin: one discrete
+  // key per write, with DEL (Mac delete) normalized to \b.
+  for (const key of splitKeys(text)) instance.stdin.write(key);
   await settle(60);
 }
 
 /** One key, then a frame: handlers see state one render late. */
 async function pressKey(instance: ReturnType<typeof render>, key: string): Promise<void> {
-  instance.stdin.write(key);
+  for (const k of splitKeys(key)) instance.stdin.write(k);
   await settle(150);
 }
 
@@ -126,10 +129,88 @@ describe('input box cursor editing', () => {
     const instance = await mountRepl();
     await typeText(instance, 'axy');
     await pressKey(instance, '\x1b[D');
-    await pressKey(instance, '\x1b[D'); // column 1, before y… after x
+    await pressKey(instance, '\x1b[D'); // column 1
     await pressKey(instance, '\x7f');
-    // x removed although the cursor was mid-line
-    expect(frame(instance)).toContain('ay');
+    // The a before the cursor is gone although the cursor was mid-line;
+    // the tail y survives.
+    expect(frame(instance)).toContain('xy');
     expect(frame(instance)).not.toContain('axy');
+  });
+
+  test('backspace at the end of the line still deletes the last character', async () => {
+    const instance = await mountRepl();
+    await typeText(instance, 'hello'); // cursor at the end
+    await pressKey(instance, '\x7f');
+    expect(frame(instance)).toContain('hell');
+    expect(frame(instance)).not.toContain('hello');
+  });
+
+  test('after moving out and back to the end, backspace still deletes', async () => {
+    const instance = await mountRepl();
+    await typeText(instance, 'hello');
+    await pressKey(instance, '\x1b[D'); // mid-line…
+    await pressKey(instance, '\x1b[C'); // …and back to the end
+    await pressKey(instance, '\x7f');
+    expect(frame(instance)).toContain('hell');
+    expect(frame(instance)).not.toContain('hello');
+  });
+
+  test('the Mac delete key (\x7f) is BACKSPACE even though Ink names it delete', async () => {
+    // Ink's parse-keypress maps \x7f to key.name 'delete' (an enquirer
+    // compatibility quirk), so key.backspace alone cannot tell the Mac
+    // delete key from fn+delete — the raw sequence can. At column 2 the
+    // two semantics differ: backspace gives 'ac', forward delete 'ab'.
+    const instance = await mountRepl();
+    await typeText(instance, 'abc');
+    await pressKey(instance, '\x1b[D'); // cursor 2, under c
+    await pressKey(instance, '\x7f');
+    expect(frame(instance)).toContain('ac');
+    expect(frame(instance)).not.toContain('abc');
+  });
+
+  test('ctrl+u kills to the start of the line (whole line from the end)', async () => {
+    const instance = await mountRepl();
+    await typeText(instance, 'hello');
+    await pressKey(instance, '\x15'); // ctrl+u
+    expect(frame(instance)).not.toContain('hello');
+    await typeText(instance, 'hello');
+    await pressKey(instance, '\x1b[D');
+    await pressKey(instance, '\x1b[D'); // cursor 3: 'hel' goes, 'lo' stays
+    await pressKey(instance, '\x15');
+    expect(frame(instance)).toContain('lo');
+    expect(frame(instance)).not.toContain('hello');
+  });
+
+  test('ctrl+k kills from the cursor to the end', async () => {
+    const instance = await mountRepl();
+    await typeText(instance, 'hello');
+    await pressKey(instance, '\x1b[D');
+    await pressKey(instance, '\x1b[D'); // cursor 3
+    await pressKey(instance, '\x0b'); // ctrl+k
+    expect(frame(instance)).toContain('hel');
+    expect(frame(instance)).not.toContain('hell');
+  });
+
+  test('ctrl+w kills the word before the cursor', async () => {
+    const instance = await mountRepl();
+    await typeText(instance, 'hello world');
+    await pressKey(instance, '\x17'); // ctrl+w
+    expect(frame(instance)).toContain('hello');
+    expect(frame(instance)).not.toContain('world');
+  });
+
+  test('ctrl+z undoes deletions step by step', async () => {
+    const instance = await mountRepl();
+    await typeText(instance, 'hello');
+    await pressKey(instance, '\x15'); // ctrl+u — line gone
+    await pressKey(instance, '\x1a'); // ctrl+z — back
+    expect(frame(instance)).toContain('hello');
+    // Backspaces are undoable too, one step each.
+    await pressKey(instance, '\x7f');
+    await pressKey(instance, '\x7f'); // 'hel'
+    await pressKey(instance, '\x1a');
+    expect(frame(instance)).toContain('hell');
+    await pressKey(instance, '\x1a');
+    expect(frame(instance)).toContain('hello');
   });
 });

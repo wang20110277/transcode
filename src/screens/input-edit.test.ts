@@ -3,6 +3,9 @@ import {
   backspaceAtCursor,
   deleteForwardAtCursor,
   insertAtCursor,
+  killToEnd,
+  killToStart,
+  killWordBack,
   shiftCursor,
 } from './input-edit.js';
 
@@ -44,5 +47,46 @@ describe('deleteForwardAtCursor', () => {
 
   test('at the end nothing is deleted', () => {
     expect(deleteForwardAtCursor('abc', 3)).toEqual({ text: 'abc', cursor: 3 });
+  });
+});
+
+describe('killToStart (ctrl+u)', () => {
+  test('removes everything before the cursor', () => {
+    expect(killToStart('hello', 3)).toEqual({ text: 'lo', cursor: 0 });
+  });
+
+  test('with the cursor at the end the whole line goes', () => {
+    expect(killToStart('hello', 5)).toEqual({ text: '', cursor: 0 });
+  });
+
+  test('at column 0 nothing changes', () => {
+    expect(killToStart('hello', 0)).toEqual({ text: 'hello', cursor: 0 });
+  });
+});
+
+describe('killToEnd (ctrl+k)', () => {
+  test('removes the cursor and everything after it', () => {
+    expect(killToEnd('hello', 2)).toEqual({ text: 'he', cursor: 2 });
+  });
+
+  test('at the end nothing changes', () => {
+    expect(killToEnd('hello', 5)).toEqual({ text: 'hello', cursor: 5 });
+  });
+});
+
+describe('killWordBack (ctrl+w)', () => {
+  test('removes the word before the cursor and its trailing spaces', () => {
+    // bash unix-word-rubout semantics: the word AND the whitespace after
+    // the previous word's end are killed together, one separator survives.
+    expect(killWordBack('hello world foo', 15)).toEqual({ text: 'hello world ', cursor: 12 });
+    expect(killWordBack('hello world  ', 13)).toEqual({ text: 'hello ', cursor: 6 });
+  });
+
+  test('removes a lone word to the beginning', () => {
+    expect(killWordBack('abc', 3)).toEqual({ text: '', cursor: 0 });
+  });
+
+  test('inside a word removes back to its start', () => {
+    expect(killWordBack('hello', 3)).toEqual({ text: 'lo', cursor: 0 });
   });
 });

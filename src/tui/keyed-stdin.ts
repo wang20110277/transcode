@@ -21,9 +21,20 @@ import { EventEmitter } from 'node:events';
  * Split a stdin burst into discrete keys: one escape sequence per key
  * (with any trailing plain characters re-queued — a glued "\x1b[Ax\r"
  * must NOT swallow the x and the Enter), one character otherwise.
+ *
+ * DEL is normalized to BS on the way through: Ink's parse-keypress names
+ * both \x7f (the Mac delete key, i.e. backspace) and \x1b[3~ (fn+delete,
+ * forward delete) 'delete', and useInput zeroes `ch` for both — they are
+ * indistinguishable at the handler. \x1b\b is what Ink names 'backspace'
+ * with meta, so the two semantics stay separable downstream.
  */
 export function splitKeys(chunk: string): string[] {
   if (!chunk) return [];
+  const raw = rawSplitKeys(chunk);
+  return raw.map(key => (key === '\x7f' ? '\b' : key === '\x1b\x7f' ? '\x1b\b' : key));
+}
+
+function rawSplitKeys(chunk: string): string[] {
   if (chunk.charCodeAt(0) !== 0x1b) return [...chunk];
   // Escape sequence: lone ESC, ESC+single char, or CSI/SS3 ending at the
   // first letter/~ (parameter bytes 0x30-0x3F, intermediates 0x20-0x2F).

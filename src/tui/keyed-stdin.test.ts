@@ -17,4 +17,12 @@ describe('splitKeys', () => {
     expect(splitKeys('\x1b')).toEqual(['\x1b']);
     expect(splitKeys('\x1ba')).toEqual(['\x1ba']); // Alt+a 语义,整体成键
   });
+
+  test('DEL(\\x7f,Mac 退格键)归一化为 \\b:Ink 把 0x7f 命名为 delete,与 fn+delete 无法区分', () => {
+    // Ink 的 parse-keypress 把 \x7f 和 \x1b[3~ 都叫 'delete',而 \b 才是
+    // 'backspace' —— 退格与前向删除在 useInput 层面只能靠这里的归一化区分。
+    expect(splitKeys('\x7f')).toEqual(['\b']);
+    expect(splitKeys('\x1b\x7f')).toEqual(['\x1b\b']); // Alt+Backspace
+    expect(splitKeys('a\x7fb')).toEqual(['a', '\b', 'b']);
+  });
 });

@@ -28,7 +28,11 @@ import {
   backspaceAtCursor,
   deleteForwardAtCursor,
   insertAtCursor,
+  killToEnd,
+  killToStart,
+  killWordBack,
   shiftCursor,
+  type InputSnapshot,
 } from './input-edit.js';
 import {
   getAvailableModels,
@@ -216,6 +220,13 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // pair and can never drift apart.
   const [inputCursor, setInputCursor] = useState(0);
   const inputCursorRef = useRef(0);
+  // Ctrl+z restores these; only DESTRUCTIVE edits push (deletions and
+  // kills — undoing plain typing is noise), submission clears the stack.
+  const undoStackRef = useRef<InputSnapshot[]>([]);
+  const pushUndoSnapshot = useCallback(() => {
+    undoStackRef.current.push({ text: inputRef.current, cursor: inputCursorRef.current });
+    if (undoStackRef.current.length > 50) undoStackRef.current.shift();
+  }, []);
   const commitInput = useCallback((next: string, cursor = next.length) => {
     inputRef.current = next;
     setInput(next);
@@ -2402,6 +2413,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     }
 
     if (key.return) {
+      // Submitting (or queueing) ends the line's edit history — a later
+      // ctrl+z must not resurrect text from before the send.
+      undoStackRef.current = [];
       if (busyRef.current) {
         // Still generating: queue the prompt; it submits when the turn ends
         // naturally (cancel/error freeze it — idle empty-Enter resumes).
@@ -2435,11 +2449,33 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
     if (key.backspace || key.delete) {
       // Backspace deletes before the cursor; forward delete deletes under
-      // it. (Both used to chop the tail regardless of any cursor.)
+      // it. keyed-stdin normalizes the Mac delete key (\x7f) to \b — Ink
+      // alone cannot tell it from fn+delete (both parse as 'delete').
       const edit = key.backspace
         ? backspaceAtCursor(inputRef.current, inputCursorRef.current)
         : deleteForwardAtCursor(inputRef.current, inputCursorRef.current);
       if (edit.text !== inputRef.current || edit.cursor !== inputCursorRef.current) {
+        if (edit.text !== inputRef.current) pushUndoSnapshot();
+        commitInput(edit.text, edit.cursor);
+      }
+      return;
+    }
+
+    // Readline-style kill & undo. Ctrl+z is inert in raw mode (the
+    // terminal never sees SIGTSTP), so the input box owns it.
+    if (key.ctrl && (ch === 'u' || ch === 'U' || ch === 'k' || ch === 'K' || ch === 'w' || ch === 'W' || ch === 'z' || ch === 'Z')) {
+      if (ch === 'z' || ch === 'Z') {
+        const snap = undoStackRef.current.pop();
+        if (snap) commitInput(snap.text, snap.cursor);
+        return;
+      }
+      const edit = ch === 'u' || ch === 'U'
+        ? killToStart(inputRef.current, inputCursorRef.current)
+        : ch === 'k' || ch === 'K'
+          ? killToEnd(inputRef.current, inputCursorRef.current)
+          : killWordBack(inputRef.current, inputCursorRef.current);
+      if (edit.text !== inputRef.current) {
+        pushUndoSnapshot();
         commitInput(edit.text, edit.cursor);
       }
       return;
