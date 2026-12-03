@@ -35,7 +35,7 @@ import {
   shiftCursor,
   type InputSnapshot,
 } from './input-edit.js';
-import { applyPaste } from './paste-token.js';
+import { applyPaste, expandPasteTokens } from './paste-token.js';
 import {
   getAvailableModels,
   createModel,
@@ -968,9 +968,20 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       // both reach here across an await boundary; this is the single choke
       // point, so re-queue instead of running a second concurrent turn.
       if (busyRef.current) {
-        applyQueue({ type: 'enqueue', text });
+        // Queue the DISPLAY form: pasted turns hold only their token, and
+        // a queued /skill re-enters handleSubmit as "/name args" to be
+        // re-resolved fresh (not its expanded 16k body).
+        applyQueue({ type: 'enqueue', text: display ?? text });
         return;
       }
+      // Paste tokens expand HERE — the one place a submit's text actually
+      // goes to the model. Expansion at handleSubmit entry would consume
+      // the ids and leave a busy-queued token form with nothing to expand
+      // into when the queue shifts (queue-shifted turns re-expand here).
+      // The display surfaces above all read `display ?? text` (token form).
+      const pasteExpansion = expandPasteTokens(text, pasteContentsRef.current);
+      for (const id of pasteExpansion.consumed) pasteContentsRef.current.delete(id);
+      const modelText = pasteExpansion.text;
       setBusyBoth(true);
       const controller = new AbortController();
       abortRef.current = controller;
@@ -1028,7 +1039,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         } else {
           messagesRef.current.unshift(new SystemMessage(systemPrompt));
         }
-        messagesRef.current.push(new HumanMessage(text));
+        messagesRef.current.push(new HumanMessage(modelText));
 
         let lastWasTool = false;
         let turnAssistantText = '';
@@ -1476,7 +1487,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     if (trimmed === null) return;
 
     if (phase === 'vendor_apikey' || phase === 'model_apikey' || phase === 'model_check') {
-      await handleApiKey(trimmed);
+      // This submit never reaches runChat, so paste tokens expand here:
+      // a pasted blob's full text is what the key handler gets (degenerate
+      // case — thresholds make it unreachable with real keys).
+      const keyExpansion = expandPasteTokens(trimmed, pasteContentsRef.current);
+      for (const id of keyExpansion.consumed) pasteContentsRef.current.delete(id);
+      await handleApiKey(keyExpansion.text);
       commitInput('');
       return;
     }
