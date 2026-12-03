@@ -6,6 +6,7 @@ import {
   killToEnd,
   killToStart,
   killWordBack,
+  queuePreview,
   shiftCursor,
 } from './input-edit.js';
 
@@ -88,5 +89,29 @@ describe('killWordBack (ctrl+w)', () => {
 
   test('inside a word removes back to its start', () => {
     expect(killWordBack('hello', 3)).toEqual({ text: 'lo', cursor: 0 });
+  });
+});
+
+describe('queuePreview', () => {
+  test('short text passes through with whitespace runs collapsed', () => {
+    expect(queuePreview('hello world')).toBe('hello world');
+    expect(queuePreview('  ch     都清零  ')).toBe('ch 都清零');
+  });
+
+  test('long text is cut to the display-width budget plus an ellipsis', () => {
+    const preview = queuePreview('a'.repeat(200));
+    expect(preview.endsWith('…')).toBe(true);
+    expect(preview.length).toBeLessThanOrEqual(48);
+    expect(preview.startsWith('aaaa')).toBe(true);
+  });
+
+  test('CJK characters count double width', () => {
+    const preview = queuePreview('你'.repeat(100));
+    expect(preview.endsWith('…')).toBe(true);
+    expect([...preview].length).toBeLessThanOrEqual(24 + 1);
+  });
+
+  test('empty input renders as an empty preview', () => {
+    expect(queuePreview('')).toBe('');
   });
 });

@@ -31,6 +31,7 @@ import {
   killToEnd,
   killToStart,
   killWordBack,
+  queuePreview,
   shiftCursor,
   type InputSnapshot,
 } from './input-edit.js';
@@ -2891,7 +2892,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           {inputQueue.length > 0 && (
             <Box flexDirection="column" marginLeft={2}>
               {inputQueue.map((text, i) => (
-                <Text key={i} color="gray" dimColor>⏎ {text}</Text>
+                <Text key={i} color="gray" dimColor>⏎ {queuePreview(text)}</Text>
               ))}
               {!busy && phase === 'idle' && (
                 <Text color="gray" dimColor>(queued {inputQueue.length} — Enter 续发,Esc 清空)</Text>

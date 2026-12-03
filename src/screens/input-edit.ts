@@ -58,3 +58,23 @@ export function killWordBack(text: string, cursor: number): { text: string; curs
 
 /** One restorable input state (ctrl+z pops these). */
 export type InputSnapshot = { text: string; cursor: number };
+
+/**
+ * One-line preview of a queued prompt for the live region: whitespace runs
+ * collapse to single spaces and the text is cut to `budget` display
+ * columns (CJK counts double) with a trailing ellipsis. The queue itself
+ * keeps and submits the original text untouched — a wall of wrapped
+ * duplicates otherwise floods the frame when multi-line text is pasted.
+ */
+export function queuePreview(text: string, budget = 48): string {
+  const flat = text.trim().replace(/\s+/g, ' ');
+  let out = '';
+  let width = 0;
+  for (const ch of flat) {
+    const w = ch.charCodeAt(0) > 0x7f ? 2 : 1;
+    if (width + w > budget - 1) return out + '…';
+    out += ch;
+    width += w;
+  }
+  return out;
+}
