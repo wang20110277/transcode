@@ -48,6 +48,18 @@ describe('filterSlashCommands', () => {
     expect(filterSlashCommands('/mo', CMDS)).toEqual([CMDS[1]]);
     expect(filterSlashCommands('/n', CMDS)).toEqual([CMDS[2]]);
   });
+
+  test('the real registry feeds the popup: /undo is discoverable by prefix', async () => {
+    // 0.22.0 shipped the /undo handler without a registry entry, so the
+    // popup, /help and /commands never listed it (typed-in full name still
+    // worked — the gap hid in plain sight). This guards the registration
+    // end of the registry→popup pipe with the real command list.
+    const { getCommands } = await import('../commands.js');
+    const candidates = filterSlashCommands('/u', getCommands());
+    expect(candidates.map(c => c.name)).toContain('undo');
+    // Exact match suppresses the popup: Enter must run it, not complete it.
+    expect(filterSlashCommands('/undo', getCommands())).toEqual([]);
+  });
 });
 
 describe('applySlashCompletion', () => {

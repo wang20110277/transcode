@@ -318,6 +318,12 @@ const commands: Command[] = [
     execute: () => ({ output: 'Compacting…' }),
   },
   {
+    name: 'undo',
+    description: '回滚最近一轮的文件改动,连续使用逐轮回退;/undo confirm 覆盖手工修改',
+    // Intercepted by the REPL (needs conversation + snapshot state).
+    execute: () => ({ output: 'Undoing…' }),
+  },
+  {
     name: 'route',
     description: 'Show or set role→model routing (analysis/design/vision/…)',
     execute: (args) => {

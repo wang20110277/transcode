@@ -24,6 +24,15 @@ describe('init command registration', () => {
     expect(init?.description.length).toBeGreaterThan(0);
   });
 
+  test('undo is registered — the 0.22.0 handler shipped without a list entry', () => {
+    // /undo executes via a REPL intercept, so a missing registry entry only
+    // hides it from the popup, /help and /commands — which is exactly how
+    // the gap went unnoticed. It must stay listed.
+    const undo = findCommand('undo');
+    expect(undo).toBeDefined();
+    expect(undo?.description.length).toBeGreaterThan(0);
+  });
+
   test('getCommands exposes it alongside the others', () => {
     const names = getCommands().map((command) => command.name);
     expect(names).toContain('init');
