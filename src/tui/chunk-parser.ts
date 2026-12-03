@@ -1,0 +1,132 @@
+/**
+ * Bracketed-paste-aware stdin chunk parser (DECSET 2004).
+ *
+ * Terminals that support bracketed paste wrap pasted text in
+ * \x1b[200~ … \x1b[201~ so a paste is distinguishable from keystrokes —
+ * every \r inside the markers is DATA, not Enter. Without this split a
+ * pasted multi-line message fires one Enter per line, and each line
+ * became its own queued prompt, i.e. its own conversation turn.
+ *
+ * The parser is a state machine over feed(chunk):
+ *  - key mode: text before a start marker is split into discrete keys
+ *    exactly like splitKeys below (one escape sequence or one character
+ *    per key, DEL normalized to BS). A trailing partial sequence that
+ *    could still grow into the start marker is HELD for the next chunk;
+ *    a lone \x1b is never held — Escape must stay immediate.
+ *  - paste mode: text before the end marker is one paste payload kept
+ *    verbatim (ESC sequences and \x7f inside are literal text, not keys);
+ *    CR/CRLF normalize to \n. A trailing partial end-marker is held too.
+ *
+ * A terminal without bracketed-paste support sends no markers: the parser
+ * then emits only key events and behavior is identical to the pre-paste
+ * era (degraded, never broken).
+ */
+
+/** One parsed stdin event: discrete keys, or one bracketed-paste payload. */
+export type ChunkEvent =
+  | { type: 'keys'; keys: string[] }
+  | { type: 'paste'; text: string };
+
+const START_MARKER = '\x1b[200~';
+const END_MARKER = '\x1b[201~';
+
+/**
+ * Split a stdin burst into discrete keys: one escape sequence per key
+ * (with any trailing plain characters re-queued — a glued "\x1b[Ax\r"
+ * must NOT swallow the x and the Enter), one character otherwise.
+ *
+ * DEL is normalized to BS on the way through: Ink's parse-keypress names
+ * both \x7f (the Mac delete key, i.e. backspace) and \x1b[3~ (fn+delete,
+ * forward delete) 'delete', and useInput zeroes `ch` for both — they are
+ * indistinguishable at the handler. \x1b\b is what Ink names 'backspace'
+ * with meta, so the two semantics stay separable downstream.
+ */
+export function splitKeys(chunk: string): string[] {
+  if (!chunk) return [];
+  const raw = rawSplitKeys(chunk);
+  return raw.map(key => (key === '\x7f' ? '\b' : key === '\x1b\x7f' ? '\x1b\b' : key));
+}
+
+function rawSplitKeys(chunk: string): string[] {
+  if (chunk.charCodeAt(0) !== 0x1b) return [...chunk];
+  // Escape sequence: lone ESC, ESC+single char, or CSI/SS3 ending at the
+  // first letter/~ (parameter bytes 0x30-0x3F, intermediates 0x20-0x2F).
+  // Lone ESC, or ESC+char (terminals send Alt-modified keys this way —
+  // keep as one key). CSI/SS3 sequences end at the first letter/~.
+  let end = 2;
+  if (chunk[1] === '[' || chunk[1] === 'O') {
+    while (end < chunk.length && !/[a-zA-Z~]/.test(chunk[end]!)) end++;
+    end = Math.min(end + 1, chunk.length);
+  }
+  return [chunk.slice(0, end), ...[...chunk.slice(end)]];
+}
+
+/**
+ * Longest k in [min, marker.length) where buf ends on marker's k-prefix —
+ * the tail that might still grow into the marker and must be held back.
+ */
+function heldSuffixLen(buf: string, marker: string, min: number): number {
+  for (let k = Math.min(marker.length - 1, buf.length); k >= min; k--) {
+    if (buf.endsWith(marker.slice(0, k))) return k;
+  }
+  return 0;
+}
+
+/** CR/CRLF → \n: the terminal sends \r for pasted newlines. */
+function normalizeNewlines(text: string): string {
+  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+export class ChunkParser {
+  /** Held tail from the previous chunk: an unfinished marker prefix. */
+  private hold = '';
+  private pasting = false;
+
+  feed(chunk: string): ChunkEvent[] {
+    const events: ChunkEvent[] = [];
+    let buf = this.hold + chunk;
+    this.hold = '';
+    while (buf) {
+      if (!this.pasting) {
+        const start = buf.indexOf(START_MARKER);
+        if (start >= 0) {
+          this.emitKeys(events, buf.slice(0, start));
+          this.pasting = true;
+          buf = buf.slice(start + START_MARKER.length);
+          continue;
+        }
+        // Only prefixes from '\x1b[' on are held: a lone trailing \x1b is
+        // the Escape key and must go out immediately.
+        const held = heldSuffixLen(buf, START_MARKER, 2);
+        this.hold = held ? buf.slice(buf.length - held) : '';
+        this.emitKeys(events, buf.slice(0, buf.length - held));
+        buf = '';
+      } else {
+        const end = buf.indexOf(END_MARKER);
+        if (end >= 0) {
+          this.emitPaste(events, buf.slice(0, end));
+          this.pasting = false;
+          buf = buf.slice(end + END_MARKER.length);
+          continue;
+        }
+        // Inside a paste even a lone \x1b might start the end marker.
+        const held = heldSuffixLen(buf, END_MARKER, 1);
+        this.hold = held ? buf.slice(buf.length - held) : '';
+        this.emitPaste(events, buf.slice(0, buf.length - held));
+        buf = '';
+      }
+    }
+    return events;
+  }
+
+  private emitKeys(events: ChunkEvent[], text: string): void {
+    if (!text) return;
+    events.push({ type: 'keys', keys: splitKeys(text) });
+  }
+
+  private emitPaste(events: ChunkEvent[], text: string): void {
+    const normalized = normalizeNewlines(text);
+    if (!normalized) return;
+    events.push({ type: 'paste', text: normalized });
+  }
+}

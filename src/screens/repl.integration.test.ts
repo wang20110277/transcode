@@ -105,4 +105,42 @@ describe('REPL turn landing (static architecture)', () => {
       delete process.env.TRANSCODE_CONFIG_PATH;
     }
   });
+
+  test('粘贴的多行文本一次回车作为一条消息(不被按行拆成多轮)', async () => {
+    process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-paste-config.json';
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-paste-config.json', '{}');
+    const { default: REPL } = await import('./REPL.js');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    try {
+      // Bracketed paste: the whole multi-line blob is ONE paste event —
+      // newlines are data, never Enter.
+      instance.stdin.emit('paste', '第一行\n第二行\n第三行');
+      // One Enter submits the whole buffer as one message.
+      instance.stdin.write('\r');
+      const deadline = Date.now() + 8000;
+      let frame = instance.lastFrame() ?? '';
+      while (Date.now() < deadline && !frame.includes('Vite + React,是一个示例应用。')) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        frame = instance.lastFrame() ?? '';
+      }
+      // All three lines landed together in the SAME '>' echo (one entry):
+      // the old per-line Enter behavior would have fired three turns and
+      // the input echo of the later lines would never co-exist in one
+      // landed frame section.
+      expect(frame).toContain('第一行');
+      expect(frame).toContain('第二行');
+      expect(frame).toContain('第三行');
+      expect(frame).toContain('Vite + React,是一个示例应用。');
+    } finally {
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-paste-config.json', { force: true });
+      delete process.env.TRANSCODE_CONFIG_PATH;
+    }
+  });
 });

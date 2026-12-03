@@ -1,4 +1,4 @@
-import { Box, Static, Text, useInput, useApp, useStdout } from 'ink';
+import { Box, Static, Text, useInput, useApp, useStdin, useStdout } from 'ink';
 import { useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -28,6 +28,7 @@ import {
   backspaceAtCursor,
   deleteForwardAtCursor,
   insertAtCursor,
+  insertTextAtCursor,
   killToEnd,
   killToStart,
   killWordBack,
@@ -2531,6 +2532,34 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   };
   const forwardKey = useCallback<KeyHandler>((ch, key) => keyHandlerRef.current(ch, key), []);
   useInput(forwardKey, {});
+
+  // Bracketed paste: keyed-stdin wraps terminals that speak DECSET 2004
+  // emit the whole payload as one 'paste' event — newlines are data, never
+  // Enter — so a pasted multi-line message inserts into the input buffer
+  // whole, and ONE Enter later submits (or queues, while busy) it as ONE
+  // message instead of one conversation turn per line. Terminals without
+  // paste markers never emit this event; typing is unaffected.
+  const { stdin } = useStdin();
+  useEffect(() => {
+    const emitter = stdin as
+      | {
+          on(name: 'paste', cb: (text: string) => void): unknown;
+          off?(name: 'paste', cb: (text: string) => void): unknown;
+        }
+      | undefined;
+    if (!emitter || typeof emitter.on !== 'function') return;
+    const onPaste = (text: string) => {
+      const edit = insertTextAtCursor(inputRef.current, inputCursorRef.current, text);
+      commitInput(edit.text, edit.cursor);
+      // Same Bun flush nudge as the keystroke path: stdin-event updates
+      // can otherwise miss the render flush.
+      dragFlush();
+    };
+    emitter.on('paste', onPaste);
+    return () => {
+      emitter.off?.('paste', onPaste);
+    };
+  }, [stdin, commitInput, dragFlush]);
 
   // Live-region tail window: keep the interactive frame shorter than the
   // terminal or Ink falls back to clearing + repainting everything.

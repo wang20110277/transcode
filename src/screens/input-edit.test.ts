@@ -3,6 +3,7 @@ import {
   backspaceAtCursor,
   deleteForwardAtCursor,
   insertAtCursor,
+  insertTextAtCursor,
   killToEnd,
   killToStart,
   killWordBack,
@@ -28,6 +29,26 @@ describe('insertAtCursor', () => {
   test('inserts at both ends', () => {
     expect(insertAtCursor('abc', 0, 'X')).toEqual({ text: 'Xabc', cursor: 1 });
     expect(insertAtCursor('abc', 3, 'X')).toEqual({ text: 'abcX', cursor: 4 });
+  });
+});
+
+describe('insertTextAtCursor (粘贴整体插入)', () => {
+  test('插入多行文本,光标落在插入文本之后(内部换行保留)', () => {
+    expect(insertTextAtCursor('ab', 1, 'x\ny')).toEqual({ text: 'ax\nyb', cursor: 4 });
+  });
+
+  test('插入位置在两端', () => {
+    expect(insertTextAtCursor('ab', 0, 'X')).toEqual({ text: 'Xab', cursor: 1 });
+    expect(insertTextAtCursor('ab', 2, 'X')).toEqual({ text: 'abX', cursor: 3 });
+  });
+
+  test('光标按 UTF-16 码元推进,与逐字符插入的约定一致', () => {
+    // 👋 是一个码点两个码元:cursor 1 -> 3
+    expect(insertTextAtCursor('ab', 1, '👋')).toEqual({ text: 'a👋b', cursor: 3 });
+  });
+
+  test('空串是无操作', () => {
+    expect(insertTextAtCursor('abc', 2, '')).toEqual({ text: 'abc', cursor: 2 });
   });
 });
 

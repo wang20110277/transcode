@@ -1,0 +1,94 @@
+import { describe, expect, test } from 'bun:test';
+import { ChunkParser } from './chunk-parser.js';
+
+/**
+ * Bracketed paste (DECSET 2004): the terminal wraps pasted text in
+ * \x1b[200~…\x1b[201~ so the app can tell a paste from keystrokes. The
+ * parser splits stdin chunks into key events (existing splitKeys contract)
+ * and paste events (inner text verbatim — \r inside is DATA, not Enter).
+ */
+
+describe('ChunkParser — 键流(非粘贴,行为与 splitKeys 一致)', () => {
+  test('突发按键逐字符成键,\\r 单独成键(提交不被吞)', () => {
+    const p = new ChunkParser();
+    expect(p.feed('ab\r')).toEqual([{ type: 'keys', keys: ['a', 'b', '\r'] }]);
+  });
+
+  test('DEL(\\x7f)仍归一化为 \\b', () => {
+    const p = new ChunkParser();
+    expect(p.feed('a\x7f')).toEqual([{ type: 'keys', keys: ['a', '\b'] }]);
+  });
+
+  test('完整 CSI 序列整体成键(粘连的后续序列按既有 splitKeys 契约)', () => {
+    const p = new ChunkParser();
+    // 既有行为:一个 chunk 只完整拆出第一个转义序列,其余按单字符拆
+    // (多序列粘连是遗留 wart,见 Minor 清单,不在本次范围内)。
+    expect(p.feed('\x1b[Ax')).toEqual([
+      { type: 'keys', keys: ['\x1b[A', 'x'] },
+    ]);
+    expect(p.feed('\x1bOP')).toEqual([{ type: 'keys', keys: ['\x1bOP'] }]);
+  });
+
+  test('CSI 序列跨 chunk 断开:先持有,拼齐后作为一键送出', () => {
+    const p = new ChunkParser();
+    expect(p.feed('\x1b[')).toEqual([]);
+    expect(p.feed('A')).toEqual([{ type: 'keys', keys: ['\x1b[A'] }]);
+  });
+
+  test('非 200~ 前缀的断开 CSI 不持有(与旧行为一致,不回归)', () => {
+    const p = new ChunkParser();
+    // \x1b[1;5 不是 \x1b[200~ 的前缀 — 不持有,按今天的规则切分
+    expect(p.feed('\x1b[1;5')).toEqual([{ type: 'keys', keys: ['\x1b[1;5'] }]);
+  });
+});
+
+describe('ChunkParser — bracketed paste', () => {
+  test('完整粘贴是一个 paste 事件,内部 \\r 不是回车', () => {
+    const p = new ChunkParser();
+    expect(p.feed('abc\x1b[200~第一行\r第二行\x1b[201~\r')).toEqual([
+      { type: 'keys', keys: ['a', 'b', 'c'] },
+      { type: 'paste', text: '第一行\n第二行' },
+      { type: 'keys', keys: ['\r'] },
+    ]);
+  });
+
+  test('起始标记跨 chunk 断开仍能识别', () => {
+    const p = new ChunkParser();
+    expect(p.feed('x\x1b[20')).toEqual([{ type: 'keys', keys: ['x'] }]);
+    expect(p.feed('0~hi\x1b[201~')).toEqual([{ type: 'paste', text: 'hi' }]);
+  });
+
+  test('结束标记跨 chunk 断开仍能识别,之后回到键流', () => {
+    const p = new ChunkParser();
+    expect(p.feed('\x1b[200~abc\x1b[2')).toEqual([{ type: 'paste', text: 'abc' }]);
+    expect(p.feed('01~xy')).toEqual([{ type: 'keys', keys: ['x', 'y'] }]);
+  });
+
+  test('粘贴内部的 ESC 序列与 \\x7f 是字面文本,不是按键', () => {
+    const p = new ChunkParser();
+    expect(p.feed('\x1b[200~a\x1b[31mb\x7f\x1b[201~')).toEqual([
+      { type: 'paste', text: 'a\x1b[31mb\x7f' },
+    ]);
+  });
+
+  test('粘贴内的 CR/CRLF 归一化为 \\n', () => {
+    const p = new ChunkParser();
+    expect(p.feed('\x1b[200~a\r\nb\r\x1b[201~')).toEqual([
+      { type: 'paste', text: 'a\nb\n' },
+    ]);
+  });
+
+  test('同一 chunk 里两段粘贴夹按键', () => {
+    const p = new ChunkParser();
+    expect(p.feed('\x1b[200~a\x1b[201~x\x1b[200~b\x1b[201~')).toEqual([
+      { type: 'paste', text: 'a' },
+      { type: 'keys', keys: ['x'] },
+      { type: 'paste', text: 'b' },
+    ]);
+  });
+
+  test('空粘贴不发事件', () => {
+    const p = new ChunkParser();
+    expect(p.feed('\x1b[200~\x1b[201~')).toEqual([]);
+  });
+});

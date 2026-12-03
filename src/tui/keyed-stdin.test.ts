@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { splitKeys } from './keyed-stdin.js';
+import { KeyedStdin, splitKeys } from './keyed-stdin.js';
 
 describe('splitKeys', () => {
   test('纯文本逐字符成键,\\r 单独成键(提交不被吞)', () => {
@@ -24,5 +24,51 @@ describe('splitKeys', () => {
     expect(splitKeys('\x7f')).toEqual(['\b']);
     expect(splitKeys('\x1b\x7f')).toEqual(['\x1b\b']); // Alt+Backspace
     expect(splitKeys('a\x7fb')).toEqual(['a', '\b', 'b']);
+  });
+});
+
+describe('KeyedStdin — bracketed paste 事件', () => {
+  /** 最小假 stdin:捕获 data 监听器即可驱动 KeyedStdin。 */
+  function fakeStdin() {
+    let onData: ((chunk: string) => void) | null = null;
+    return {
+      on: (_ev: string, cb: (chunk: string) => void) => {
+        if (_ev === 'data') onData = cb;
+      },
+      setEncoding: () => {},
+      setRawMode: () => {},
+      pause: () => {},
+      emitData(chunk: string) {
+        onData?.(chunk);
+      },
+    };
+  }
+
+  test('粘贴文本整体作为一次 paste 事件,内部 \\r 不进按键队列', () => {
+    const stdin = fakeStdin();
+    const ks = new KeyedStdin(stdin as never);
+    const pastes: string[] = [];
+    const keys: string[] = [];
+    ks.on('paste', (text: string) => pastes.push(text));
+    ks.on('readable', () => {
+      for (let k = ks.read(); k !== null; k = ks.read()) keys.push(k);
+    });
+    stdin.emitData('\x1b[200~第一行\r第二行\x1b[201~hi\r');
+    expect(pastes).toEqual(['第一行\n第二行']);
+    expect(keys).toEqual(['h', 'i', '\r']);
+  });
+
+  test('不支持 bracketed paste 的终端(无标记)行为不变', () => {
+    const stdin = fakeStdin();
+    const ks = new KeyedStdin(stdin as never);
+    const pastes: string[] = [];
+    const keys: string[] = [];
+    ks.on('paste', (text: string) => pastes.push(text));
+    ks.on('readable', () => {
+      for (let k = ks.read(); k !== null; k = ks.read()) keys.push(k);
+    });
+    stdin.emitData('hi\r');
+    expect(pastes).toEqual([]);
+    expect(keys).toEqual(['h', 'i', '\r']);
   });
 });

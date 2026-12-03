@@ -19,6 +19,17 @@ export function insertAtCursor(text: string, cursor: number, ch: string): { text
 }
 
 /**
+ * Inserts a whole text blob at the cursor (bracketed paste): newlines in
+ * the blob are data — the buffer keeps them and ONE Enter later submits
+ * everything as one message. The cursor advances by the blob's UTF-16
+ * length, matching the per-character convention above.
+ */
+export function insertTextAtCursor(text: string, cursor: number, blob: string): { text: string; cursor: number } {
+  if (!blob) return { text, cursor };
+  return { text: text.slice(0, cursor) + blob + text.slice(cursor), cursor: cursor + blob.length };
+}
+
+/**
  * Backspace: removes the character BEFORE the cursor. At column 0 the line
  * is untouched — never the tail, which was the pre-cursor behavior.
  */

@@ -1,4 +1,10 @@
 import { EventEmitter } from 'node:events';
+import { ChunkParser, type ChunkEvent } from './chunk-parser.js';
+
+// splitKeys lives in chunk-parser now (the parser owns key-splitting);
+// re-exported here because the module's tests and callers import it from
+// this path.
+export { splitKeys } from './chunk-parser.js';
 
 /**
  * Ink reads stdin in paused mode ('readable' event + read() loop) and
@@ -8,49 +14,21 @@ import { EventEmitter } from 'node:events';
  * stop working. Bun's stdin layer makes this worse by merging even
  * time-separated writes into one chunk.
  *
- * This proxy reads the real stdin in flowing mode, splits every buffer
- * into discrete keystrokes (one escape sequence, or one character per
- * key), and hands them to Ink ONE PER read() call — chunk coalescing is
- * impossible on any runtime.
+ * This proxy reads the real stdin in flowing mode, runs every chunk
+ * through ChunkParser (discrete keys; bracketed-paste payloads as
+ * 'paste' events), and hands keys to Ink ONE PER read() call — chunk
+ * coalescing is impossible on any runtime, while pasted multi-line text
+ * stays one payload instead of one Enter per line.
  *
  * Implements exactly the subset of the stdin API Ink uses:
  * addListener/removeListener('readable'), read(), setEncoding(),
  * setRawMode(), ref(), unref(), isTTY.
  */
-/**
- * Split a stdin burst into discrete keys: one escape sequence per key
- * (with any trailing plain characters re-queued — a glued "\x1b[Ax\r"
- * must NOT swallow the x and the Enter), one character otherwise.
- *
- * DEL is normalized to BS on the way through: Ink's parse-keypress names
- * both \x7f (the Mac delete key, i.e. backspace) and \x1b[3~ (fn+delete,
- * forward delete) 'delete', and useInput zeroes `ch` for both — they are
- * indistinguishable at the handler. \x1b\b is what Ink names 'backspace'
- * with meta, so the two semantics stay separable downstream.
- */
-export function splitKeys(chunk: string): string[] {
-  if (!chunk) return [];
-  const raw = rawSplitKeys(chunk);
-  return raw.map(key => (key === '\x7f' ? '\b' : key === '\x1b\x7f' ? '\x1b\b' : key));
-}
-
-function rawSplitKeys(chunk: string): string[] {
-  if (chunk.charCodeAt(0) !== 0x1b) return [...chunk];
-  // Escape sequence: lone ESC, ESC+single char, or CSI/SS3 ending at the
-  // first letter/~ (parameter bytes 0x30-0x3F, intermediates 0x20-0x2F).
-  // Lone ESC, or ESC+char (terminals send Alt-modified keys this way —
-  // keep as one key). CSI/SS3 sequences end at the first letter/~.
-  let end = 2;
-  if (chunk[1] === '[' || chunk[1] === 'O') {
-    while (end < chunk.length && !/[a-zA-Z~]/.test(chunk[end]!)) end++;
-    end = Math.min(end + 1, chunk.length);
-  }
-  return [chunk.slice(0, end), ...[...chunk.slice(end)]];
-}
-
-class KeyedStdin extends EventEmitter {
+export class KeyedStdin extends EventEmitter {
   readonly isTTY = true;
   private queue: string[] = [];
+  private readonly parser = new ChunkParser();
+  private pasteMarkersOn = false;
   private readonly realStdin: NodeJS.ReadStream & {
     setRawMode(mode: boolean): unknown;
   };
@@ -60,8 +38,29 @@ class KeyedStdin extends EventEmitter {
     this.realStdin = realStdin;
     realStdin.setEncoding('utf8');
     realStdin.on('data', (chunk: string) => {
-      for (const key of splitKeys(chunk)) this.pushKey(key);
+      for (const event of this.parser.feed(chunk)) this.dispatch(event);
     });
+    // Ask the terminal for bracketed-paste markers (DECSET 2004). A
+    // terminal that ignores it sends plain keystrokes and everything
+    // still works — pastes just degrade to the old per-line behavior.
+    if (process.stdout.isTTY) {
+      process.stdout.write('\x1b[?2004h');
+      this.pasteMarkersOn = true;
+      // Restore on exit, or the wrapping shell gets raw 200~/201~ markers
+      // around everything pasted into it after we leave.
+      process.on('exit', () => {
+        if (this.pasteMarkersOn) process.stdout.write('\x1b[?2004l');
+      });
+    }
+  }
+
+  private dispatch(event: ChunkEvent): void {
+    if (event.type === 'paste') {
+      // Not a key: newlines in the payload must never reach Ink as Enter.
+      this.emit('paste', event.text);
+      return;
+    }
+    for (const key of event.keys) this.pushKey(key);
   }
 
   setEncoding(_encoding: string): void {
