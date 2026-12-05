@@ -151,7 +151,7 @@ describe('session stats at the REPL seam', () => {
     expect(statsFiles).toHaveLength(1);
     const stats = JSON.parse(readFileSync(statsFiles[0]!, 'utf8')) as SessionStats;
 
-    expect(stats.schema).toBe(1);
+    expect(stats.schema).toBe(2);
     // One round = one runAgentLoop call; /exit runs no loop.
     expect(stats.rounds).toBe(1);
     expect(stats.coverage).toBe('full');
@@ -174,6 +174,7 @@ describe('session stats at the REPL seam', () => {
       alwaysAllowed: 0,
       alwaysDenied: 0,
       byTool: {},
+      repeatAsks: [],
     });
     expect(stats.compactions).toBe(0);
 

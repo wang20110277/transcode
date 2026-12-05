@@ -29,6 +29,10 @@ export type SessionEvent =
       type: 'permission';
       name: string;
       decision: 'allowed' | 'denied' | 'alwaysAllowed' | 'alwaysDenied';
+      /** Classified object (same as toolCall) — powers the report's
+       * "asked repeatedly → suggest an always rule" sediment signal.
+       * Absent in v1-era events; readers degrade to no signal. */
+      object?: string;
       ts: number;
     }
   | { type: 'slash'; name: string; ts: number }
@@ -36,7 +40,7 @@ export type SessionEvent =
   | { type: 'compaction'; ts: number };
 
 export interface SessionStats {
-  schema: 1;
+  schema: 2;
   sessionId: string;
   cwd: string;
   title: string;
@@ -46,7 +50,8 @@ export interface SessionStats {
   rounds: number;
   coverage: 'full' | 'partial';
   tokens: { input: number; output: number; cacheRead: number; unknownCalls: number };
-  models: Record<string, number>;
+  /** Per-model call counts AND tokens (v1 files carry counts only — coerceStats upgrades). */
+  models: Record<string, { count: number; input: number; output: number; cacheRead: number }>;
   tools: Record<string, { count: number; errors: number; objects: string[] }>;
   permissions: {
     ask: number;
@@ -55,9 +60,37 @@ export interface SessionStats {
     alwaysAllowed: number;
     alwaysDenied: number;
     byTool: Record<string, number>;
+    /** Same (tool, object) answered more than once = asked repeatedly —
+     * the always-rule sediment signal. Each recorded answer implies one
+     * ask. Empty for v1-era files (no object on their events). */
+    repeatAsks: Array<{ name: string; object: string; count: number }>;
   };
   skills: Record<string, number>;
   compactions: number;
+}
+
+/** Reads an on-disk stats file: v2 passthrough, v1 upgraded (models keep
+ * their counts with zero tokens, repeatAsks empty), anything else null. */
+export function coerceStats(raw: unknown): SessionStats | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const candidate = raw as Partial<SessionStats> & { schema?: unknown };
+  if (candidate.schema === 2) return raw as SessionStats;
+  if (candidate.schema !== 1) return null;
+  const v1 = raw as Omit<SessionStats, 'schema' | 'models' | 'permissions'> & {
+    models: Record<string, number>;
+    permissions: Omit<SessionStats['permissions'], 'repeatAsks'>;
+  };
+  return {
+    ...v1,
+    schema: 2,
+    models: Object.fromEntries(
+      Object.entries(v1.models ?? {}).map(([name, count]) => [
+        name,
+        { count, input: 0, output: 0, cacheRead: 0 },
+      ]),
+    ),
+    permissions: { ...v1.permissions, repeatAsks: [] },
+  };
 }
 
 const MAX_OBJECTS_PER_TOOL = 50;
@@ -121,8 +154,9 @@ export function usageTotals(events: SessionEvent[]): {
 export function foldRecord(record: SessionRecord): SessionStats {
   const events = record.events ?? [];
   const tokens = usageTotals(events);
-  const models: Record<string, number> = {};
+  const models: SessionStats['models'] = {};
   const tools: SessionStats['tools'] = {};
+  const repeatAsks = new Map<string, { name: string; object: string; count: number }>();
   const permissions = { ask: 0, allowed: 0, denied: 0, alwaysAllowed: 0, alwaysDenied: 0, byTool: {} as Record<string, number> };
   const skills: Record<string, number> = {};
   let rounds = 0;
@@ -131,7 +165,11 @@ export function foldRecord(record: SessionRecord): SessionStats {
   for (const event of events) {
     switch (event.type) {
       case 'usage': {
-        models[event.model] = (models[event.model] ?? 0) + 1;
+        const entry = (models[event.model] ??= { count: 0, input: 0, output: 0, cacheRead: 0 });
+        entry.count += 1;
+        entry.input += event.inputTokens ?? 0;
+        entry.output += event.outputTokens ?? 0;
+        entry.cacheRead += event.cacheReadTokens ?? 0;
         break;
       }
       case 'toolCall': {
@@ -146,6 +184,12 @@ export function foldRecord(record: SessionRecord): SessionStats {
       case 'permission': {
         permissions[event.decision] += 1;
         permissions.byTool[event.name] = (permissions.byTool[event.name] ?? 0) + 1;
+        if (event.object !== undefined) {
+          const key = `${event.name}\u0000${event.object}`;
+          const entry = repeatAsks.get(key) ?? { name: event.name, object: event.object, count: 0 };
+          entry.count += 1;
+          repeatAsks.set(key, entry);
+        }
         break;
       }
       case 'slash':
@@ -162,7 +206,7 @@ export function foldRecord(record: SessionRecord): SessionStats {
   permissions.ask = permissions.allowed + permissions.denied + permissions.alwaysAllowed + permissions.alwaysDenied;
 
   return {
-    schema: 1,
+    schema: 2,
     sessionId: record.id,
     cwd: record.cwd,
     title: record.title,
@@ -175,7 +219,10 @@ export function foldRecord(record: SessionRecord): SessionStats {
     tokens,
     models,
     tools,
-    permissions,
+    permissions: {
+      ...permissions,
+      repeatAsks: [...repeatAsks.values()].sort((a, b) => b.count - a.count),
+    },
     skills,
     compactions,
   };
