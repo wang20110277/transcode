@@ -98,6 +98,7 @@ import {
   slashQuery,
 } from './slash-completion.js';
 import { resolveSubmitInput } from './submit.js';
+import { splitCommandArgs } from './arg-split.js';
 import { submitSearchApiKey } from './search-setup.js';
 import {
   reduceQueue,
@@ -1606,8 +1607,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     }
 
     const stripped = trimmed.startsWith('/') ? trimmed.slice(1) : trimmed;
-    const parts = stripped.split(/\s+/);
-    const cmdName = parts[0];
+    // Quote-aware (#36): '/skills install "/path/with space"' must arrive
+    // as one path argument, not two broken halves.
+    const parts = splitCommandArgs(stripped);
+    const cmdName = parts[0] ?? ''; // 裸 '/' 拆出空数组:stats 事件名与未知命令文案不落 undefined
     const args = parts.slice(1);
 
     // A slash dispatch is a user-invoked command: record it up front, before
@@ -1899,7 +1902,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         const { expandCustomCommand } = await import('../custom/commands.js');
         try {
           await runChat(
-            expandCustomCommand(custom, args.length > 0 ? args.join(' ') : undefined),
+            expandCustomCommand(custom, args.length > 0 ? args : undefined), // #36:数组贯通,$1..$9 保成组边界
             trimmed,
           );
         } catch (error) {
@@ -1922,7 +1925,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         // for a body already in context as this turn's input (I3).
         toolSessionRef.current.loadedSkills.add(skill.name);
         try {
-          const expanded = expandSkill(skill, args.length > 0 ? args.join(' ') : undefined);
+          const expanded = expandSkill(skill, args.length > 0 ? args : undefined); // #36:数组贯通
           await runChat(expanded, trimmed);
         } catch (error) {
           // #42: the SKILL.md vanished between discovery and expansion —
@@ -2936,7 +2939,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             <Box key={item.baseDir}>
               <Text color={index === skillsPicker.cursor ? 'cyan' : undefined}>
                 {index === skillsPicker.cursor ? '❯ ' : '  '}
-                {item.name} ({item.source}{item.shadowedBy ? `→被 ${item.shadowedBy} 遮蔽` : ''}){'  '}
+                {item.name} ({item.source}{item.shadowedBy ? `→被 ${item.shadowedBy} 来源遮蔽` : ''}){'  '}
                 {item.description.slice(0, 60)}
               </Text>
             </Box>

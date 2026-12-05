@@ -45,7 +45,7 @@ describe('discoverAgentFiles', () => {
     const dup = (await discoverAgentFiles(workspace)).filter((e) => e.name === 'dup');
     expect(dup).toHaveLength(2);
     expect(dup[0]!.source).toBe('user');
-    expect(dup[1]!.shadowedBy).toBe('dup');
+    expect(dup[1]!.shadowedBy).toBe('user'); // #37 记胜者 source,非恒等自身名
   });
 
   test('项目层内就近优先', async () => {

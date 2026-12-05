@@ -63,9 +63,9 @@ describe('discoverSkills', () => {
     expect(dup).toHaveLength(4);
     expect(dup[0]!.source).toBe('bundled');
     expect(dup[1]!.source).toBe('user');
-    expect(dup[1]!.shadowedBy).toBe('dup');
-    expect(dup.find((e) => e.source === 'project')?.shadowedBy).toBe('dup');
-    expect(dup.find((e) => e.source === 'compat')?.shadowedBy).toBe('dup');
+    expect(dup[1]!.shadowedBy).toBe('bundled'); // #37 胜者 source
+    expect(dup.find((e) => e.source === 'project')?.shadowedBy).toBe('bundled'); // #37
+    expect(dup.find((e) => e.source === 'compat')?.shadowedBy).toBe('bundled'); // #37
   });
 
   test('项目层就近优先(git 根不遮蔽更近层)', async () => {
@@ -78,7 +78,7 @@ describe('discoverSkills', () => {
     expect(dup.find((e) => !e.shadowedBy)!.baseDir).toContain(path.join('a', 'b'));
     expect(
       dup.find((e) => e.source === 'project' && e.baseDir.includes(path.join(workspace, '.transcode')))!.shadowedBy,
-    ).toBe('dup');
+    ).toBe('project'); // #37 胜者(更近 project 层)source
   });
 
   test('非法名字目录跳过;松散 md 忽略', async () => {
@@ -227,7 +227,7 @@ describe('兼容枢纽软链(用户级 .claude/.codex)', () => {
       expect(reloaded.find((e) => e.name === 'cc-skill')!.source).toBe('user'); // hub 链接胜出
       expect(
         reloaded.find((e) => e.name === 'cc-skill' && e.source === 'compat')?.shadowedBy,
-      ).toBe('cc-skill');
+      ).toBe('user'); // #37 胜者 source
 
       const how = await removeSkillDir(linkPath);
       expect(how).toBe('link');

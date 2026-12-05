@@ -44,7 +44,7 @@ describe('discoverCustomCommands', () => {
     const dup = (await discoverCustomCommands(workspace)).filter((e) => e.name === 'dup');
     expect(dup).toHaveLength(4);
     expect(dup[0]!.source).toBe('user');
-    expect(dup[1]!.shadowedBy).toBe('dup');
+    expect(dup[1]!.shadowedBy).toBe('user'); // #37 胜者 source
     expect(dup[2]!.source).toBe('compat-user');
     expect(dup[3]!.source).toBe('compat-project');
   });
@@ -54,7 +54,7 @@ describe('discoverCustomCommands', () => {
     putCommand(claudeCommandsHome(), 'x.md', '---\ndescription: CU\n---\ncu');
     const x = (await discoverCustomCommands(workspace)).filter((e) => e.name === 'x');
     expect(x.find((e) => !e.shadowedBy)!.source).toBe('project');
-    expect(x.find((e) => e.source === 'compat-user')!.shadowedBy).toBe('x');
+    expect(x.find((e) => e.source === 'compat-user')!.shadowedBy).toBe('project'); // #37 胜者 source
   });
 
   test('项目层内就近优先', async () => {

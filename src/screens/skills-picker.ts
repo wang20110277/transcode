@@ -63,7 +63,7 @@ export function pageSlice<T>(entries: T[], state: PickerState, pageSize: number)
 export function detailLines(entry: SkillEntry, bodyPreview: string[]): string[] {
   const flags = [
     entry.source,
-    entry.shadowedBy ? `被 ${entry.shadowedBy} 遮蔽` : '',
+    entry.shadowedBy ? `被 ${entry.shadowedBy} 来源遮蔽` : '',
     entry.userInvocable ? '可直调' : '不可直调',
     entry.modelInvocable ? '' : '对模型隐藏',
   ].filter(Boolean).join(', ');
