@@ -10,20 +10,22 @@ friction 三条:①(2026-12-01)会话统计遗留——辅助模型调用的 tok
 
 ### 1. 会话统计补账
 
-- **辅助调用 token 入账**:压缩蒸馏(compact.ts:194 的流)、标题生成(store.ts:228)、视觉描述(provider 的 vision 代理)三处模型调用,把末块 `usage_metadata` 记为 `usage` SessionEvent(模型名按实际路由 spec,如 `glmc:glm-5.3-flash`),汇入所在会话的事件流随既有 fold 落盘。网关不报用量的调用如实缺省(与主循环同一口径)。
-- **`/resume` 切走写旧会话 stats**:切换前对旧会话做一次 fold + writeStatsFile(coverage 记 `partial`);与退出时(exit flush)同一函数,不另起炉灶。
-- **bash 归类前导赋值**:`classifyToolObject` 多段回退取首词前,剥掉行首的 `KEY=value` 赋值串(既有注释声明的语义,补上遗漏的路径)。
+- **辅助调用 token 入账(四处位点)**:压缩蒸馏(compact.ts:194 的流)、标题生成(store.ts:228)、视觉描述(provider 的 askRole,经 loop 的 vision 代理包装层穿入——不改每个调用方)、**loop 内 auto-compact(compactMessages)**——四处模型调用把末块 `usage_metadata` 记为 `usage` SessionEvent(模型名按实际路由 spec),汇入所在会话事件流随既有 fold 落盘;共享位点覆盖 REPL/ACP/run 三通道,无按通道工作。网关不报用量如实缺省。标题后台调用与 flush 的竞态按尽力而为:事件入流,下次 flush 折入。
+- **foldRecord 扩 per-model token**:`models` 从"每模型事件数"扩为 `{count, input, output, cacheRead}`(schema 1→2);报表兼容读 v1 文件(仅计数)。
+- **permission 事件加可选 `object` 字段**(发射时按 classifyToolObject 归类),支撑报表的"反复问"沉淀信号;旧文件无此字段降级为无信号。
+- **`/resume` 切走写旧会话 stats**:`/resume <id>` 与选择器(applyResume)两条路径切换前都先 `flushSessionStats`(与 /new、退出同一函数);coverage 显式覆盖为 `partial`。
+- **bash 归类前导赋值**:unsafe/多段回退路径(permission-rules.ts 的 collapse 前)剥行首 `KEY=value` 串。
 
 ### 2. 效率报表(stats 三段第 1 段)
 
 - **入口**:CLI 子命令 `transcode stats [--days N]`,默认 7 天;stdout 人读文本,退出码 0;无数据时如实说"最近 N 天无会话记录"。只读,不写任何文件。
-- **数据源**:`~/.transcode/stats/` 既有 per-session 折叠文件(按项目目录落盘),按 mtime/endedAt 过滤窗口,免费获得**按项目分组**;组内再按天聚合。
+- **数据源**:`~/.transcode/stats/` 既有 per-session 折叠文件(按项目目录落盘,尊重 `TRANSCODE_STATS_DIR`),滚动窗口 = `now - days×24h` 按 `endedAt` 过滤,免费获得**按项目分组**(显示名取记录的 `cwd`,非 slug 目录名)。
 - **版面**(每项目一节,全局兜底节汇总):
   - 概览:会话数、轮次、总时长、tokens(in/out/cacheRead/unknownCalls 占比);
-  - 工具表:按调用数排前 N(名称、次数、错误数、错误率);
-  - 权限:ask/allowed/denied/always 计数 + **沉淀信号**——同一 `(tool, object)` 被问 ≥2 次列出,提示可配 always 规则(stats spec 预留的钩子);
+  - 工具表:按调用数排前 10(名称、次数、错误数、错误率);
+  - 权限:ask/allowed/denied/always 计数 + **沉淀信号**——同一 `(tool, object)` 被问 ≥2 次列出,提示可配 always 规则(stats spec 预留的钩子;依赖补账的 object 字段);
   - 压缩:compaction 次数与发生压缩的会话占比;
-  - 模型:按 usage 事件的 model 字段分列 in/out。
+  - 模型:per-model in/out/cacheRead(schema 2 数据;v1 文件仅显示调用数)。
 - **非目标**:费用估算、跨机聚合、JSON 输出(要机读时再加 `--format json`)。
 
 ### 3. 工作状态心跳
