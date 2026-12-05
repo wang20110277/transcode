@@ -16,6 +16,8 @@ export interface TurnMeta {
   gitRestore: string[];
   /** Clean tracked paths MODIFIED this turn (bash/MCP); pre-turn content is HEAD. */
   gitModified: string[];
+  /** sha256 hex of the BASELINE bytes at copy time (#68 dedup key; absent in older metas). */
+  touchedBefore?: Record<string, string>;
   /** sha256 hex recorded at seal; '' means the path was missing at seal. */
   touchedAfter: Record<string, string>;
   /** Mutation channels seen this turn, for the /undo blind-spot report. */

@@ -84,7 +84,7 @@ describe('KeyedStdin — 信号致死路径的终端复位(#55)', () => {
     signal: NodeJS.Signals,
   ): Promise<{ out: string; code: number | null; signalCode: string | null }> => {
     const script = `
-import { KeyedStdin } from ${JSON.stringify(new URL(import.meta.url).pathname.replace(/[^/]*$/, 'keyed-stdin.ts'))};
+import { KeyedStdin } from ${JSON.stringify(import.meta.dir + '/keyed-stdin.ts')};
 Object.defineProperty(process.stdout, 'isTTY', { value: true });
 new KeyedStdin(process.stdin);
 process.stdout.write('READY\\n');
@@ -92,18 +92,26 @@ setInterval(() => {}, 1000);
 `;
     const proc = Bun.spawn(['bun', '-e', script], {
       stdout: 'pipe',
-      stderr: 'ignore',
+      stderr: 'pipe', // #66: 捕获进失败消息,排障不再只看到空 stdout
       stdin: 'ignore',
     });
+    // 立即开始排干 stderr(不读会塞满管道);失败时才消费。
+    const stderrText = new Response(proc.stderr).text().catch(() => ''); // 流错误不留未处理拒绝
     const reader = proc.stdout!.getReader();
     const decoder = new TextDecoder();
     let out = '';
     // 增量读:先攒到 READY(证明 2004h 已写出、子进程活着),再杀,再排干到 EOF。
     const deadline = Date.now() + 8000;
     while (!out.includes('READY')) {
-      if (Date.now() > deadline) throw new Error(`no READY before timeout; out=${JSON.stringify(out)}`);
+      if (Date.now() > deadline) {
+        throw new Error(`no READY before timeout; out=${JSON.stringify(out)} stderr=${JSON.stringify((await stderrText).slice(0, 300))}`);
+      }
       const { done, value } = await reader.read();
-      if (done) throw new Error(`child died before READY; out=${JSON.stringify(out)}`);
+      if (done) {
+        throw new Error(
+          `child died before READY; out=${JSON.stringify(out)} stderr=${JSON.stringify((await stderrText).slice(0, 300))}`,
+        );
+      }
       out += decoder.decode(value, { stream: true });
     }
     proc.kill(signal);
