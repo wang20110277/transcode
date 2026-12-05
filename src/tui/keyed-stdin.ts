@@ -53,15 +53,22 @@ export class KeyedStdin extends EventEmitter {
       };
       process.on('exit', restore);
       // #55: 'exit' handlers never run when the process is killed by a
-      // signal's default disposition (SIGTERM/SIGHUP/external kill -INT) —
-      // the terminal kept paste mode after we left. Catch, restore, then
-      // RE-RAISE with the handler removed so the process still dies with
-      // the signal's own exit status (143 for TERM etc.), not a clean 0.
-      for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) {
+      // signal's default disposition (SIGTERM/SIGHUP/external kill -INT,
+      // and SIGQUIT — ctrl+\ in a cooked-mode window) — the terminal kept
+      // paste mode after we left. Catch, restore, then RE-RAISE with the
+      // handler removed so the process still dies with the signal's own
+      // exit status (143 for TERM etc.), not a clean 0. The restore write
+      // is guarded: on a genuine SIGHUP the pty is already gone and a
+      // throw would change the death cause to an uncaught exception —
+      // re-raise runs in finally regardless.
+      for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT', 'SIGQUIT'] as const) {
         const rethrow = () => {
-          restore();
-          process.removeListener(signal, rethrow);
-          process.kill(process.pid, signal);
+          try {
+            restore();
+          } finally {
+            process.removeListener(signal, rethrow);
+            process.kill(process.pid, signal);
+          }
         };
         process.on(signal, rethrow);
       }

@@ -77,7 +77,12 @@ describe('KeyedStdin — 信号致死路径的终端复位(#55)', () => {
   // 真实信号冒烟:子进程开启 2004 后被 SIGTERM/SIGHUP 杀死,退出字节里
   // 必须仍有 \x1b[?2004l——process.on('exit') 在信号致死时不运行,包裹
   // shell 会带着粘贴模式残留、后续输入全是裸 200~/201~ 标记。
-  const spawnAndKill = async (signal: NodeJS.Signals): Promise<string> => {
+  // 覆盖注记:线上 CLI 以编译产物跑在 node 下,本冒烟跑在 bun;catch→
+  // 复位→撤监听→重升的模式已在两运行时下实证等价(TERM→143/HUP→129/
+  // INT→130,signalCode 为信号本身),此处钉住的是 bun 侧的持续回归。
+  const spawnAndKill = async (
+    signal: NodeJS.Signals,
+  ): Promise<{ out: string; code: number | null; signalCode: string | null }> => {
     const script = `
 import { KeyedStdin } from ${JSON.stringify(new URL(import.meta.url).pathname.replace(/[^/]*$/, 'keyed-stdin.ts'))};
 Object.defineProperty(process.stdout, 'isTTY', { value: true });
@@ -107,19 +112,29 @@ setInterval(() => {}, 1000);
       if (done) break;
       out += decoder.decode(value, { stream: true });
     }
-    await proc.exited;
-    return out;
+    const code = await proc.exited;
+    return { out, code, signalCode: proc.signalCode ?? null };
   };
 
-  test('SIGTERM 致死后仍写出 2004l', async () => {
-    const out = await spawnAndKill('SIGTERM');
+  test('SIGTERM 致死后仍写出 2004l,且死因仍是信号本身', async () => {
+    const { out, code, signalCode } = await spawnAndKill('SIGTERM');
     expect(out).toContain('\x1b[?2004h');
     expect(out).toContain('\x1b[?2004l');
+    // 重升而非 process.exit:退出状态保留信号语义(评审 Important)。
+    expect(code === null || code === 143 || signalCode === 'SIGTERM').toBe(true);
   }, 15000);
 
-  test('SIGHUP 致死后仍写出 2004l', async () => {
-    const out = await spawnAndKill('SIGHUP');
+  test('SIGHUP 致死后仍写出 2004l,且死因仍是信号本身', async () => {
+    const { out, code, signalCode } = await spawnAndKill('SIGHUP');
     expect(out).toContain('\x1b[?2004h');
     expect(out).toContain('\x1b[?2004l');
+    expect(code === null || code === 129 || signalCode === 'SIGHUP').toBe(true);
+  }, 15000);
+
+  test('SIGINT(外部 kill -INT)致死后仍写出 2004l', async () => {
+    const { out, code, signalCode } = await spawnAndKill('SIGINT');
+    expect(out).toContain('\x1b[?2004h');
+    expect(out).toContain('\x1b[?2004l');
+    expect(code === null || code === 130 || signalCode === 'SIGINT').toBe(true);
   }, 15000);
 });
