@@ -13,16 +13,20 @@
  *    per key, DEL normalized to BS). A trailing partial sequence that
  *    could still grow into the start marker is HELD for the next chunk;
  *    a lone \x1b is never held — Escape must stay immediate.
- *  - paste mode: text before the end marker is one paste payload kept
+ *  - paste mode: text before the end marker is paste payload kept
  *    verbatim (ESC sequences and \x7f inside are literal text, not keys);
  *    CR/CRLF normalize to \n. A trailing partial end-marker is held too.
+ *    One paste > one chunk arrives as SEVERAL sequential paste events
+ *    (streamed fragments) — consumers must concatenate, not treat each
+ *    event as a complete paste (#56: dedup/accounting per event is wrong).
  *
  * A terminal without bracketed-paste support sends no markers: the parser
  * then emits only key events and behavior is identical to the pre-paste
  * era (degraded, never broken).
  */
 
-/** One parsed stdin event: discrete keys, or one bracketed-paste payload. */
+/** One parsed stdin event: discrete keys, or one bracketed-paste FRAGMENT
+ *  — a large paste streams as several sequential paste events to join. */
 export type ChunkEvent =
   | { type: 'keys'; keys: string[] }
   | { type: 'paste'; text: string };

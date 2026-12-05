@@ -80,6 +80,13 @@ function pressEnter(instance: ReturnType<typeof render>, text: string): void {
   instance.stdin.write('\r');
 }
 
+/** Occurrence count: the exactly-once discriminator for one-turn-per-submit
+ *  semantics (#57) — toContain alone stays green when every line fired its
+ *  own turn, because the scripted model returns the same final answer for
+ *  call 3+ (rounds[min(call,2)-1]). */
+const occurrences = (frame: string, needle: string): number =>
+  frame.split(needle).length - 1;
+
 describe('REPL turn landing (static architecture)', () => {
   test('回复文本必须出现在落地条目中', async () => {
     process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-config.json';
@@ -110,8 +117,10 @@ describe('REPL turn landing (static architecture)', () => {
       textEvents.push(frame);
       expect(frame).toContain('帮我看下框架');
       // THE assertion that failed in production: the model's reply text
-      // must survive into the landed entry.
+      // must survive into the landed entry — and exactly once: a second
+      // turn would re-emit it (#57).
       expect(frame).toContain('Vite + React,是一个示例应用。');
+      expect(occurrences(frame, 'Vite + React,是一个示例应用。')).toBe(1);
       expect(frame).toContain('我来看一下项目结构和关键文件。');
     } finally {
       instance.unmount();
@@ -151,6 +160,9 @@ describe('REPL turn landing (static architecture)', () => {
       expect(frame).toContain('第二行');
       expect(frame).toContain('第三行');
       expect(frame).toContain('Vite + React,是一个示例应用。');
+      // One submit = one turn: the per-line-Enter regression would fire
+      // three turns and re-emit the scripted reply each time (#57).
+      expect(occurrences(frame, 'Vite + React,是一个示例应用。')).toBe(1);
     } finally {
       instance.unmount();
       rmSync('/tmp/transcode-repl-it-paste-config.json', { force: true });
@@ -184,9 +196,12 @@ describe('REPL turn landing (static architecture)', () => {
         frame = instance.lastFrame() ?? '';
       }
       // Landed echo shows the expanded content — the tail line only ever
-      // existed inside the paste, never in the token.
+      // existed inside the paste, never in the token. Each exactly once:
+      // a per-line split would land several echoes and repeat them (#57).
       expect(frame).toContain('标题轮第一行内容');
+      expect(occurrences(frame, '标题轮第一行内容')).toBe(1);
       expect(frame).toContain('第四行尾部');
+      expect(occurrences(frame, '第四行尾部')).toBe(1);
       // After landing, no surface renders the token form anymore.
       expect(frame).not.toContain('[Pasted text #1');
       // The title model reads the expanded head, not "[Pasted text #…]".
