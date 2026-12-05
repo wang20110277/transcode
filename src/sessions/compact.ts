@@ -17,7 +17,8 @@ export const COMPACT_MAX_SUMMARY_CHARS = 1200;
 export interface CompactModel {
   stream(
     input: string,
-  ): AsyncIterable<{ content: unknown }> | Promise<AsyncIterable<{ content: unknown }>>;
+  ): AsyncIterable<{ content: unknown; usage_metadata?: { input_tokens?: number; output_tokens?: number } }> |
+    Promise<AsyncIterable<{ content: unknown; usage_metadata?: { input_tokens?: number; output_tokens?: number } }>>;
 }
 
 const CJK_CHAR = /[\u2E80-\u9FFF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\u3000-\u303F]/;
@@ -183,19 +184,33 @@ export async function compressSession(
   model: CompactModel,
   keepTurns = DEFAULT_KEEP_TURNS,
   onDelta?: (delta: string) => void,
-): Promise<{ compressed: boolean; record: SessionRecord; error?: string }> {
+): Promise<{
+  compressed: boolean;
+  record: SessionRecord;
+  error?: string;
+  /** Distillation call's usage when the gateway reported it (aux-call accounting). */
+  usage?: { input?: number; output?: number };
+}> {
   const window = Math.max(1, keepTurns);
   const { leading, turns } = splitTurns(record.messages);
   if (turns.length <= window) return { compressed: false, record };
   const keep = turns.slice(-window);
   const old = turns.slice(0, turns.length - window);
   let raw = '';
+  let usage: { input?: number; output?: number } | undefined;
   try {
     const stream = await model.stream(buildPrompt(record.summary, old));
     for await (const chunk of stream) {
       const text = typeof chunk.content === 'string' ? chunk.content : '';
       if (text) onDelta?.(text);
       raw += text;
+      if (chunk.usage_metadata) {
+        const meta = chunk.usage_metadata;
+        usage = {
+          ...(typeof meta.input_tokens === 'number' ? { input: meta.input_tokens } : {}),
+          ...(typeof meta.output_tokens === 'number' ? { output: meta.output_tokens } : {}),
+        };
+      }
       if (raw.length >= COMPACT_MAX_SUMMARY_CHARS) break;
     }
   } catch (error) {
@@ -211,6 +226,7 @@ export async function compressSession(
       messages: [...leading, ...keep.flat()],
       updatedAt: Date.now(),
     },
+    ...(usage ? { usage } : {}),
   };
 }
 

@@ -436,7 +436,10 @@ function commandAlwaysPattern(command: string): string {
 export function commandStatsHead(command: string): string | undefined {
   const { segments, unsafe } = parseSegments(command);
   if (unsafe || segments.length !== 1) {
-    const first = collapse(command).split(' ')[0]!;
+    // Leading assignments are dropped here too — the fallback must not
+    // record `FOO=bar` as the head of `FOO=bar rm -rf x`.
+    const stripped = collapse(command).replace(/^(?:\w+=\S+\s+)+/, '');
+    const first = stripped.split(' ')[0]!;
     return first || undefined;
   }
   const words = stripAssignments(segments[0]!.tokens);

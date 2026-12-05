@@ -17,7 +17,7 @@ import { rememberAlways } from '../agent/permission-rules.js';
 import { buildSystemPrompt, loadProjectContext, withPlanMode } from '../agent/system-prompt.js';
 import { resolveContextTokens } from '../sessions/compact.js';
 import { buildSessionRecord, generateTitle, saveSession, type SessionRecord } from '../sessions/store.js';
-import { foldRecord, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
+import { foldRecord, permissionObject, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
 import {
   RPC_ERRORS,
   RpcError,
@@ -274,7 +274,18 @@ export class AcpSession {
       const aiText = this.firstAiText() ?? '';
       this.titleUpgradeDone = (async () => {
         try {
-          const title = await generateTitle(model, humanText, aiText);
+          const { title, usage } = await generateTitle(model, humanText, aiText);
+          // Title generation is an aux model call — best-effort accounting:
+          // a flush that already ran folds this in on the next one.
+          if (usage) {
+            this.events.push({
+              type: 'usage',
+              model: this.modelSpec,
+              ...(usage.input !== undefined ? { inputTokens: usage.input } : {}),
+              ...(usage.output !== undefined ? { outputTokens: usage.output } : {}),
+              ts: Date.now(),
+            });
+          }
           if (!this.closed && title) {
             this.title = title;
             this.titleGenerated = true;
@@ -671,6 +682,7 @@ export class AcpSession {
               : choice === 'once'
                 ? 'allowed'
                 : 'denied',
+        ...permissionObject(request.name, request.input),
         ts: Date.now(),
       });
       return choice === 'once' || choice === 'always';

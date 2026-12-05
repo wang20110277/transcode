@@ -86,7 +86,7 @@ import {
   searchSessions,
   type SessionRecord,
 } from '../sessions/store.js';
-import { foldRecord, usageTotals, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
+import { foldRecord, permissionObject, usageTotals, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
 import { listProjectSessions, resolveResumeTarget, splitResumeArgs } from '../sessions/resume.js';
 import { DEFAULT_KEEP_TURNS, compressSession, estimateTokens, parseKeepCount, resolveContextTokens, shouldAutoCompact, transcriptEntries, splitTurns } from '../sessions/compact.js';
 import { walkFiles } from '../agent/tools/fs-utils.js';
@@ -458,6 +458,20 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // ---- chat state ----
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  // Heartbeat for the generating line: one number ticking at 1Hz — the
+  // silent stretches (model TTFB, between tool rounds) become visibly
+  // alive without a spinner or extra repaint amplification.
+  const [busyElapsed, setBusyElapsed] = useState(0);
+  useEffect(() => {
+    if (!busy) return;
+    const started = Date.now();
+    setBusyElapsed(0);
+    const timer = setInterval(
+      () => setBusyElapsed(Math.floor((Date.now() - started) / 1000)),
+      1000,
+    );
+    return () => clearInterval(timer);
+  }, [busy]);
   /** Monotonic per-conversation turn counter (/undo snapshot addressing;
    *  /resume continues from the session's highest on-disk turn). */
   const turnNoRef = useRef(0);
@@ -489,7 +503,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
    * on disk for a later /resume; both writes are best-effort — exiting must
    * never fail because a stats write did.
    */
-  const flushSessionStats = (): void => {
+  const flushSessionStats = (coverage?: 'partial'): void => {
     const conversation = conversationRef.current;
     if (!conversation || eventsRef.current.length === 0) return;
     try {
@@ -504,7 +518,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         events: eventsRef.current,
       });
       saveSession(record);
-      writeStatsFile(foldRecord(record), process.cwd());
+      writeStatsFile({ ...foldRecord(record), ...(coverage ? { coverage } : {}) }, process.cwd());
     } catch (error) {
       process.stderr.write(
         `[transcode] stats write failed: ${error instanceof Error ? error.message : String(error)}\n`,
@@ -766,6 +780,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
   /** Shared resume flow: auto-compact over-long sessions, then load + render. */
   const resumeWith = async (record: SessionRecord, inputLine: string, keepTurns = DEFAULT_KEEP_TURNS) => {
+    // Switching away ends the active conversation's accounting: flush its
+    // stats (marked partial — the session may continue elsewhere later)
+    // before the refs swap, exactly like /new and exit.
+    flushSessionStats('partial');
+    eventsRef.current = [];
     const { turns } = splitTurns(record.messages);
     applyResume(record, inputLine);
     const confirm = `已恢复「${record.title}」（${record.messages.length} 条消息，${record.model}），继续对话。`;
@@ -881,12 +900,24 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   ): Promise<{ compressed: boolean; record: SessionRecord; error?: string }> => {
     streamAppend('\n正在提炼前情提要…\n');
     try {
+      const compactModelSpec = getRouting().compact ?? ctx.modelId;
       const outcome = await compressSession(
         record,
-        createModel(getRouting().compact ?? ctx.modelId).model,
+        createModel(compactModelSpec).model,
         keepTurns,
         (delta) => streamAppend(delta),
       );
+      // Distillation is an aux model call — its tokens count, folded by the
+      // next flush.
+      if (outcome.usage) {
+        eventsRef.current.push({
+          type: 'usage',
+          model: compactModelSpec,
+          ...(outcome.usage.input !== undefined ? { inputTokens: outcome.usage.input } : {}),
+          ...(outcome.usage.output !== undefined ? { outputTokens: outcome.usage.output } : {}),
+          ts: Date.now(),
+        });
+      }
       streamAppend('\n\n');
       return outcome;
     } catch (error) {
@@ -914,7 +945,13 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         const onAbort = () => {
           // Esc while the question is up aborts the turn — that refusal is a
           // permission decision too (n/Esc → denied).
-          eventsRef.current.push({ type: 'permission', name: request.name, decision: 'denied', ts: Date.now() });
+          eventsRef.current.push({
+            type: 'permission',
+            name: request.name,
+            decision: 'denied',
+            ...permissionObject(request.name, request.input),
+            ts: Date.now(),
+          });
           settle(false);
         };
         signal.addEventListener('abort', onAbort);
@@ -1224,11 +1261,23 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           const firstUserText = echoText;
           void (async () => {
             try {
-              conversationTitleRef.current = await generateTitle(
+              const { title, usage } = await generateTitle(
                 provider.model,
                 firstUserText,
                 turnAssistantText,
               );
+              conversationTitleRef.current = title;
+              // Title generation is an aux model call — best-effort
+              // accounting, folded by the next flush.
+              if (usage) {
+                eventsRef.current.push({
+                  type: 'usage',
+                  model: ctx.modelId,
+                  ...(usage.input !== undefined ? { inputTokens: usage.input } : {}),
+                  ...(usage.output !== undefined ? { outputTokens: usage.output } : {}),
+                  ts: Date.now(),
+                });
+              }
             } catch {
               // keep the derived fallback title
             }
@@ -2130,7 +2179,13 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       if (ch === 'y' || ch === 'Y' || key.return) {
         const pending = pendingPermissionRef.current;
         if (pending) {
-          eventsRef.current.push({ type: 'permission', name: pending.request.name, decision: 'allowed', ts: Date.now() });
+          eventsRef.current.push({
+            type: 'permission',
+            name: pending.request.name,
+            decision: 'allowed',
+            ...permissionObject(pending.request.name, pending.request.input),
+            ts: Date.now(),
+          });
           pending.resolve(true);
         }
         return;
@@ -2141,7 +2196,13 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         const pending = pendingPermissionRef.current;
         if (pending?.request.alwaysRule) {
           rememberAlways({ name: pending.request.name, input: pending.request.input }, process.cwd(), 'allow');
-          eventsRef.current.push({ type: 'permission', name: pending.request.name, decision: 'alwaysAllowed', ts: Date.now() });
+          eventsRef.current.push({
+            type: 'permission',
+            name: pending.request.name,
+            decision: 'alwaysAllowed',
+            ...permissionObject(pending.request.name, pending.request.input),
+            ts: Date.now(),
+          });
           pending.resolve(true);
         }
         return;
@@ -2149,7 +2210,13 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       if (ch === 'n' || ch === 'N') {
         const pending = pendingPermissionRef.current;
         if (pending) {
-          eventsRef.current.push({ type: 'permission', name: pending.request.name, decision: 'denied', ts: Date.now() });
+          eventsRef.current.push({
+            type: 'permission',
+            name: pending.request.name,
+            decision: 'denied',
+            ...permissionObject(pending.request.name, pending.request.input),
+            ts: Date.now(),
+          });
           pending.resolve(false);
         }
         return;
@@ -2846,7 +2913,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
       {busy && phase === 'idle' && (
         <Box marginLeft={2} flexDirection="column">
-          <Text dimColor>… generating (Esc to cancel)</Text>
+          <Text dimColor>… generating {busyElapsed}s (Esc to cancel)</Text>
           {liveTool && (
             <Text dimColor>
               ⚙{' '}

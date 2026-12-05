@@ -628,3 +628,43 @@ describe('修复轮 Important#2/#3(轮跨度与修复 stopReason)', () => {
     }
   });
 });
+
+describe('permission object 发射(评审修复 Critical#1)', () => {
+  test('应答事件带归类 object;两次同对象 → repeatAsks 端到端成活', async () => {
+    const session = new AcpSession(mockHost, workspace, 'glmc:glm-5.3-flash');
+    await round(session, 'hello');
+    const ask = (session as unknown as {
+      askPermission: (request: never, signal: AbortSignal) => Promise<boolean>;
+    }).askPermission.bind(session);
+    const signal = new AbortController().signal;
+    const mkRequest = () =>
+      ({
+        toolCallId: 'x',
+        name: 'bash',
+        title: 't',
+        kind: 'execute',
+        input: { command: 'make test' },
+      }) as never;
+    mockHostRespond('reject');
+    expect(await ask(mkRequest(), signal)).toBe(false);
+    mockHostRespond('reject');
+    expect(await ask(mkRequest(), signal)).toBe(false);
+    const events = (session as unknown as { events: Array<{ type: string; object?: string }> }).events;
+    const permissionEvents = events.filter(e => e.type === 'permission');
+    expect(permissionEvents.length).toBe(2);
+    expect(permissionEvents.every(e => typeof e.object === 'string' && e.object.length > 0)).toBe(true);
+    session.close();
+    // Stats slugs use the realpath'd cwd (recordFile precedent).
+    const dir = path.join(
+      statsDir,
+      require('node:fs').realpathSync(workspace).replace(/[\\/:]/g, '-'),
+    );
+    const files = readdirSync(dir);
+    const stats = JSON.parse(readFileSync(path.join(dir, files[0]!), 'utf8')) as {
+      permissions: { repeatAsks: Array<{ name: string; object: string; count: number }> };
+    };
+    expect(stats.permissions.repeatAsks).toEqual([
+      { name: 'bash', object: permissionEvents[0]!.object, count: 2 },
+    ]);
+  });
+});

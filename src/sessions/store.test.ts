@@ -5,7 +5,7 @@ import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from '@langchain/core/messages';
 import type { SessionEvent } from './stats.js';
-import {
+import { generateTitle,
   buildSessionRecord,
   getSession,
   listSessions,
@@ -247,5 +247,34 @@ describe('slug realpath 等价(清账轮 Important)', () => {
       delete process.env.TRANSCODE_SESSIONS_DIR;
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('generateTitle usage 透出', () => {
+  test('响应带 usage_metadata → {title, usage}', async () => {
+    const model = {
+      invoke: async () => ({ content: '一个标题', usage_metadata: { input_tokens: 5, output_tokens: 2 } }),
+    };
+    const r = await generateTitle(model as never, '你好世界', '答复内容');
+    expect(r.title).toBe('一个标题');
+    expect(r.usage).toEqual({ input: 5, output: 2 });
+  });
+
+  test('无 usage → 缺省;调用失败回退标题同样无 usage', async () => {
+    const plain = { invoke: async () => ({ content: '另一个标题' }) };
+    expect((await generateTitle(plain as never, 'a', 'b')).usage).toBeUndefined();
+    const failing = { invoke: async () => { throw new Error('boom'); } };
+    const r = await generateTitle(failing as never, '问题文本开头', '答');
+    expect(r.title.length).toBeGreaterThan(0);
+    expect(r.usage).toBeUndefined();
+  });
+});
+
+describe('extractUsage(纯函数,askRole 接线同一逻辑)', () => {
+  test('数字字段提取;非数字/缺失 → 缺省', async () => {
+    const { extractUsage } = await import('../provider/provider.js');
+    expect(extractUsage({ usage_metadata: { input_tokens: 3, output_tokens: 4 } })).toEqual({ input: 3, output: 4 });
+    expect(extractUsage({ usage_metadata: { input_tokens: 'x' } })).toBeUndefined();
+    expect(extractUsage({})).toBeUndefined();
   });
 });

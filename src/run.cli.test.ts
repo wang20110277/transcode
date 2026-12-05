@@ -58,3 +58,17 @@ describe('transcode run 子进程', () => {
     expect(proc.stdout.endsWith('\n')).toBe(true); // shell 提示符不接在 JSON 后面
   }, 30000);
 });
+
+describe('transcode stats CLI', () => {
+  test('空数据如实提示,退出码 0', () => {
+    const r = spawnRun(['stats'], {});
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('无会话记录');
+  });
+
+  test('--days 0 拒参:stderr 提示,退出码 1', () => {
+    const r = spawnRun(['stats', '--days', '0'], {});
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('--days');
+  });
+});

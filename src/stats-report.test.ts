@@ -1,0 +1,106 @@
+import { describe, expect, test } from 'bun:test';
+import { parseDaysFlag, renderStatsReport } from './stats-report.js';
+import type { SessionStats } from './sessions/stats.js';
+
+const NOW = 1_700_000_000_000;
+const DAY = 24 * 3600 * 1000;
+
+function stats(over: Partial<SessionStats> & { cwd: string }): SessionStats {
+  return {
+    schema: 2,
+    sessionId: over.sessionId ?? 'ses_x',
+    title: over.title ?? 't',
+    startedAt: NOW - DAY,
+    endedAt: NOW - 1000,
+    durationMs: 60_000,
+    rounds: 1,
+    coverage: 'full',
+    tokens: { input: 100, output: 50, cacheRead: 10, unknownCalls: 1 },
+    models: { 'glmc:glm-5.3': { count: 2, input: 100, output: 50, cacheRead: 10 } },
+    tools: { bash: { count: 4, errors: 1, objects: ['rm'] } },
+    permissions: {
+      ask: 3,
+      allowed: 2,
+      denied: 1,
+      alwaysAllowed: 0,
+      alwaysDenied: 0,
+      byTool: { bash: 3 },
+      repeatAsks: [{ name: 'bash', object: 'rm -rf /tmp', count: 2 }],
+    },
+    skills: {},
+    compactions: 1,
+    ...over,
+  };
+}
+
+describe('renderStatsReport', () => {
+  test('两项目五节齐:概览/工具/权限+沉淀信号/压缩/模型', () => {
+    const out = renderStatsReport(
+      [
+        { path: 'a/1.json', raw: stats({ cwd: '/proj/a', sessionId: 'ses_a' }) },
+        {
+          path: 'b/1.json',
+          raw: stats({
+            cwd: '/proj/b',
+            sessionId: 'ses_b',
+            tools: { read: { count: 2, errors: 0, objects: [] } },
+            permissions: {
+              ask: 0, allowed: 0, denied: 0, alwaysAllowed: 0, alwaysDenied: 0, byTool: {}, repeatAsks: [],
+            },
+            compactions: 0,
+          }),
+        },
+      ],
+      NOW,
+      7,
+    );
+    expect(out).toContain('/proj/a');
+    expect(out).toContain('/proj/b');
+    expect(out).toContain('bash');          // 工具表
+    expect(out).toContain('25.0%');         // 错误率 1/4
+    expect(out).toContain('rm -rf /tmp');   // 沉淀信号
+    expect(out).toContain('always');        // 沉淀提示语
+    expect(out).toContain('glmc:glm-5.3');  // 模型分列
+    expect(out).toContain('unknownCalls');
+  });
+
+  test('窗口过滤:endedAt 恰在窗外的不进报表', () => {
+    const inWindow = stats({ cwd: '/p', endedAt: NOW - 2 * DAY });
+    const outOfWindow = stats({ cwd: '/p', sessionId: 'ses_old', endedAt: NOW - 8 * DAY });
+    const out = renderStatsReport(
+      [
+        { path: '1.json', raw: inWindow },
+        { path: '2.json', raw: outOfWindow },
+      ],
+      NOW,
+      7,
+    );
+    expect(out).not.toContain('ses_old');
+    // 只剩一个会话(概览行;压缩行的 "会话 1/1" 不计)
+    expect(out.match(/会话 \d+ ·/g)).toHaveLength(1);
+  });
+
+  test('v1 文件混入:不崩、模型仅计数、无沉淀信号', () => {
+    const v1 = { ...stats({ cwd: '/p' }), schema: 1, models: { 'old:model': 3 } };
+    const out = renderStatsReport([{ path: '1.json', raw: v1 }], NOW, 7);
+    expect(out).toContain('old:model');
+    expect(out).not.toContain('rm -rf /tmp');
+    expect(out).not.toContain('always');
+  });
+
+  test('空集如实提示', () => {
+    const out = renderStatsReport([], NOW, 7);
+    expect(out).toContain('最近 7 天无会话记录');
+  });
+});
+
+describe('parseDaysFlag', () => {
+  test('缺省 7;正整数收;0/负/非数字 null', () => {
+    expect(parseDaysFlag(undefined)).toBe(7);
+    expect(parseDaysFlag('1')).toBe(1);
+    expect(parseDaysFlag('30')).toBe(30);
+    expect(parseDaysFlag('0')).toBeNull();
+    expect(parseDaysFlag('-3')).toBeNull();
+    expect(parseDaysFlag('x')).toBeNull();
+  });
+});

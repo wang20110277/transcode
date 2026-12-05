@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { HumanMessage } from '@langchain/core/messages';
-import { classifyToolObject, foldRecord, statsFilePath, writeStatsFile, type SessionEvent } from './stats.js';
+import { classifyToolObject, coerceStats, foldRecord, statsFilePath, writeStatsFile, type SessionEvent } from './stats.js';
 import type { SessionRecord } from './store.js';
 
 const ev = (e: Omit<SessionEvent, 'ts'> & { ts?: number }): SessionEvent =>
@@ -61,11 +61,15 @@ describe('foldRecord', () => {
     expect(stats.rounds).toBe(2);
     expect(stats.coverage).toBe('full');
     expect(stats.tokens).toEqual({ input: 150, output: 15, cacheRead: 30, unknownCalls: 1 });
-    expect(stats.models).toEqual({ glm: 2, deepseek: 1 });
+    expect(stats.models).toEqual({
+      glm: { count: 2, input: 150, output: 15, cacheRead: 30 },
+      deepseek: { count: 1, input: 0, output: 0, cacheRead: 0 },
+    });
     expect(stats.tools.read_file).toEqual({ count: 2, errors: 1, objects: ['src', 'docs'] });
     expect(stats.tools.bash).toEqual({ count: 1, errors: 0, objects: ['git status'] });
     expect(stats.permissions).toEqual({
       ask: 2, allowed: 0, denied: 1, alwaysAllowed: 1, alwaysDenied: 0, byTool: { bash: 2 },
+      repeatAsks: [],
     });
     expect(stats.skills).toEqual({ compact: 2 });
     expect(stats.compactions).toBe(1);
@@ -105,5 +109,90 @@ describe('writeStatsFile', () => {
       delete process.env.TRANSCODE_STATS_DIR;
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+
+describe('foldRecord schema 2(per-model token 与 repeatAsks)', () => {
+  test('models 按 per-model token 聚合', () => {
+    const stats = foldRecord(
+      record({
+        events: [
+          ev({ type: 'usage', model: 'a', inputTokens: 10, outputTokens: 2, cacheReadTokens: 5, ts: 1 }),
+          ev({ type: 'usage', model: 'a', inputTokens: 1, ts: 2 }),
+          ev({ type: 'usage', model: 'b', ts: 3 }),
+        ],
+      }),
+    );
+    expect(stats.schema).toBe(2);
+    expect(stats.models).toEqual({
+      a: { count: 2, input: 11, output: 2, cacheRead: 5 },
+      b: { count: 1, input: 0, output: 0, cacheRead: 0 },
+    });
+  });
+
+  test('permission.object 折入 repeatAsks(每次应答即一次问),分计不受影响', () => {
+    const stats = foldRecord(
+      record({
+        events: [
+          ev({ type: 'permission', name: 'bash', decision: 'allowed', object: 'rm -rf x', ts: 1 }),
+          ev({ type: 'permission', name: 'bash', decision: 'denied', object: 'rm -rf x', ts: 2 }),
+          ev({ type: 'permission', name: 'bash', decision: 'allowed', ts: 3 }),
+        ],
+      }),
+    );
+    expect(stats.permissions.allowed).toBe(2);
+    expect(stats.permissions.denied).toBe(1);
+    expect(stats.permissions.ask).toBe(3);
+    expect(stats.permissions.repeatAsks).toEqual([{ name: 'bash', object: 'rm -rf x', count: 2 }]);
+  });
+});
+
+describe('coerceStats(v1 兼容读与 v2 防崩)', () => {
+  test('v1 数字 models 升格为 count,token 置 0,repeatAsks 空', () => {
+    const v1 = {
+      schema: 1,
+      sessionId: 's', cwd: '/w', title: 't', startedAt: 1, endedAt: 2, durationMs: 1,
+      rounds: 1, coverage: 'full',
+      tokens: { input: 3, output: 4, cacheRead: 0, unknownCalls: 0 },
+      models: { a: 3, b: 1 },
+      tools: {},
+      permissions: { ask: 0, allowed: 0, denied: 0, alwaysAllowed: 0, alwaysDenied: 0, byTool: {} },
+      skills: {}, compactions: 0,
+    };
+    const coerced = coerceStats(v1);
+    expect(coerced?.schema).toBe(2);
+    expect(coerced?.models).toEqual({
+      a: { count: 3, input: 0, output: 0, cacheRead: 0 },
+      b: { count: 1, input: 0, output: 0, cacheRead: 0 },
+    });
+    expect(coerced?.permissions.repeatAsks).toEqual([]);
+  });
+
+  test('v2 原样往返;缺载重字段的 v2 → null(报表不崩)', () => {
+    const v2 = coerceStats({
+      schema: 2,
+      sessionId: 's', cwd: '/w', title: 't', startedAt: 1, endedAt: 2, durationMs: 1,
+      rounds: 1, coverage: 'full',
+      tokens: { input: 3, output: 4, cacheRead: 0, unknownCalls: 0 },
+      models: { m: { count: 1, input: 3, output: 4, cacheRead: 0 } },
+      tools: {},
+      permissions: { ask: 0, allowed: 0, denied: 0, alwaysAllowed: 0, alwaysDenied: 0, byTool: {}, repeatAsks: [] },
+      skills: {}, compactions: 0,
+    });
+    expect(v2?.models.m?.count).toBe(1);
+    expect(coerceStats(null)).toBeNull();
+    expect(coerceStats([1])).toBeNull();
+    expect(coerceStats({ schema: 9 })).toBeNull();
+    // RED(修复 #3):字段残缺的 v2 必须被拒,否则 rollup 崩
+    expect(coerceStats({ schema: 2, sessionId: 'x', cwd: '/w', endedAt: 1 })).toBeNull();
+    expect(
+      coerceStats({
+        schema: 2, sessionId: 'x', cwd: '/w', endedAt: 1,
+        tokens: { input: 1, output: 1, cacheRead: 0, unknownCalls: 0 },
+        permissions: { ask: 0, allowed: 0, denied: 0, alwaysAllowed: 0, alwaysDenied: 0, byTool: {}, repeatAsks: [] },
+        models: {}, tools: {},
+      }),
+    ).toBeNull(); // 缺 durationMs 等数值字段
   });
 });

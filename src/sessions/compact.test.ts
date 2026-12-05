@@ -287,3 +287,22 @@ describe('resolveContextTokens boolean master switch', () => {
       .toMatchObject({ enabled: true });
   });
 });
+
+describe('compressSession usage 透出', () => {
+  test('蒸馏末块 usage_metadata 进返回值', async () => {
+    const usageModel = {
+      stream: async function* (): AsyncGenerator<{ content: string; usage_metadata?: { input_tokens?: number; output_tokens?: number } }> {
+        yield { content: '前情' };
+        yield { content: '提要', usage_metadata: { input_tokens: 7, output_tokens: 3 } };
+      },
+    };
+    const outcome = await compressSession(recordWith(3), usageModel as never, 1);
+    expect(outcome.compressed).toBe(true);
+    expect(outcome.usage).toEqual({ input: 7, output: 3 });
+  });
+
+  test('网关不报用量 → usage 缺省,不造 0', async () => {
+    const outcome = await compressSession(recordWith(3), streamModel(['前情', '提要']), 1);
+    expect(outcome.usage).toBeUndefined();
+  });
+});
