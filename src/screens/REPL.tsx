@@ -86,7 +86,7 @@ import {
   searchSessions,
   type SessionRecord,
 } from '../sessions/store.js';
-import { foldRecord, usageTotals, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
+import { foldRecord, permissionObject, usageTotals, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
 import { listProjectSessions, resolveResumeTarget, splitResumeArgs } from '../sessions/resume.js';
 import { DEFAULT_KEEP_TURNS, compressSession, estimateTokens, parseKeepCount, resolveContextTokens, shouldAutoCompact, transcriptEntries, splitTurns } from '../sessions/compact.js';
 import { walkFiles } from '../agent/tools/fs-utils.js';
@@ -945,7 +945,13 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         const onAbort = () => {
           // Esc while the question is up aborts the turn — that refusal is a
           // permission decision too (n/Esc → denied).
-          eventsRef.current.push({ type: 'permission', name: request.name, decision: 'denied', ts: Date.now() });
+          eventsRef.current.push({
+            type: 'permission',
+            name: request.name,
+            decision: 'denied',
+            ...permissionObject(request.name, request.input),
+            ts: Date.now(),
+          });
           settle(false);
         };
         signal.addEventListener('abort', onAbort);
@@ -1806,7 +1812,6 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     }
 
     if (cmdName === 'resume') {
-      process.stderr.write(`RESUMECMD args=${JSON.stringify(args)}\n`);
       const { target, keepRaw } = splitResumeArgs(args);
       const { keep, error } = parseKeepCount(keepRaw);
       if (error) addHistory({ input: '', output: `⚠ ${error}` });
@@ -2174,7 +2179,13 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       if (ch === 'y' || ch === 'Y' || key.return) {
         const pending = pendingPermissionRef.current;
         if (pending) {
-          eventsRef.current.push({ type: 'permission', name: pending.request.name, decision: 'allowed', ts: Date.now() });
+          eventsRef.current.push({
+            type: 'permission',
+            name: pending.request.name,
+            decision: 'allowed',
+            ...permissionObject(pending.request.name, pending.request.input),
+            ts: Date.now(),
+          });
           pending.resolve(true);
         }
         return;
@@ -2185,7 +2196,13 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         const pending = pendingPermissionRef.current;
         if (pending?.request.alwaysRule) {
           rememberAlways({ name: pending.request.name, input: pending.request.input }, process.cwd(), 'allow');
-          eventsRef.current.push({ type: 'permission', name: pending.request.name, decision: 'alwaysAllowed', ts: Date.now() });
+          eventsRef.current.push({
+            type: 'permission',
+            name: pending.request.name,
+            decision: 'alwaysAllowed',
+            ...permissionObject(pending.request.name, pending.request.input),
+            ts: Date.now(),
+          });
           pending.resolve(true);
         }
         return;
@@ -2193,7 +2210,13 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       if (ch === 'n' || ch === 'N') {
         const pending = pendingPermissionRef.current;
         if (pending) {
-          eventsRef.current.push({ type: 'permission', name: pending.request.name, decision: 'denied', ts: Date.now() });
+          eventsRef.current.push({
+            type: 'permission',
+            name: pending.request.name,
+            decision: 'denied',
+            ...permissionObject(pending.request.name, pending.request.input),
+            ts: Date.now(),
+          });
           pending.resolve(false);
         }
         return;

@@ -17,7 +17,7 @@ import { rememberAlways } from '../agent/permission-rules.js';
 import { buildSystemPrompt, loadProjectContext, withPlanMode } from '../agent/system-prompt.js';
 import { resolveContextTokens } from '../sessions/compact.js';
 import { buildSessionRecord, generateTitle, saveSession, type SessionRecord } from '../sessions/store.js';
-import { foldRecord, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
+import { foldRecord, permissionObject, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
 import {
   RPC_ERRORS,
   RpcError,
@@ -682,6 +682,7 @@ export class AcpSession {
               : choice === 'once'
                 ? 'allowed'
                 : 'denied',
+        ...permissionObject(request.name, request.input),
         ts: Date.now(),
       });
       return choice === 'once' || choice === 'always';

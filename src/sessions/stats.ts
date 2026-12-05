@@ -69,12 +69,32 @@ export interface SessionStats {
   compactions: number;
 }
 
-/** Reads an on-disk stats file: v2 passthrough, v1 upgraded (models keep
- * their counts with zero tokens, repeatAsks empty), anything else null. */
+/** Reads an on-disk stats file: v2 passthrough (load-bearing fields
+ * validated — one malformed file must not sink the report), v1 upgraded
+ * (models keep their counts with zero tokens, repeatAsks empty), anything
+ * else null. */
 export function coerceStats(raw: unknown): SessionStats | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const candidate = raw as Partial<SessionStats> & { schema?: unknown };
-  if (candidate.schema === 2) return raw as SessionStats;
+  if (candidate.schema === 2) {
+    const isRecord = (v: unknown): v is Record<string, unknown> =>
+      v !== null && typeof v === 'object' && !Array.isArray(v);
+    const ok =
+      typeof candidate.sessionId === 'string' &&
+      typeof candidate.cwd === 'string' &&
+      typeof candidate.endedAt === 'number' &&
+      typeof candidate.durationMs === 'number' &&
+      typeof candidate.rounds === 'number' &&
+      (candidate.coverage === 'full' || candidate.coverage === 'partial') &&
+      isRecord(candidate.tokens) &&
+      isRecord(candidate.models) &&
+      isRecord(candidate.tools) &&
+      isRecord(candidate.permissions) &&
+      Array.isArray(candidate.permissions.repeatAsks) &&
+      isRecord(candidate.skills) &&
+      typeof candidate.compactions === 'number';
+    return ok ? (raw as SessionStats) : null;
+  }
   if (candidate.schema !== 1) return null;
   const v1 = raw as Omit<SessionStats, 'schema' | 'models' | 'permissions'> & {
     models: Record<string, number>;
@@ -149,6 +169,18 @@ export function usageTotals(events: SessionEvent[]): {
     totals.cacheRead += event.cacheReadTokens ?? 0;
   }
   return totals;
+}
+
+/** The (name, input)-derived object fields for a permission event — the
+ * sediment signal's grouping key ("asked repeatedly → suggest an always
+ * rule"). Spread at every emission site; absent when the input classifies
+ * to nothing. */
+export function permissionObject(
+  name: string,
+  input: Record<string, unknown> | undefined,
+): { object: string } | Record<string, never> {
+  const object = input !== undefined ? classifyToolObject(name, input) : undefined;
+  return object !== undefined ? { object } : {};
 }
 
 export function foldRecord(record: SessionRecord): SessionStats {

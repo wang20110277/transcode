@@ -263,3 +263,17 @@ describe('/resume 切走前落旧会话统计', () => {
     expect(switchedAway!.rounds).toBe(1);
   });
 });
+
+describe('/resume 切走(空事件)', () => {
+  turnTest('活动会话无事件时切走不写 stats 文件', async () => {
+    const instance = await mount();
+    await submit(instance, '第一轮内容甲');
+    await until(() => frame(instance).includes('[mock]'));
+    await submit(instance, '/new');
+    await until(() => frame(instance).includes('已开始新对话'));
+    // B 从未跑过轮次:切走(resume 回 A)不得写 B 的 stats——只有 A 一份。
+    await submit(instance, '/resume 第一轮内容甲');
+    await until(() => frame(instance).includes('已恢复'));
+    expect(jsonFilesUnder(statsDir)).toHaveLength(1);
+  });
+});
