@@ -46,6 +46,8 @@ export interface AcpSessionNewParams {
 export interface AcpPromptParams {
   sessionId: string;
   prompt: AcpPromptBlock[];
+  /** Per-prompt structured output: a plain JSON Schema object. Validated at the server; the session enforces it on the final message. */
+  outputSchema?: unknown;
 }
 
 export interface AcpSetModelParams {

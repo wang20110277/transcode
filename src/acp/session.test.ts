@@ -246,7 +246,8 @@ describe('forwardEvent 对 tool_progress 与未知类型的安全', () => {
       requestPermission: fakeHost.requestPermission,
     };
     const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
-    const forward = (session as unknown as { forwardEvent(event: never): void }).forwardEvent;
+    const forward = (event: never) =>
+      (session as unknown as { forwardEvent(event: never): void }).forwardEvent(event);
     expect(() =>
       forward({ type: 'tool_progress', name: 'bash', tail: 'x' } as never),
     ).not.toThrow();
@@ -260,7 +261,8 @@ describe('forwardEvent 对 tool_progress 与未知类型的安全', () => {
       requestPermission: fakeHost.requestPermission,
     };
     const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
-    const forward = (session as unknown as { forwardEvent(event: never): void }).forwardEvent;
+    const forward = (event: never) =>
+      (session as unknown as { forwardEvent(event: never): void }).forwardEvent(event);
     expect(() => forward({ type: 'some_future_event' } as never)).not.toThrow();
     expect(updates).toHaveLength(0);
   });
@@ -391,6 +393,238 @@ describe('AcpSession 会话统计', () => {
     } finally {
       resetPermissionMode();
       clearSessionRules();
+    }
+  });
+});
+
+describe('session/prompt outputSchema(方案 A)', () => {
+  const SCHEMA = {
+    type: 'object',
+    properties: { answer: { type: 'string' } },
+    required: ['answer'],
+    additionalProperties: false,
+  };
+
+  function capturingHost(): {
+    host: AcpSessionHost;
+    updates: Array<{ sessionUpdate: string; content?: { text?: string } }>;
+  } {
+    const updates: Array<{ sessionUpdate: string; content?: { text?: string } }> = [];
+    const host: AcpSessionHost = {
+      sendUpdate: (_sessionId, update) => {
+        updates.push(update as unknown as { sessionUpdate: string; content?: { text?: string } });
+      },
+      requestPermission: async () => ({ outcome: { outcome: 'selected', optionId: 'once' } }),
+    };
+    return { host, updates };
+  }
+  const textChunks = (updates: Array<{ sessionUpdate: string; content?: { text?: string } }>): string[] =>
+    updates.filter(u => u.sessionUpdate === 'agent_message_chunk').map(u => u.content?.text ?? '');
+
+  test('MOCK_SCHEMA_OK:围栏合法 JSON 一次过,恰一个文本 chunk(剥围栏交付)', async () => {
+    const { host, updates } = capturingHost();
+    const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+    const r = await session.prompt({
+      sessionId: session.id,
+      prompt: [{ type: 'text', text: 'MOCK_SCHEMA_OK' }],
+      outputSchema: SCHEMA,
+    });
+    expect(r.stopReason).toBe('end_turn');
+    const chunks = textChunks(updates);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toBe('{"answer": "ok"}');
+  });
+
+  test('MOCK_SCHEMA_FENCE_FIRST:修复一次后合规,只发修复后那段;历史三段式', async () => {
+    const { host, updates } = capturingHost();
+    const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+    const r = await session.prompt({
+      sessionId: session.id,
+      prompt: [{ type: 'text', text: 'MOCK_SCHEMA_FENCE_FIRST' }],
+      outputSchema: SCHEMA,
+    });
+    expect(r.stopReason).toBe('end_turn');
+    const chunks = textChunks(updates);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toBe('{"answer": "repaired"}');
+    const messages = (session as unknown as { messages: Array<{ getType(): string; content: unknown }> }).messages;
+    const tail = messages.slice(-3).map(m => ({ type: m.getType(), text: String(m.content) }));
+    expect(tail[0]!.type).toBe('ai');
+    expect(tail[0]!.text).toContain('"answer": 42'); // 无效尝试留史
+    expect(tail[1]!.type).toBe('human');
+    expect(tail[1]!.text).toContain('未通过输出 schema 校验'); // 修复 Human 带 schema
+    expect(tail[1]!.text).toContain('"answer"');
+    expect(tail[2]!.type).toBe('ai');
+    expect(tail[2]!.text).toContain('{"answer": "repaired"}');
+  });
+
+  test('MOCK_SCHEMA_BAD_TWICE:修复仍失败 → refusal + stderr error 行', async () => {
+    const writes: string[] = [];
+    const originalWrite = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: (chunk: unknown) => boolean }).write = (chunk) => {
+      writes.push(String(chunk));
+      return true;
+    };
+    try {
+      const { host, updates } = capturingHost();
+      const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+      const r = await session.prompt({
+        sessionId: session.id,
+        prompt: [{ type: 'text', text: 'MOCK_SCHEMA_BAD_TWICE' }],
+        outputSchema: SCHEMA,
+      });
+      expect(r.stopReason).toBe('refusal');
+      expect(
+        writes.some(line => line.startsWith('error: ') && line.includes('model output failed schema validation')),
+      ).toBe(true);
+      const chunks = textChunks(updates);
+      expect(chunks).toHaveLength(1);
+      expect(chunks[0]).toContain('model output failed schema validation');
+    } finally {
+      (process.stderr as unknown as { write: typeof process.stderr.write }).write = originalWrite;
+    }
+  });
+
+  test('schema 轮中途 cancel:不校验不修复,busy 复位,无文本 chunk', async () => {
+    const { host, updates } = capturingHost();
+    const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+    const p = session.prompt({
+      sessionId: session.id,
+      prompt: [{ type: 'text', text: 'MOCK_SCHEMA_OK' }],
+      outputSchema: SCHEMA,
+    });
+    session.cancel();
+    const r = await p;
+    expect(r.stopReason).toBe('cancelled');
+    expect(textChunks(updates)).toHaveLength(0);
+    const messages = (session as unknown as { messages: Array<{ getType(): string; content: unknown }> }).messages;
+    expect(messages.some(m => m.getType() === 'human' && String(m.content).includes('未通过输出 schema 校验'))).toBe(false);
+    expect((session as unknown as { busy: boolean }).busy).toBe(false);
+  });
+
+  test('无 schema:文本 chunk 照常随流(回归钉)', async () => {
+    const { host, updates } = capturingHost();
+    const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+    const r = await session.prompt({
+      sessionId: session.id,
+      prompt: [{ type: 'text', text: '普通一轮' }],
+    });
+    expect(r.stopReason).toBe('end_turn');
+    expect(textChunks(updates)).toEqual(['[mock] 普通一轮']);
+  });
+});
+
+describe('liveProgress(轮内计数)', () => {
+  test('tool_call/usage 喂计数;轮末复位;第二轮从零;tokens 无则缺省', async () => {
+    const updates: unknown[] = [];
+    const host: AcpSessionHost = {
+      sendUpdate: (_sessionId, update) => {
+        updates.push(update);
+      },
+      requestPermission: async () => ({ outcome: { outcome: 'selected', optionId: 'once' } }),
+    };
+    const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+    const p = session.prompt({
+      sessionId: session.id,
+      prompt: [{ type: 'text', text: 'MOCK_SCHEMA_OK' }],
+      outputSchema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] },
+    });
+    let prog = session.liveProgress();
+    expect(prog.busy).toBe(true);
+    expect(prog.toolCalls).toBe(0);
+    expect(prog.tokens).toBeUndefined();
+    const tap = (event: never) =>
+      (session as unknown as { tapTurnProgress(event: never): void }).tapTurnProgress(event);
+    tap({ type: 'tool_call', toolCallId: 'x', name: 'bash', title: 't', kind: 'execute', input: {} } as never);
+    tap({ type: 'usage', inputTokens: 5, outputTokens: 7 } as never);
+    prog = session.liveProgress();
+    expect(prog.busy).toBe(true);
+    expect(prog.toolCalls).toBe(1);
+    expect(prog.lastTool).toBe('bash');
+    expect(prog.tokens).toEqual({ in: 5, out: 7 });
+    expect(prog.elapsedMs).toBeGreaterThanOrEqual(0);
+    await p;
+    expect(session.liveProgress()).toEqual({ busy: false });
+    const p2 = session.prompt({ sessionId: session.id, prompt: [{ type: 'text', text: '第二轮' }] });
+    prog = session.liveProgress();
+    expect(prog.busy).toBe(true);
+    expect(prog.toolCalls).toBe(0);
+    expect(prog.lastTool).toBeUndefined();
+    expect(prog.tokens).toBeUndefined();
+    await p2;
+  });
+});
+
+describe('修复轮 Important#2/#3(轮跨度与修复 stopReason)', () => {
+  const SCHEMA = {
+    type: 'object',
+    properties: { answer: { type: 'string' } },
+    required: ['answer'],
+    additionalProperties: false,
+  };
+  const probes = <T extends object>(s: T) => s as unknown as { messages: Array<{ getType(): string; content: unknown }> };
+
+  test('取消的 schema 轮不冲出上一轮的旧答案', async () => {
+    const updates: unknown[] = [];
+    const host: AcpSessionHost = {
+      sendUpdate: (_id, update) => {
+        updates.push(update);
+      },
+      requestPermission: async () => ({ outcome: { outcome: 'selected', optionId: 'once' } }),
+    };
+    const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+    // 第一轮不带 schema 但走夹具:历史里留下一条真实 AIMessage(旧答案)
+    await session.prompt({ sessionId: session.id, prompt: [{ type: 'text', text: 'MOCK_SCHEMA_OK' }] });
+    const chunksBefore = updates.filter(u => (u as { sessionUpdate?: string }).sessionUpdate === 'agent_message_chunk').length;
+    const p = session.prompt({
+      sessionId: session.id,
+      prompt: [{ type: 'text', text: 'MOCK_SCHEMA_OK' }],
+      outputSchema: SCHEMA,
+    });
+    session.cancel();
+    const r = await p;
+    expect(r.stopReason).toBe('cancelled');
+    const chunks = updates.filter(u => (u as { sessionUpdate?: string }).sessionUpdate === 'agent_message_chunk') as Array<{ content?: { text?: string } }>;
+    expect(chunks.length).toBe(chunksBefore); // 本轮零新增文本 chunk
+  });
+
+  test('修复轮被取消:报 cancelled,不报 schema 校验失败,不落错误消息', async () => {
+    const writes: string[] = [];
+    const originalWrite = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: (chunk: unknown) => boolean }).write = (chunk) => {
+      writes.push(String(chunk));
+      return true;
+    };
+    try {
+      const updates: unknown[] = [];
+      const host: AcpSessionHost = {
+        sendUpdate: (_id, update) => {
+          updates.push(update);
+        },
+        requestPermission: async () => ({ outcome: { outcome: 'selected', optionId: 'once' } }),
+      };
+      const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+      const p = session.prompt({
+        sessionId: session.id,
+        prompt: [{ type: 'text', text: 'MOCK_SLOW_REPAIR MOCK_SCHEMA_FENCE_FIRST' }],
+        outputSchema: SCHEMA,
+      });
+      // 等修复 Human 落地(确定性窗口:修复轮 sleep 80ms)
+      const deadline = Date.now() + 2000;
+      while (
+        !probes(session).messages.some(m => m.getType() === 'human' && String(m.content).includes('未通过输出 schema 校验')) &&
+        Date.now() < deadline
+      ) {
+        await new Promise(r => setTimeout(r, 5));
+      }
+      session.cancel();
+      const r = await p;
+      expect(r.stopReason).toBe('cancelled');
+      expect(writes.some(line => line.includes('model output failed schema validation'))).toBe(false);
+      const messages = probes(session).messages;
+      expect(messages.some(m => m.getType() === 'ai' && String(m.content).includes('[transcode error]'))).toBe(false);
+    } finally {
+      (process.stderr as unknown as { write: typeof process.stderr.write }).write = originalWrite;
     }
   });
 });

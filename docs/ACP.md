@@ -26,7 +26,8 @@ bun bin/transcode.ts acp
 | `authenticate` | MVP 恒返回 `null`（不要求认证） |
 | `agent/models` | transcode 扩展：免会话返回模型目录 `{models: [{modelId, name}]}`。**线上拉取**已配置 key 通道(GET /models,并行,通道级超时 5s)的真实模型,单通道失败回退 curated/已配模型;无 key 通道不显示;网关多模型全列(`gw1:MODEL` spec)。CLI 等价 `transcode models` |
 | `session/new` | 创建进程内 session，返回 `sessionId` 和模型列表。`params.model` 非法（未知前缀/拼法）直接 `invalidParams`，**不静默回退默认模型**；空白视为未提供 |
-| `session/prompt` | 执行一个 turn，流式发送 `session/update`，最后返回 `stopReason` |
+| `session/prompt` | 执行一个 turn，流式发送 `session/update`，最后返回 `stopReason`。可选 `outputSchema`（JSON Schema 普通对象）开启结构化输出，见下文 |
+| `ping` | transcode 扩展：liveness + 轮内进度快照 `{busy}`；忙时附 `elapsedMs`/`toolCalls`/`lastTool`/`tokens`（本轮口径，逐轮复位；usage 事件缺失则 `tokens` 缺省）。transport 逐行独立派发，**prompt 进行中即可时应答**；多个 session 同时忙时进度反映最近开始的轮。无 capability 广告 |
 | `session/set_model` | 切换后续 turn 使用的模型 |
 | `session/cancel` | 取消当前 turn（也支持作为 notification） |
 | `session/load` / `session/resume` | 进程内命中返回同一 session；否则从 `~/.transcode/sessions` 磁盘恢复（重启后续问），仍无 `-32002` |
@@ -97,6 +98,18 @@ bun bin/transcode.ts acp
 `stopReason` 取值：`end_turn`、`max_turn_requests`、`refusal`、`cancelled`。
 
 同一个 session 同时只处理一个 prompt；并发调用返回 `-32000`。
+
+#### 结构化输出（`outputSchema`）
+
+`session/prompt` 可带 `outputSchema`（JSON Schema 普通对象，非对象/数组 → `invalidParams` + stderr `error:` 行）。语义：
+
+- **agent 循环照常**——中间轮次的工具调用与产出不受约束；schema 只约束最终回复。
+- 支持子集与 MCP 工具 schema 一致（同一转换器）：**根类型** `object`（或带 `properties`/`required`）走转换器子集；根类型为 `array`/`string`/`number`/`integer`/`boolean`/`null` 做原生类型检查；union/`$ref` 等其余根宽松通过（JSON 合法即收，不实际约束）。
+- **流式契约（行为变更）**：schema 轮次的 `agent_message_chunk` 不随流转发；宿主本轮收到**恰好一个**该类更新——校验通过后的最终 JSON（已剥 \`\`\`json 围栏，可直接 `JSON.parse`）。thought/工具/权限类更新照发。
+- 校验失败自动**修复重问一次**（同历史、禁用工具）；修复后仍不合格 → stderr `error: model output failed schema validation`，`stopReason: "refusal"`。
+- 非 `end_turn` 收尾（取消/轮次上限/停滞）不校验不修复：末条 AI 文本原样作一个 chunk 冲出，失败 `stopReason` 即信号。
+- 提示引导非协议保证：依赖模型合规 + 校验兜底，任意 OpenAI 兼容网关可用；不探测网关原生 `response_format` 能力。
+- schema 与修复轮均留在会话历史（`/resume`、宿主重放可见）。
 
 ## 流式事件
 

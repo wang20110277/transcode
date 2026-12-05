@@ -149,9 +149,21 @@ export class AcpServer implements AcpSessionHost {
         const prompt = Array.isArray(params.prompt)
           ? (params.prompt as AcpPromptBlock[])
           : [];
+        // Same explicit-stderr convention as the session/new model check:
+        // protocol errors don't reach the operational-failure path, so the
+        // machine-readable line is written here.
+        const outputSchema = (params as { outputSchema?: unknown }).outputSchema;
+        if (
+          outputSchema !== undefined &&
+          (typeof outputSchema !== 'object' || outputSchema === null || Array.isArray(outputSchema))
+        ) {
+          process.stderr.write('error: invalid outputSchema\n');
+          throw new RpcError(RPC_ERRORS.invalidParams, 'invalid outputSchema (must be a JSON object)');
+        }
         return await this.getSession(sessionId).prompt({
           sessionId,
           prompt,
+          ...(outputSchema !== undefined ? { outputSchema } : {}),
         } satisfies AcpPromptParams);
       }
 
@@ -178,6 +190,25 @@ export class AcpServer implements AcpSessionHost {
           updatedAt: record.updatedAt,
         }));
         return { sessions };
+      }
+
+      // transcode extension: liveness + in-turn progress. The transport
+      // dispatches lines independently, so this answers while a
+      // session/prompt is still running. With several busy sessions the
+      // progress reflects the most recently started turn.
+      case 'ping': {
+        let busiest: AcpSession | undefined;
+        let busiestStart = -1;
+        for (const session of this.sessions.values()) {
+          const progress = session.liveProgress();
+          if (!progress.busy) continue;
+          const started = Date.now() - (progress.elapsedMs ?? 0);
+          if (started >= busiestStart) {
+            busiestStart = started;
+            busiest = session;
+          }
+        }
+        return busiest ? busiest.liveProgress() : { busy: false };
       }
 
       // Closes the live session; the disk record stays loadable. close()
