@@ -160,8 +160,9 @@ REPL 启动时会在后台顺带检查一次更新（默认每次启动都查，
 
 - `"autoUpdate": false` 关闭（默认开启）
 - `"autoUpdate": { "target": "0.12.9" }` 钉住该版本，启动时发现版本不一致就装回它；`target` 缺省是 `"latest"`
+- `"autoUpdate": { "registry": "http://nexus.example:8081/repository/npm-group" }` 显式指定更新源（内网 Nexus 等），检查与安装全部改走该源；也可用环境变量 `TRANSCODE_NPM_REGISTRY` 覆盖。配置即替换——不会再落回官方源，源的同步与正确性由你负责；装到的版本与目标不符会如实报失败、下次启动重试，不会被“升级”成旧版。
 
-检查和安装都走官方 registry（`registry.npmjs.org`）。镜像的元数据和包是分开同步的，刚发布的版本可能查得到却装不到，走镜像会被“升级”成旧版。
+不配置时检查和安装都走官方 registry（`registry.npmjs.org`）。镜像的元数据和包是分开同步的，刚发布的版本可能查得到却装不到——这正是默认钉官方源、配置源必须通过"装到版本 === 目标"校验的原因。
 
 ## 非交互执行
 

@@ -71,11 +71,45 @@ import { loadConfig, normalizeAutoUpdate, saveConfig } from './config.js';
 import { VERSION } from './version.js';
 
 const PKG = '@trans-ai/trans-code';
-// Upgrades must talk to the official registry: mirrors (npmmirror & co)
+// The default registry is the official one: mirrors (npmmirror & co)
 // sync metadata and tarballs independently, so a just-released version
 // can be visible to `view` but not installable, silently "upgrading"
-// to the stale version.
+// to the stale version. An explicitly configured source accepts that
+// trade-off; the version===target check after install guards it.
 const OFFICIAL = 'https://registry.npmjs.org';
+
+export type ResolvedUpdateRegistry =
+  | { ok: true; registry: string; origin: 'env' | 'config' | 'official' }
+  | { ok: false; origin: 'env' | 'config'; value: string };
+
+/**
+ * Which npm registry the updater talks to. Explicit replacement, never a
+ * silent fallback: the chosen source (env over config over OFFICIAL) is the
+ * only registry used — an intranet machine that configures Nexus must not
+ * quietly keep hammering npmjs.org. An invalid value fails loudly instead
+ * of falling through: a mistyped source that silently reverted to the
+ * official registry is exactly the failure this config exists to fix.
+ * BARE_WORD is the Windows shell boundary — a value that fails it is
+ * refused, never escaped.
+ */
+export function resolveUpdateRegistry(
+  env: string | undefined,
+  configured: string | undefined,
+): ResolvedUpdateRegistry {
+  const envSet = env !== undefined && env.trim() !== '' ? env : undefined;
+  const configSet = configured !== undefined && configured.trim() !== '' ? configured : undefined;
+  if (envSet !== undefined) {
+    return BARE_WORD.test(envSet)
+      ? { ok: true, registry: envSet, origin: 'env' }
+      : { ok: false, origin: 'env', value: envSet };
+  }
+  if (configSet !== undefined) {
+    return BARE_WORD.test(configSet)
+      ? { ok: true, registry: configSet, origin: 'config' }
+      : { ok: false, origin: 'config', value: configSet };
+  }
+  return { ok: true, registry: OFFICIAL, origin: 'official' };
+}
 
 /**
  * Default 0 = check the registry on every launch (a dist-tags query is a few
@@ -374,6 +408,24 @@ export function startAutoUpdate(): void {
         return;
       }
 
+      // An explicit registry (env > config) replaces the official one; an
+      // invalid value stops here — loudly for a config its user set on
+      // purpose, and before any subprocess is spent.
+      const registryRes = resolveUpdateRegistry(
+        process.env.TRANSCODE_NPM_REGISTRY,
+        auto.registry,
+      );
+      if (!registryRes.ok) {
+        emitUpdateMessage(`⟳ 自动更新未执行：更新源配置无效（${registryRes.value}）`);
+        if (debug) {
+          process.stderr.write(
+            `[transcode] auto-update: invalid update registry (${registryRes.origin}): ${registryRes.value}\n`,
+          );
+        }
+        return;
+      }
+      const registry = registryRes.registry;
+
       const root = (await shQuiet('npm', ['root', '-g'])).stdout.trim();
       const entry = realpathSync(fileURLToPath(import.meta.url));
       if (isDevInstall(entry, root)) {
@@ -381,7 +433,7 @@ export function startAutoUpdate(): void {
         return;
       }
 
-      const latest = auto.target === 'latest' ? await latestVersion(true) : auto.target;
+      const latest = auto.target === 'latest' ? await latestVersion(registry, true) : auto.target;
       const plan = planAutoUpdate({
         current: VERSION,
         latest,
@@ -410,11 +462,26 @@ export function startAutoUpdate(): void {
       try {
         emitUpdateMessage(`⟳ 正在后台更新 v${VERSION} → v${plan.to}…（期间请勿手动升级）`);
         // Install, verify, and — because npm can exit 0 over a broken tree
-        // (or lose a race against a foreign npm -g) — repair once.
+        // (or lose a race against a foreign npm -g) — repair once. A
+        // configured registry adds the mirror hazard: `view` metadata and
+        // the tarball it serves can disagree, so a runnable install whose
+        // version is NOT the target is a mismatch — reported honestly,
+        // retried next startup, never "upgraded" to.
         let installed: string | null = null;
-        for (let attempt = 0; attempt < 2 && !installed; attempt++) {
-          const install = await shQuiet('npm', ['i', '-g', plan.spec, `--registry=${OFFICIAL}`]);
-          if (install.code === 0) installed = verifyInstallUnder(root);
+        let mismatch: string | null = null;
+        for (let attempt = 0; attempt < 2 && !installed && !mismatch; attempt++) {
+          const install = await shQuiet('npm', ['i', '-g', plan.spec, `--registry=${registry}`]);
+          if (install.code === 0) {
+            const verified = verifyInstallUnder(root);
+            if (verified !== null && verified !== plan.to) mismatch = verified;
+            else installed = verified;
+          }
+        }
+        if (mismatch !== null) {
+          emitUpdateMessage(
+            `⟳ 自动更新 v${plan.to} 未完成：更新源装到的是 v${mismatch}（源可能未同步），下次启动会自动重试`,
+          );
+          return;
         }
         if (!installed) {
           if (debug) process.stderr.write('[transcode] auto-update: install unverifiable\n');
@@ -486,10 +553,10 @@ async function npmRoot(): Promise<string> {
   return r.stdout.trim();
 }
 
-async function latestVersion(quiet = false): Promise<string | null> {
+async function latestVersion(registry: string, quiet = false): Promise<string | null> {
   const run = quiet
-    ? shQuiet('npm', ['view', `${PKG}@latest`, 'version', `--registry=${OFFICIAL}`])
-    : sh('npm', ['view', `${PKG}@latest`, 'version', `--registry=${OFFICIAL}`]);
+    ? shQuiet('npm', ['view', `${PKG}@latest`, 'version', `--registry=${registry}`])
+    : sh('npm', ['view', `${PKG}@latest`, 'version', `--registry=${registry}`]);
   const r = await run;
   if (r.code !== 0) return null;
   const v = r.stdout.trim();
@@ -499,14 +566,32 @@ async function latestVersion(quiet = false): Promise<string | null> {
 /**
  * Install `spec`, verify, and repair once — shared by the interactive
  * upgrade paths. Reports honestly: prints the verified version on success,
- * or sets exitCode 1 with a manual repair hint. The caller must hold the
- * update lock.
+ * or sets exitCode 1 with a manual repair hint (or with the mirror
+ * mismatch: a runnable install whose version is not `to`). The caller must
+ * hold the update lock.
  */
-async function installInteractiveVerified(root: string, spec: string): Promise<void> {
+async function installInteractiveVerified(
+  root: string,
+  spec: string,
+  registry: string,
+  to: string,
+): Promise<void> {
   let installed: string | null = null;
-  for (let attempt = 0; attempt < 2 && !installed; attempt++) {
-    const code = await shInherit('npm', ['i', '-g', spec, `--registry=${OFFICIAL}`]);
-    if (code === 0) installed = verifyInstallUnder(root);
+  let mismatch: string | null = null;
+  for (let attempt = 0; attempt < 2 && !installed && !mismatch; attempt++) {
+    const code = await shInherit('npm', ['i', '-g', spec, `--registry=${registry}`]);
+    if (code === 0) {
+      const verified = verifyInstallUnder(root);
+      if (verified !== null && verified !== to) mismatch = verified;
+      else installed = verified;
+    }
+  }
+  if (mismatch !== null) {
+    process.stderr.write(
+      `[transcode] the update registry served v${mismatch}, expected v${to} — it may not be synced yet; retry later.\n`,
+    );
+    process.exitCode = 1;
+    return;
   }
   if (installed) {
     process.stdout.write(`Upgraded to v${installed}. Restart transcode if it is running.\n`);
@@ -522,6 +607,21 @@ async function installInteractiveVerified(root: string, spec: string): Promise<v
 }
 
 export async function runUpgrade(target?: string): Promise<void> {
+  // Before anything else — a bad registry source must refuse loudly with
+  // zero subprocesses spent, not banner first and die at the check.
+  const registryRes = resolveUpdateRegistry(
+    process.env.TRANSCODE_NPM_REGISTRY,
+    normalizeAutoUpdate(loadConfig().autoUpdate).registry,
+  );
+  if (!registryRes.ok) {
+    process.stderr.write(
+      `[transcode] invalid update registry (${registryRes.origin === 'env' ? 'TRANSCODE_NPM_REGISTRY' : 'autoUpdate.registry'}): ${registryRes.value}\n`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+  const registry = registryRes.registry;
+
   if (target) {
     process.stdout.write(`transcode v${VERSION} — upgrading to ${target}…\n`);
   } else {
@@ -552,7 +652,7 @@ export async function runUpgrade(target?: string): Promise<void> {
   if (target) {
     to = target;
   } else {
-    const latest = await latestVersion();
+    const latest = await latestVersion(registry);
     if (!latest) {
       process.stderr.write(
         '[transcode] could not reach the npm registry to check the latest version.\n',
@@ -589,7 +689,7 @@ export async function runUpgrade(target?: string): Promise<void> {
       process.stdout.write(`Upgraded to v${already}. Restart transcode if it is running.\n`);
       return;
     }
-    await installInteractiveVerified(root, `${PKG}@${to}`);
+    await installInteractiveVerified(root, `${PKG}@${to}`, registry, to);
   } finally {
     releaseUpdateLock();
   }

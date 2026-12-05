@@ -40,6 +40,8 @@ export interface AutoUpdateConfig {
   target?: string;
   /** Epoch ms of the last registry check; internal throttle cache. */
   lastCheck?: number;
+  /** npm registry to check/install against (replaces the official one); validity is the updater's call. */
+  registry?: string;
 }
 
 /** Normalized form used by the updater. */
@@ -47,12 +49,15 @@ export interface NormalizedAutoUpdate {
   enabled: boolean;
   target: string;
   lastCheck: number;
+  /** Non-empty string or undefined — never validated here (a bad config must not break startup). */
+  registry: string | undefined;
 }
 
 const DEFAULT_AUTO_UPDATE: NormalizedAutoUpdate = {
   enabled: true,
   target: 'latest',
   lastCheck: 0,
+  registry: undefined,
 };
 
 /**
@@ -70,6 +75,7 @@ export function normalizeAutoUpdate(raw: unknown): NormalizedAutoUpdate {
     enabled: typeof obj.enabled === 'boolean' ? obj.enabled : true,
     target: typeof obj.target === 'string' && obj.target ? obj.target : 'latest',
     lastCheck: typeof obj.lastCheck === 'number' ? obj.lastCheck : 0,
+    registry: typeof obj.registry === 'string' && obj.registry ? obj.registry : undefined,
   };
 }
 
