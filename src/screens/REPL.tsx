@@ -99,7 +99,7 @@ import {
 } from './slash-completion.js';
 import { resolveSubmitInput } from './submit.js';
 import { submitSearchApiKey } from './search-setup.js';
-import { reduceQueue, shouldResumeQueue, type QueueAction } from './input-queue.js';
+import { reduceQueue, shouldResumeQueue, type QueueAction, type QueueItem } from './input-queue.js';
 import { createStreamThrottler } from './stream-throttle.js';
 import { historyRule } from './history-rule.js';
 import { listWindow } from './list-window.js';
@@ -436,15 +436,17 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // Busy-input queue: prompts typed while the agent works. Natural turn end
   // auto-continues the head; cancel/error freezes (manual Enter resumes);
   // Esc at idle clears. Ref mirror avoids stale closures in runChat's finally.
-  const [inputQueue, setInputQueue] = useState<string[]>([]);
-  const inputQueueRef = useRef<string[]>([]);
+  const [inputQueue, setInputQueue] = useState<QueueItem[]>([]);
+  const inputQueueRef = useRef<QueueItem[]>([]);
   const applyQueue = useCallback((action: QueueAction) => {
     const next = reduceQueue(inputQueueRef.current, action);
     inputQueueRef.current = next.queue;
     setInputQueue(next.queue);
     return next;
   }, []);
-  const handleSubmitRef = useRef<(raw: string, fromQueue?: boolean) => Promise<void>>(async () => {});
+  const handleSubmitRef = useRef<
+    (raw: string, fromQueue?: boolean, slashCounted?: boolean) => Promise<void>
+  >(async () => {});
 
   // ---- chat state ----
   const [busy, setBusy] = useState(false);
@@ -984,8 +986,15 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       if (busyRef.current) {
         // Queue the DISPLAY form: pasted turns hold only their token, and
         // a queued /skill re-enters handleSubmit as "/name args" to be
-        // re-resolved fresh (not its expanded 16k body).
-        applyQueue({ type: 'enqueue', text: display ?? text });
+        // re-resolved fresh (not its expanded 16k body). A slash-form
+        // display was already recorded at handleSubmit entry — mark it so
+        // the replay does not count the dispatch twice (#61).
+        const queuedForm = display ?? text;
+        applyQueue({
+          type: 'enqueue',
+          text: queuedForm,
+          slashCounted: queuedForm.startsWith('/'),
+        });
         return;
       }
       // Paste tokens expand HERE — the one place a submit's text actually
@@ -1251,7 +1260,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         // next queued prompt; cancel and error freeze it (Enter resumes).
         const queued = applyQueue(endedNaturally ? { type: 'turnEnded' } : { type: 'frozen' });
         if (endedNaturally && queued.submit) {
-          void handleSubmitRef.current(queued.submit, true);
+          void handleSubmitRef.current(queued.submit.text, true, queued.submit.slashCounted);
         }
       }
     },
@@ -1502,10 +1511,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   const maybeContinueQueue = (fromQueue: boolean) => {
     if (!fromQueue || phaseRef.current !== 'idle') return;
     const next = applyQueue({ type: 'submitNext' });
-    if (next.submit) void handleSubmitRef.current(next.submit, true);
+    if (next.submit) {
+      void handleSubmitRef.current(next.submit.text, true, next.submit.slashCounted);
+    }
   };
 
-  const handleSubmit = useCallback(async (raw: string, fromQueue = false) => {
+  const handleSubmit = useCallback(async (raw: string, fromQueue = false, slashCounted = false) => {
     // Bare Enter is a no-op except at the apikey prompt, where it means
     // "reuse the saved key" (the prompt's 回车沿用 hint).
     const trimmed = resolveSubmitInput(phase, raw);
@@ -1596,8 +1607,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     // A slash dispatch is a user-invoked command: record it up front, before
     // any branch runs — the early-return builtins below (/models, /new,
     // /sessions, /compact …) never reach the findCommand chain further down.
-    // The exit flush folds it into the stats file.
-    if (trimmed.startsWith('/')) {
+    // The exit flush folds it into the stats file. A busy-guard re-queued
+    // dispatch (slashCounted) was recorded at its original submit — the
+    // replay must not count it twice (#61).
+    if (trimmed.startsWith('/') && !slashCounted) {
       eventsRef.current.push({ type: 'slash', name: cmdName, ts: Date.now() });
     }
 
@@ -1956,7 +1969,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     commitInput('');
     setHistoryIndex(-1);
     setSavedInput('');
-  }, [exit, ctx, phase, handleApiKey, addHistory, enterModelSelect, commitInput, dragFlush, runChat, startNewConversation, bannerEntry]);
+  // customCmds/skillCmds (#39): the shadow note reads them live. Today the
+  // per-render bannerEntry identity churn re-creates this callback anyway,
+  // which masked the missing deps — declare them so the freshness is
+  // intentional, not accidental.
+  }, [exit, ctx, phase, handleApiKey, addHistory, enterModelSelect, commitInput, dragFlush, runChat, startNewConversation, bannerEntry, customCmds, skillCmds]);
   // Late-bound so runChat's finally can auto-continue queued prompts.
   // Written during RENDER, not in an effect: the finally may fire in the
   // same commit's aftermath, and an effect-run assignment would leave a
@@ -2498,7 +2515,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       }
       if (shouldResumeQueue(phase, inputRef.current, inputQueueRef.current.length)) {
         const next = applyQueue({ type: 'submitNext' });
-        if (next.submit) void handleSubmit(next.submit, true);
+        if (next.submit) void handleSubmit(next.submit.text, true, next.submit.slashCounted);
         return;
       }
       handleSubmit(inputRef.current);
@@ -3000,8 +3017,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         <Box flexDirection="column">
           {inputQueue.length > 0 && (
             <Box flexDirection="column" marginLeft={2}>
-              {inputQueue.map((text, i) => (
-                <Text key={i} color="gray" dimColor>⏎ {queuePreview(text)}</Text>
+              {inputQueue.map((item, i) => (
+                <Text key={i} color="gray" dimColor>⏎ {queuePreview(item.text)}</Text>
               ))}
               {!busy && phase === 'idle' && (
                 <Text color="gray" dimColor>(queued {inputQueue.length} — Enter 续发,Esc 清空)</Text>
