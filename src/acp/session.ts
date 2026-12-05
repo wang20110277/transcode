@@ -23,6 +23,12 @@ import {
   RpcError,
 } from './transport.js';
 import { acpPermissionOptions, permissionChoice } from './permissions.js';
+import {
+  repairHumanMessage,
+  schemaSystemSection,
+  stripJsonFences,
+  validateStructuredOutput,
+} from './structured-output.js';
 import type {
   AcpModelInfo,
   AcpPermissionRequest,
@@ -89,12 +95,38 @@ function promptText(prompt: AcpPromptBlock[]): string {
     .trim();
 }
 
+/** Text content of the last AI message ('' when none or tool-call-only) —
+ * the structured-output final answer, if there is one. */
+function lastAiText(messages: BaseMessage[]): string {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!;
+    if (message.getType() !== 'ai') continue;
+    const content = message.content;
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+      return content
+        .filter(
+          (block): block is { type: 'text'; text: string } =>
+            typeof block === 'object' && block !== null && (block as { type?: string }).type === 'text',
+        )
+        .map(block => block.text)
+        .join('');
+    }
+    return '';
+  }
+  return '';
+}
+
 export class AcpSession {
   /** Fresh sessions get ses_<uuid>; fromRecord keeps the disk id. */
   id = `ses_${randomUUID()}`;
   readonly messages: BaseMessage[] = [];
   private busy = false;
   private abortController?: AbortController;
+  /** The active turn's outputSchema — set for schema turns only. Gates text forwarding and end-of-turn validation. */
+  private turnSchema?: object;
+  /** Wall-clock start of the current turn (ping progress). */
+  private turnStartedAt?: number;
   private modelSpec: string;
   /** Shared across prompts: shell cwd persistence and read-file tracking. */
   private readonly toolSession: ToolSession;
@@ -327,6 +359,12 @@ export class AcpSession {
     this.busy = true;
     this.abortController = new AbortController();
     const signal = this.abortController.signal;
+    const outputSchema =
+      typeof params.outputSchema === 'object' && params.outputSchema !== null && !Array.isArray(params.outputSchema)
+        ? (params.outputSchema as Record<string, unknown>)
+        : undefined;
+    this.turnSchema = outputSchema;
+    this.turnStartedAt = Date.now();
 
     try {
       const provider =
@@ -340,7 +378,9 @@ export class AcpSession {
       // The loop keeps whatever system message leads the history, so the
       // turn's variant (plan mode appends its instruction) is the one placed
       // here. It is rebuilt every prompt, so it follows mode changes.
-      const systemPrompt = planMode ? withPlanMode(basePrompt) : basePrompt;
+      const systemPrompt =
+        (planMode ? withPlanMode(basePrompt) : basePrompt) +
+        (outputSchema ? `\n\n${schemaSystemSection(outputSchema)}` : '');
       if (this.messages[0]?.getType() === 'system') {
         this.messages[0] = new SystemMessage(systemPrompt);
       } else {
@@ -350,7 +390,7 @@ export class AcpSession {
       this.messages.push(new HumanMessage(text));
 
       const budget = resolveContextTokens(this.modelSpec);
-      const result = await runAgentLoop({
+      const loopOptions = {
         model: provider?.model,
         modelSpec: this.modelSpec,
         cwd: this.cwd,
@@ -362,12 +402,56 @@ export class AcpSession {
         ...(budget.enabled && budget.tokens > 0 ? { contextTokens: budget.tokens } : {}),
         signal,
         toolSession: this.toolSession,
-        onEvent: (event) => this.forwardEvent(event),
-        requestPermission: (request) => this.askPermission(request, signal),
-      });
+        onEvent: (event: AgentEvent) => this.forwardEvent(event),
+        requestPermission: (request: PermissionRequest) => this.askPermission(request, signal),
+      };
+      const result = await runAgentLoop(loopOptions);
       // The finished round's events join the session log before the finally
       // persists, so the record on disk carries them for session/load.
       this.events.push(...result.events);
+
+      if (this.turnSchema !== undefined) {
+        if (result.stopReason === 'end_turn') {
+          let finalText = lastAiText(this.messages);
+          let check = validateStructuredOutput(finalText, this.turnSchema);
+          if (!check.ok) {
+            // One repair round: same history, tools off — the ask is
+            // terminal ("only reply the corrected JSON").
+            this.messages.push(new HumanMessage(repairHumanMessage(check.error, this.turnSchema)));
+            const repair = await runAgentLoop({ ...loopOptions, tools: [] });
+            this.events.push(...repair.events);
+            finalText = lastAiText(this.messages);
+            check = validateStructuredOutput(finalText, this.turnSchema);
+          }
+          if (!check.ok) {
+            process.stderr.write('error: model output failed schema validation\n');
+            const errorText = '[transcode error] model output failed schema validation';
+            this.messages.push(new AIMessage({ content: errorText }));
+            this.host.sendUpdate(this.id, {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: `\n${errorText}\n` },
+            });
+            return { stopReason: 'refusal' };
+          }
+          // The single delivered chunk is the fence-stripped JSON — the
+          // same normalization validation applied, so a host can
+          // JSON.parse it verbatim.
+          this.host.sendUpdate(this.id, {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: stripJsonFences(finalText) },
+          });
+        } else {
+          // Non-end_turn outcomes are not answers: flush the last AI text
+          // as-is (one chunk) and let the failure stopReason speak.
+          const finalText = lastAiText(this.messages);
+          if (finalText.trim() !== '') {
+            this.host.sendUpdate(this.id, {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: finalText },
+            });
+          }
+        }
+      }
 
       this.trimHistory();
       return { stopReason: ACP_STOP_REASON[result.stopReason] };
@@ -392,6 +476,7 @@ export class AcpSession {
       this.finalizeRound();
       this.busy = false;
       this.abortController = undefined;
+      this.turnSchema = undefined;
     }
   }
 
@@ -413,6 +498,14 @@ export class AcpSession {
   private forwardEvent(event: AgentEvent): void {
     // Live bash output has no protocol counterpart (yet) — UI-local only.
     if (event.type === 'tool_progress') return;
+
+    // Schema turns hold ALL streamed text (and the max-turns notice) back:
+    // the host receives exactly one agent_message_chunk — the validated
+    // final JSON, delivered by prompt() after the turn settles. Thoughts,
+    // tool, and permission updates keep flowing.
+    if (this.turnSchema !== undefined && (event.type === 'text' || event.type === 'max_turns_reached')) {
+      return;
+    }
 
     if (event.type === 'text') {
       this.host.sendUpdate(this.id, {

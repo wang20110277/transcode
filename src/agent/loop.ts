@@ -302,6 +302,31 @@ async function runMockTurn(
     return 'end_turn';
   }
 
+  if (prompt.includes('MOCK_SCHEMA') || prompt.includes('未通过输出 schema 校验')) {
+    // Mirrors the real path's pre-model abort check so cancel semantics
+    // stay testable through the fixture.
+    if (options.signal?.aborted) return 'cancelled';
+    // Structured-output fixtures (2026-12-05-transonce-structured-ping):
+    // the marker rides the prompt; a repair round is recognized by the
+    // pinned copy in its human message, and BAD_TWICE by the marker still
+    // present in the history. The reply is pushed as a real AIMessage so
+    // the session's final-message validation has one to read.
+    const badTwice = options.messages.some(
+      m => m.getType() === 'human' && textFromContent(m.content).includes('MOCK_SCHEMA_BAD_TWICE'),
+    );
+    const isRepair = prompt.includes('未通过输出 schema 校验');
+    const reply = badTwice
+      ? '```json\n{"answer": 42}\n```'
+      : isRepair
+        ? '{"answer": "repaired"}'
+        : prompt.includes('MOCK_SCHEMA_FENCE_FIRST')
+          ? '```json\n{"answer": 42}\n```'
+          : '```json\n{"answer": "ok"}\n```';
+    await options.onEvent({ type: 'text', text: reply });
+    options.messages.push(new AIMessage({ content: reply }));
+    return 'end_turn';
+  }
+
   await options.onEvent({ type: 'text', text: `[mock] ${prompt}` });
   return 'end_turn';
 }

@@ -246,7 +246,8 @@ describe('forwardEvent 对 tool_progress 与未知类型的安全', () => {
       requestPermission: fakeHost.requestPermission,
     };
     const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
-    const forward = (session as unknown as { forwardEvent(event: never): void }).forwardEvent;
+    const forward = (event: never) =>
+      (session as unknown as { forwardEvent(event: never): void }).forwardEvent(event);
     expect(() =>
       forward({ type: 'tool_progress', name: 'bash', tail: 'x' } as never),
     ).not.toThrow();
@@ -260,7 +261,8 @@ describe('forwardEvent 对 tool_progress 与未知类型的安全', () => {
       requestPermission: fakeHost.requestPermission,
     };
     const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
-    const forward = (session as unknown as { forwardEvent(event: never): void }).forwardEvent;
+    const forward = (event: never) =>
+      (session as unknown as { forwardEvent(event: never): void }).forwardEvent(event);
     expect(() => forward({ type: 'some_future_event' } as never)).not.toThrow();
     expect(updates).toHaveLength(0);
   });
@@ -392,5 +394,122 @@ describe('AcpSession 会话统计', () => {
       resetPermissionMode();
       clearSessionRules();
     }
+  });
+});
+
+describe('session/prompt outputSchema(方案 A)', () => {
+  const SCHEMA = {
+    type: 'object',
+    properties: { answer: { type: 'string' } },
+    required: ['answer'],
+    additionalProperties: false,
+  };
+
+  function capturingHost(): {
+    host: AcpSessionHost;
+    updates: Array<{ sessionUpdate: string; content?: { text?: string } }>;
+  } {
+    const updates: Array<{ sessionUpdate: string; content?: { text?: string } }> = [];
+    const host: AcpSessionHost = {
+      sendUpdate: (_sessionId, update) => {
+        updates.push(update as unknown as { sessionUpdate: string; content?: { text?: string } });
+      },
+      requestPermission: async () => ({ outcome: { outcome: 'selected', optionId: 'once' } }),
+    };
+    return { host, updates };
+  }
+  const textChunks = (updates: Array<{ sessionUpdate: string; content?: { text?: string } }>): string[] =>
+    updates.filter(u => u.sessionUpdate === 'agent_message_chunk').map(u => u.content?.text ?? '');
+
+  test('MOCK_SCHEMA_OK:围栏合法 JSON 一次过,恰一个文本 chunk(剥围栏交付)', async () => {
+    const { host, updates } = capturingHost();
+    const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+    const r = await session.prompt({
+      sessionId: session.id,
+      prompt: [{ type: 'text', text: 'MOCK_SCHEMA_OK' }],
+      outputSchema: SCHEMA,
+    });
+    expect(r.stopReason).toBe('end_turn');
+    const chunks = textChunks(updates);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toBe('{"answer": "ok"}');
+  });
+
+  test('MOCK_SCHEMA_FENCE_FIRST:修复一次后合规,只发修复后那段;历史三段式', async () => {
+    const { host, updates } = capturingHost();
+    const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+    const r = await session.prompt({
+      sessionId: session.id,
+      prompt: [{ type: 'text', text: 'MOCK_SCHEMA_FENCE_FIRST' }],
+      outputSchema: SCHEMA,
+    });
+    expect(r.stopReason).toBe('end_turn');
+    const chunks = textChunks(updates);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toBe('{"answer": "repaired"}');
+    const messages = (session as unknown as { messages: Array<{ getType(): string; content: unknown }> }).messages;
+    const tail = messages.slice(-3).map(m => ({ type: m.getType(), text: String(m.content) }));
+    expect(tail[0]!.type).toBe('ai');
+    expect(tail[0]!.text).toContain('"answer": 42'); // 无效尝试留史
+    expect(tail[1]!.type).toBe('human');
+    expect(tail[1]!.text).toContain('未通过输出 schema 校验'); // 修复 Human 带 schema
+    expect(tail[1]!.text).toContain('"answer"');
+    expect(tail[2]!.type).toBe('ai');
+    expect(tail[2]!.text).toContain('{"answer": "repaired"}');
+  });
+
+  test('MOCK_SCHEMA_BAD_TWICE:修复仍失败 → refusal + stderr error 行', async () => {
+    const writes: string[] = [];
+    const originalWrite = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: (chunk: unknown) => boolean }).write = (chunk) => {
+      writes.push(String(chunk));
+      return true;
+    };
+    try {
+      const { host, updates } = capturingHost();
+      const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+      const r = await session.prompt({
+        sessionId: session.id,
+        prompt: [{ type: 'text', text: 'MOCK_SCHEMA_BAD_TWICE' }],
+        outputSchema: SCHEMA,
+      });
+      expect(r.stopReason).toBe('refusal');
+      expect(
+        writes.some(line => line.startsWith('error: ') && line.includes('model output failed schema validation')),
+      ).toBe(true);
+      const chunks = textChunks(updates);
+      expect(chunks).toHaveLength(1);
+      expect(chunks[0]).toContain('model output failed schema validation');
+    } finally {
+      (process.stderr as unknown as { write: typeof process.stderr.write }).write = originalWrite;
+    }
+  });
+
+  test('schema 轮中途 cancel:不校验不修复,busy 复位,无文本 chunk', async () => {
+    const { host, updates } = capturingHost();
+    const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+    const p = session.prompt({
+      sessionId: session.id,
+      prompt: [{ type: 'text', text: 'MOCK_SCHEMA_OK' }],
+      outputSchema: SCHEMA,
+    });
+    session.cancel();
+    const r = await p;
+    expect(r.stopReason).toBe('cancelled');
+    expect(textChunks(updates)).toHaveLength(0);
+    const messages = (session as unknown as { messages: Array<{ getType(): string; content: unknown }> }).messages;
+    expect(messages.some(m => m.getType() === 'human' && String(m.content).includes('未通过输出 schema 校验'))).toBe(false);
+    expect((session as unknown as { busy: boolean }).busy).toBe(false);
+  });
+
+  test('无 schema:文本 chunk 照常随流(回归钉)', async () => {
+    const { host, updates } = capturingHost();
+    const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+    const r = await session.prompt({
+      sessionId: session.id,
+      prompt: [{ type: 'text', text: '普通一轮' }],
+    });
+    expect(r.stopReason).toBe('end_turn');
+    expect(textChunks(updates)).toEqual(['[mock] 普通一轮']);
   });
 });
