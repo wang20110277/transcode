@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { encodeRelPath, readTurnMeta, turnDir } from './store.js';
-import { TurnSnapshot, applyUndo, type GitOps } from './engine.js';
+import { GIT_STATUS_GAP, TurnSnapshot, applyUndo, type GitOps } from './engine.js';
 
 const execFileAsync = promisify(execFile);
 const sha256Hex = (data: string | Buffer): string => createHash('sha256').update(data).digest('hex');
@@ -188,7 +188,7 @@ describe('TurnSnapshot git 层', () => {
     writeFileSync(path.join(work, 'v.txt'), 'V'); // bash 新建,post-status 盲区
     await snap.seal();
     const meta = readTurnMeta('g', 6)!;
-    expect(meta.uncovered).toContain('(git 状态不可用)');
+    expect(meta.uncovered).toContain(GIT_STATUS_GAP);
   });
 
   test('#68 跨轮去重:与上轮 seal 哈希相同的脏文件硬链不重拷(同 inode)', async () => {
@@ -249,7 +249,7 @@ describe('TurnSnapshot git 层', () => {
     await t.ensureGitBaseline();
     await t.seal();
     expect(existsSync(turnDir('gap', 1))).toBe(true);
-    expect(readTurnMeta('gap', 1)!.uncovered).toContain('(git 状态不可用)');
+    expect(readTurnMeta('gap', 1)!.uncovered).toContain(GIT_STATUS_GAP);
   });
 
   test('真仓库集成:基线→改→删→seal,快照是轮前字节', async () => {

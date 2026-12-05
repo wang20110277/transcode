@@ -120,6 +120,8 @@ export class TurnSnapshot {
   /** Untracked paths at baseline: the diff base for bash-created files. */
   private readonly baselineUntracked = new Set<string>();
   private gitRoot: string | null = null;
+  /** #68 评审:上轮 meta.files 的值集合,懒建一次,免每文件 O(M) 线扫。 */
+  private prevFiles?: Set<string>;
   /** realpath of root/gitRoot, resolved ONCE — porcelain rows used to
    * realpathSync both per entry (#53); neither path changes mid-turn. */
   private rootReal: string | null = null;
@@ -302,7 +304,14 @@ export class TurnSnapshot {
       copyFileSync(abs, dest); // preserves mode, binary-safe
       this.copiedBytes += size;
       this.meta.files[encodeRelPath(rel)] = rel;
-      if (currentHash) this.recordBaselineHash(rel, currentHash);
+      // #68 评审:记录目标侧哈希——基线窗口内外部改写会让快照持有中间态
+      // 字节,按源侧哈希记账会把错字节传播给后续轮的去重;按实际落盘字节
+      // 记,不匹配的下一轮自然回退真拷贝。
+      try {
+        this.recordBaselineHash(rel, sha256Hex(readFileSync(dest)));
+      } catch {
+        /* hash 失败只是失去去重资格 */
+      }
       this.persist();
       return;
     }
@@ -333,13 +342,22 @@ export class TurnSnapshot {
       return false;
     }
     if (!prevMeta?.touchedBefore) return false; // older meta: no baseline hashes
-    if (!Object.values(prevMeta.files).includes(rel)) return false;
+    this.prevFiles ??= new Set(Object.values(prevMeta.files));
+    if (!this.prevFiles.has(rel)) return false;
     if (prevMeta.touchedBefore[rel] !== currentHash) return false;
     const encoded = encodeRelPath(rel);
+    // #68 评审:内容同但 chmod 过的文件不能链——旧链带旧权限位,/undo 会把
+    // 权限位漂移静默回滚(copyFileSync 每轮拍当前权限位)。
+    const prevFile = path.join(turnDir(this.sessionId, prevNo), 'files', encoded);
+    try {
+      if (statSync(prevFile).mode !== statSync(abs).mode) return false;
+    } catch {
+      return false;
+    }
     const dest = path.join(turnDir(this.sessionId, this.turnNo), 'files', encoded);
     try {
       mkdirSync(path.dirname(dest), { recursive: true });
-      linkSync(path.join(turnDir(this.sessionId, prevNo), 'files', encoded), dest);
+      linkSync(prevFile, dest);
     } catch {
       return false; // prev gone / cross-device / FS without links → copy
     }

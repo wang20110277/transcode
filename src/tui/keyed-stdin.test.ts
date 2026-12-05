@@ -96,14 +96,16 @@ setInterval(() => {}, 1000);
       stdin: 'ignore',
     });
     // 立即开始排干 stderr(不读会塞满管道);失败时才消费。
-    const stderrText = new Response(proc.stderr).text();
+    const stderrText = new Response(proc.stderr).text().catch(() => ''); // 流错误不留未处理拒绝
     const reader = proc.stdout!.getReader();
     const decoder = new TextDecoder();
     let out = '';
     // 增量读:先攒到 READY(证明 2004h 已写出、子进程活着),再杀,再排干到 EOF。
     const deadline = Date.now() + 8000;
     while (!out.includes('READY')) {
-      if (Date.now() > deadline) throw new Error(`no READY before timeout; out=${JSON.stringify(out)}`);
+      if (Date.now() > deadline) {
+        throw new Error(`no READY before timeout; out=${JSON.stringify(out)} stderr=${JSON.stringify((await stderrText).slice(0, 300))}`);
+      }
       const { done, value } = await reader.read();
       if (done) {
         throw new Error(
