@@ -2,6 +2,17 @@
 
 从 0.18.0 起记录每个用户可见的变更,更早版本见 git log。遵循语义化版本;行为变化以 **变更** 标注。
 
+## [0.24.0] - 2026-12-05
+
+### 新增
+
+- ACP 结构化输出:`session/prompt` 可选 `outputSchema`(JSON Schema 对象,逐提示词携带)。agent 循环照常——中间轮次的工具调用不受约束;`end_turn` 收尾时最终回复剥 \`\`\`json 围栏后按 schema 校验(根类型 `array`/`string`/`number`/`integer`/`boolean`/`null` 做原生检查,`object` 根走 MCP 工具同款转换器,union/`$ref` 等其余根宽过)。不合格自动修复重问一次(同历史、禁用工具),仍不合格 stderr 记 `error: model output failed schema validation` 并按 `refusal` 收尾。非 `end_turn` 收尾(取消/轮次上限等)不校验不修复,失败 `stopReason` 即信号。
+- ACP `ping` 扩展方法:liveness + 轮内进度快照。应答 `{busy}`,忙时附 `elapsedMs`/`toolCalls`/`lastTool`/`tokens`(本轮口径,逐轮复位;网关未报用量则 `tokens` 缺省)。transport 逐行独立派发,`session/prompt` 进行中即可时应答。无 capability 广告,沿 `agent/models` 先例。
+
+### 变更
+
+- **schema 轮次的文本流不再实时转发**:`outputSchema` 激活时,宿主本轮收到**恰好一个** `agent_message_chunk`——校验通过后的最终 JSON(已剥围栏,可直接 `JSON.parse`);中间叙述文字与轮次上限通知不再流出(thought/工具/权限类更新照发)。不带 `outputSchema` 的轮次流式行为与从前完全一致。
+
 ## [0.23.7] - 2026-12-05
 
 ### 新增

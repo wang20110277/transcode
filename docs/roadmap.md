@@ -54,7 +54,7 @@ transcode 的身份是**基建和产品并重**,资源按两个身份的交集�
 ### 开发——已立项(2026-12-05 拍板)
 
 1. **内网自动更新显式配置源**(小,已交付 0.23.7):config `autoUpdate.registry` 字段 + env 覆盖,内网机器配 Nexus 直连(显式替换,不做自动回退);"verify 版本 === 目标"守卫防 mirror 元数据新、tarball 旧的假升级。评审 Ready-with-minors,#69–#71 记账延后。
-2. **TransOnce 结构化输出 + ping/心跳**(小–中,minor #26,已实现待发版):`session/prompt` 可选 `outputSchema`(方案 A:提示引导 + end_turn 收尾校验 + 一次 tools:[] 修复重问,单 chunk 交付)与 `ping` 扩展方法(并发应答 + 轮内进度)。源自 2026-11-28 TransOnce 六条反馈的第 5/6 条。评审 0C/3I/4Minor,Important 全修,#72–#75 记账延后;流式契约为行为变更,发版走 minor。
+2. **TransOnce 结构化输出 + ping/心跳**(小–中,minor #26,已交付 0.24.0):`session/prompt` 可选 `outputSchema`(方案 A:提示引导 + end_turn 收尾校验 + 一次 tools:[] 修复重问,单 chunk 交付)与 `ping` 扩展方法(并发应答 + 轮内进度)。源自 2026-11-28 TransOnce 六条反馈的第 5/6 条。评审 0C/3I/4Minor,Important 全修,#72–#75 记账延后。
 
 ### 开发——交集优先 + friction 信号
 
