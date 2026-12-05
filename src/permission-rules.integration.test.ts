@@ -535,3 +535,13 @@ describe('/permissions', () => {
     expect(frame(instance)).toContain('本会话没有记下任何规则。');
   });
 });
+
+describe('commandStatsHead 前导赋值(unsafe/多段回退)', () => {
+  test('回退路径剥行首 KEY=value 串——值与赋值名都不入账', async () => {
+    const { commandStatsHead } = await import('./agent/permission-rules.js');
+    expect(commandStatsHead('FOO=bar rm -rf /tmp/x')).toBe('rm');
+    expect(commandStatsHead('A=1 B=2 curl http://x && echo hi')).toBe('curl');
+    expect(commandStatsHead('export OPENAI_API_KEY=sk-secret')).toBe('export');
+    expect(commandStatsHead('   ')).toBeUndefined();
+  });
+});

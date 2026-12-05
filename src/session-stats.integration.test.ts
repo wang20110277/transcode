@@ -237,3 +237,29 @@ describe('session stats at the REPL seam', () => {
     expect(stats.skills).toEqual({ compact: 1, exit: 1 });
   });
 });
+
+describe('/resume 切走前落旧会话统计', () => {
+  turnTest('切走时活动会话的 stats 落盘且 coverage partial', async () => {
+    const instance = await mount();
+    await submit(instance, '第一轮独有内容');
+    await until(() => frame(instance).includes('[mock]'));
+    await submit(instance, '/new');
+    await until(() => frame(instance).includes('已开始新对话'));
+    await submit(instance, '第二轮独有内容');
+    await until(() => frame(instance).includes('[mock]'));
+    await settle(300);
+    // An argumented /resume skips the popup's Enter-as-completion branch
+    // (candidates are empty once the query has a space) and submits
+    // directly; a busy-time submit would queue and re-parse on drain
+    // (0.23.0), so either path dispatches the command.
+    await submit(instance, '/resume 1');
+    await until(() => frame(instance).includes('已恢复'));
+    const statsFiles = jsonFilesUnder(statsDir);
+    expect(statsFiles.length).toBe(2);
+    const stats = statsFiles.map(f => JSON.parse(readFileSync(f, 'utf8')) as SessionStats);
+    const switchedAway = stats.find(s => (s.title ?? '').includes('第二轮独有'));
+    expect(switchedAway).toBeDefined();
+    expect(switchedAway!.coverage).toBe('partial');
+    expect(switchedAway!.rounds).toBe(1);
+  });
+});

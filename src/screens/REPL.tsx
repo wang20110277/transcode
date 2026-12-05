@@ -489,7 +489,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
    * on disk for a later /resume; both writes are best-effort — exiting must
    * never fail because a stats write did.
    */
-  const flushSessionStats = (): void => {
+  const flushSessionStats = (coverage?: 'partial'): void => {
     const conversation = conversationRef.current;
     if (!conversation || eventsRef.current.length === 0) return;
     try {
@@ -504,7 +504,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         events: eventsRef.current,
       });
       saveSession(record);
-      writeStatsFile(foldRecord(record), process.cwd());
+      writeStatsFile({ ...foldRecord(record), ...(coverage ? { coverage } : {}) }, process.cwd());
     } catch (error) {
       process.stderr.write(
         `[transcode] stats write failed: ${error instanceof Error ? error.message : String(error)}\n`,
@@ -766,6 +766,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
   /** Shared resume flow: auto-compact over-long sessions, then load + render. */
   const resumeWith = async (record: SessionRecord, inputLine: string, keepTurns = DEFAULT_KEEP_TURNS) => {
+    // Switching away ends the active conversation's accounting: flush its
+    // stats (marked partial — the session may continue elsewhere later)
+    // before the refs swap, exactly like /new and exit.
+    flushSessionStats('partial');
+    eventsRef.current = [];
     const { turns } = splitTurns(record.messages);
     applyResume(record, inputLine);
     const confirm = `已恢复「${record.title}」（${record.messages.length} 条消息，${record.model}），继续对话。`;
