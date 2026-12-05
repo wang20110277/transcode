@@ -458,6 +458,20 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // ---- chat state ----
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  // Heartbeat for the generating line: one number ticking at 1Hz — the
+  // silent stretches (model TTFB, between tool rounds) become visibly
+  // alive without a spinner or extra repaint amplification.
+  const [busyElapsed, setBusyElapsed] = useState(0);
+  useEffect(() => {
+    if (!busy) return;
+    const started = Date.now();
+    setBusyElapsed(0);
+    const timer = setInterval(
+      () => setBusyElapsed(Math.floor((Date.now() - started) / 1000)),
+      1000,
+    );
+    return () => clearInterval(timer);
+  }, [busy]);
   /** Monotonic per-conversation turn counter (/undo snapshot addressing;
    *  /resume continues from the session's highest on-disk turn). */
   const turnNoRef = useRef(0);
@@ -1792,6 +1806,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     }
 
     if (cmdName === 'resume') {
+      process.stderr.write(`RESUMECMD args=${JSON.stringify(args)}\n`);
       const { target, keepRaw } = splitResumeArgs(args);
       const { keep, error } = parseKeepCount(keepRaw);
       if (error) addHistory({ input: '', output: `⚠ ${error}` });
@@ -2875,7 +2890,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
       {busy && phase === 'idle' && (
         <Box marginLeft={2} flexDirection="column">
-          <Text dimColor>… generating (Esc to cancel)</Text>
+          <Text dimColor>… generating {busyElapsed}s (Esc to cancel)</Text>
           {liveTool && (
             <Text dimColor>
               ⚙{' '}

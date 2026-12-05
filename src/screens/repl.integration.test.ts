@@ -38,6 +38,11 @@ beforeAll(async () => {
           if (JSON.stringify(input).includes('SLOW-MARK')) {
             await new Promise((resolve) => setTimeout(resolve, 700));
           }
+          // Heartbeat coverage: a longer stall spans the 1s tick so the
+          // generating line's elapsed counter is observable mid-turn.
+          if (JSON.stringify(input).includes('SLOW2-MARK')) {
+            await new Promise((resolve) => setTimeout(resolve, 1600));
+          }
           // Exact user shape: round 1 = intro text + two tool calls,
           // round 2 = final answer text after the last tool result.
           const rounds = [
@@ -329,4 +334,44 @@ describe('REPL turn landing (static architecture)', () => {
       expect(phases.has(p)).toBe(false);
     }
   });
+});
+
+describe('generating 心跳(REPL.tsx:2849)', () => {
+  test('忙时耗时每秒 +1,轮末消失且不再出现', async () => {
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-heartbeat-config.json', '{}');
+    const { default: REPL } = await import('./REPL.js');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    try {
+      for (const ch of 'SLOW2-MARK 心跳观察') instance.stdin.write(ch);
+      instance.stdin.write('\r');
+      const deadline = Date.now() + 10_000;
+      const frame = () => (instance.lastFrame() ?? '').replace(/\x1b\[[0-9;]*m/g, '');
+      // 忙时:0s 起跳,1s 递增(1.6s 停滞窗口内可见)
+      while (Date.now() < deadline && !frame().includes('generating 0s')) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(frame()).toContain('generating 0s');
+      while (Date.now() < deadline && !frame().includes('generating 1s')) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(frame()).toContain('generating 1s');
+      // 轮末:行消失
+      while (Date.now() < deadline && frame().includes('generating')) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(frame()).not.toContain('generating');
+      // interval 已停:静置 1.3s 后不再冒出 generating(泄漏即复现)
+      await new Promise((resolve) => setTimeout(resolve, 1300));
+      expect(frame()).not.toContain('generating');
+    } finally {
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-heartbeat-config.json', { force: true });
+    }
+  }, 20_000);
 });
