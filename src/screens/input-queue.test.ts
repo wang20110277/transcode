@@ -77,3 +77,16 @@ describe('shouldResumeQueue', () => {
     expect(shouldResumeQueue('idle', '', 0)).toBe(false);
   });
 });
+
+describe('slashCountedForRequeue(#64 守卫标记决策)', () => {
+  test('runChat 忙时守卫重排队的表单:slash 形已记账,非 slash 形未记', async () => {
+    const { slashCountedForRequeue } = await import('./input-queue.js');
+    // 与 handleSubmit 入口的记账条件(trimmed.startsWith('/'))严格同构:
+    // 每个 runChat 调用点都坐在记账门之后,display 即原样 trimmed。
+    expect(slashCountedForRequeue('/undo')).toBe(true);
+    expect(slashCountedForRequeue('/skillz args here')).toBe(true);
+    expect(slashCountedForRequeue('plain chat text')).toBe(false);
+    expect(slashCountedForRequeue('')).toBe(false);
+    // 与 keydown 忙时入队(false)相区分:那条路径的移出是唯一记账。
+  });
+});

@@ -99,7 +99,13 @@ import {
 } from './slash-completion.js';
 import { resolveSubmitInput } from './submit.js';
 import { submitSearchApiKey } from './search-setup.js';
-import { reduceQueue, shouldResumeQueue, type QueueAction, type QueueItem } from './input-queue.js';
+import {
+  reduceQueue,
+  shouldResumeQueue,
+  slashCountedForRequeue,
+  type QueueAction,
+  type QueueItem,
+} from './input-queue.js';
 import { createStreamThrottler } from './stream-throttle.js';
 import { historyRule } from './history-rule.js';
 import { listWindow } from './list-window.js';
@@ -993,7 +999,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         applyQueue({
           type: 'enqueue',
           text: queuedForm,
-          slashCounted: queuedForm.startsWith('/'),
+          slashCounted: slashCountedForRequeue(queuedForm),
         });
         return;
       }
@@ -3049,7 +3055,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       {phase === 'idle' && slashCandidates.length > 0 && (
         <Box flexDirection="column" marginLeft={2}>
           {slashCandidates.map((cmd, i) => (
-            <Box key={cmd.name}>
+            // Keyed by name#position, not bare name (#65): a custom command
+            // or skill shadowing a builtin puts TWO rows of the same name in
+            // the list — bare-name keys collide (React duplicate-key warning
+            // + a latent list-diffing hazard). Position is the real identity
+            // here: slashCursor indexes this same array.
+            <Box key={`${cmd.name}#${i}`}>
               <Text color={i === slashCursor ? 'cyan' : 'gray'}>
                 {i === slashCursor ? '❯ ' : '  '}
                 /{cmd.name.padEnd(10)} {cmd.description}
