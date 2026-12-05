@@ -881,12 +881,24 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   ): Promise<{ compressed: boolean; record: SessionRecord; error?: string }> => {
     streamAppend('\n正在提炼前情提要…\n');
     try {
+      const compactModelSpec = getRouting().compact ?? ctx.modelId;
       const outcome = await compressSession(
         record,
-        createModel(getRouting().compact ?? ctx.modelId).model,
+        createModel(compactModelSpec).model,
         keepTurns,
         (delta) => streamAppend(delta),
       );
+      // Distillation is an aux model call — its tokens count, folded by the
+      // next flush.
+      if (outcome.usage) {
+        eventsRef.current.push({
+          type: 'usage',
+          model: compactModelSpec,
+          ...(outcome.usage.input !== undefined ? { inputTokens: outcome.usage.input } : {}),
+          ...(outcome.usage.output !== undefined ? { outputTokens: outcome.usage.output } : {}),
+          ts: Date.now(),
+        });
+      }
       streamAppend('\n\n');
       return outcome;
     } catch (error) {
@@ -1224,11 +1236,23 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           const firstUserText = echoText;
           void (async () => {
             try {
-              conversationTitleRef.current = await generateTitle(
+              const { title, usage } = await generateTitle(
                 provider.model,
                 firstUserText,
                 turnAssistantText,
               );
+              conversationTitleRef.current = title;
+              // Title generation is an aux model call — best-effort
+              // accounting, folded by the next flush.
+              if (usage) {
+                eventsRef.current.push({
+                  type: 'usage',
+                  model: ctx.modelId,
+                  ...(usage.input !== undefined ? { inputTokens: usage.input } : {}),
+                  ...(usage.output !== undefined ? { outputTokens: usage.output } : {}),
+                  ts: Date.now(),
+                });
+              }
             } catch {
               // keep the derived fallback title
             }

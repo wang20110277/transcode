@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { AIMessageChunk } from '@langchain/core/messages';
+import { AIMessage, AIMessageChunk, HumanMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { AgentEvent } from './loop.js';
-import { runAgentLoop } from './loop.js';
+import { compactMessages, runAgentLoop } from './loop.js';
 import type { AgentTool } from './tools/index.js';
 
 /** Streams one tool call on the first turn, plain text afterwards. */
@@ -955,5 +955,19 @@ describe('snapshot 透传', () => {
       { method: 'ensureGitBaseline' },
       { method: 'noteExternal', arg: 'mcp__srv__tool' },
     ]);
+  });
+});
+
+describe('compactMessages usage 透出', () => {
+  test('压缩调用 usage_metadata 随返回值;无则缺省', async () => {
+    const withUsage = {
+      invoke: async () => ({ content: 'summary', usage_metadata: { input_tokens: 9, output_tokens: 4 } }),
+    };
+    const messages = [new HumanMessage('a'), new AIMessage('b'), new HumanMessage('c'), new AIMessage('d')];
+    const out = await compactMessages(withUsage as never, messages, 'sys');
+    expect(out.usage).toEqual({ input: 9, output: 4 });
+    const without = { invoke: async () => ({ content: 'summary' }) };
+    const out2 = await compactMessages(without as never, messages, 'sys');
+    expect(out2.usage).toBeUndefined();
   });
 });

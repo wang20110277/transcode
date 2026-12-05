@@ -371,11 +371,11 @@ const MALFORMED_GUIDANCE =
  * same model and keep the summary plus a short recent tail. Tool messages
  * at the tail head are dropped so providers never see orphaned tool calls.
  */
-async function compactMessages(
+export async function compactMessages(
   model: BaseChatModel,
   messages: BaseMessage[],
   systemPrompt: string,
-): Promise<BaseMessage[]> {
+): Promise<{ messages: BaseMessage[]; usage?: { input?: number; output?: number } }> {
   const nonSystem = messages.filter((message) => message.getType() !== 'system');
   const transcript = nonSystem
     .map((message) => `${message.getType()}: ${textFromContent(message.content)}`)
@@ -387,6 +387,14 @@ async function compactMessages(
       'Be concise and factual.\n\n' +
       transcript,
   );
+  const meta = (response as { content: unknown; usage_metadata?: { input_tokens?: number; output_tokens?: number } }).usage_metadata;
+  const usage =
+    meta && (typeof meta.input_tokens === 'number' || typeof meta.output_tokens === 'number')
+      ? {
+          ...(typeof meta.input_tokens === 'number' ? { input: meta.input_tokens } : {}),
+          ...(typeof meta.output_tokens === 'number' ? { output: meta.output_tokens } : {}),
+        }
+      : undefined;
   const summary = textFromContent((response as { content: unknown }).content);
 
   const system = messages.find((message) => message.getType() === 'system') ??
@@ -394,16 +402,19 @@ async function compactMessages(
   const tail = nonSystem.slice(-4);
   while (tail.length > 0 && tail[0]!.getType() === 'tool') tail.shift();
 
-  return [
-    system,
-    new (await import('@langchain/core/messages')).HumanMessage(
-      `[conversation summary]\n${summary}`,
-    ),
-    new (await import('@langchain/core/messages')).AIMessage(
-      'Continuing with the summarized context.',
-    ),
-    ...tail,
-  ];
+  return {
+    messages: [
+      system,
+      new (await import('@langchain/core/messages')).HumanMessage(
+        `[conversation summary]\n${summary}`,
+      ),
+      new (await import('@langchain/core/messages')).AIMessage(
+        'Continuing with the summarized context.',
+      ),
+      ...tail,
+    ],
+    ...(usage ? { usage } : {}),
+  };
 }
 
 export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoopResult> {
@@ -495,8 +506,18 @@ async function runAgentLoopInner(
       try {
         const compacted = await compactMessages(options.model, messages, options.systemPrompt);
         messages.length = 0;
-        messages.push(...compacted);
+        messages.push(...compacted.messages);
         events.push({ type: 'compaction', ts: Date.now() });
+        // Auto-compaction is an aux model call — its tokens count.
+        if (compacted.usage) {
+          events.push({
+            type: 'usage',
+            model: options.modelSpec ?? modelIdOf(options.model),
+            ...(compacted.usage.input !== undefined ? { inputTokens: compacted.usage.input } : {}),
+            ...(compacted.usage.output !== undefined ? { outputTokens: compacted.usage.output } : {}),
+            ts: Date.now(),
+          });
+        }
       } catch {
         // Compaction failed (e.g. provider error) — continue un-compacted.
       }
@@ -766,6 +787,18 @@ async function runAgentLoopInner(
                   'vision',
                   '简要描述图片的关键信息；如果是报错/截图，逐字给出其中文本。',
                   images,
+                  {
+                    onUsage: usage => {
+                      // Vision transcription is an aux model call — its tokens count.
+                      events.push({
+                        type: 'usage',
+                        model: usage.model,
+                        ...(usage.input !== undefined ? { inputTokens: usage.input } : {}),
+                        ...(usage.output !== undefined ? { outputTokens: usage.output } : {}),
+                        ts: Date.now(),
+                      });
+                    },
+                  },
                 )
             : undefined);
         if (describer) {

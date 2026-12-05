@@ -226,10 +226,10 @@ export function searchSessions(keyword: string): SessionRecord[] {
  * fallback when the model call fails.
  */
 export async function generateTitle(
-  model: { invoke: (input: string) => Promise<{ content: unknown }> },
+  model: { invoke: (input: string) => Promise<{ content: unknown; usage_metadata?: { input_tokens?: number; output_tokens?: number } }> },
   firstUserText: string,
   firstAssistantText: string,
-): Promise<string> {
+): Promise<{ title: string; usage?: { input?: number; output?: number } }> {
   const fallback = firstUserText.replace(/\s+/g, ' ').trim().slice(0, 24) || '新对话';
   try {
     const response = await model.invoke(
@@ -242,8 +242,21 @@ export async function generateTitle(
     )
       .replace(/["“”'‘’\s]/g, '')
       .slice(0, 16);
-    return text.length >= 2 ? text : fallback;
+    const usage =
+      response.usage_metadata &&
+      (typeof response.usage_metadata.input_tokens === 'number' ||
+        typeof response.usage_metadata.output_tokens === 'number')
+        ? {
+            ...(typeof response.usage_metadata.input_tokens === 'number'
+              ? { input: response.usage_metadata.input_tokens }
+              : {}),
+            ...(typeof response.usage_metadata.output_tokens === 'number'
+              ? { output: response.usage_metadata.output_tokens }
+              : {}),
+          }
+        : undefined;
+    return text.length >= 2 ? { title: text, ...(usage ? { usage } : {}) } : { title: fallback };
   } catch {
-    return fallback;
+    return { title: fallback };
   }
 }

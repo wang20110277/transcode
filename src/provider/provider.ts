@@ -1092,10 +1092,28 @@ export function resolveRole(role: string): ResolvedModel | undefined {
  * the prompt — optionally with base64 images for vision roles — to the
  * role's model and returns its text answer.
  */
+/** Pull aux-call token usage out of a model response — undefined when the
+ * gateway reported none (honest absence, never fabricated zeros). */
+export function extractUsage(
+  response: { usage_metadata?: { input_tokens?: unknown; output_tokens?: unknown } },
+): { input?: number; output?: number } | undefined {
+  const meta = response.usage_metadata;
+  if (!meta) return undefined;
+  const usage = {
+    ...(typeof meta.input_tokens === 'number' ? { input: meta.input_tokens } : {}),
+    ...(typeof meta.output_tokens === 'number' ? { output: meta.output_tokens } : {}),
+  };
+  return usage.input !== undefined || usage.output !== undefined ? usage : undefined;
+}
+
 export async function askRole(
   role: string,
   prompt: string,
   images?: Array<{ data: string; mediaType: string }>,
+  opts?: {
+    /** Fires with the routed profile spec and the call's usage, when the gateway reported it. */
+    onUsage?: (usage: { model: string; input?: number; output?: number }) => void;
+  },
 ): Promise<string> {
   const routing = getRouting();
   const profile = routing[role];
@@ -1120,7 +1138,10 @@ export async function askRole(
     new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error('角色模型超时（180s）')), 180_000),
     ),
-  ])) as { content: unknown };
+  ])) as { content: unknown; usage_metadata?: { input_tokens?: unknown; output_tokens?: unknown } };
+
+  const usage = extractUsage(response);
+  if (usage) opts?.onUsage?.({ model: profile, ...usage });
 
   if (typeof response.content === 'string') return response.content;
   if (Array.isArray(response.content)) {
