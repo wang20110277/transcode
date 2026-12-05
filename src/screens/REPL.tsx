@@ -99,7 +99,13 @@ import {
 } from './slash-completion.js';
 import { resolveSubmitInput } from './submit.js';
 import { submitSearchApiKey } from './search-setup.js';
-import { reduceQueue, shouldResumeQueue, type QueueAction, type QueueItem } from './input-queue.js';
+import {
+  reduceQueue,
+  shouldResumeQueue,
+  slashCountedForRequeue,
+  type QueueAction,
+  type QueueItem,
+} from './input-queue.js';
 import { createStreamThrottler } from './stream-throttle.js';
 import { historyRule } from './history-rule.js';
 import { listWindow } from './list-window.js';
@@ -993,7 +999,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         applyQueue({
           type: 'enqueue',
           text: queuedForm,
-          slashCounted: queuedForm.startsWith('/'),
+          slashCounted: slashCountedForRequeue(queuedForm),
         });
         return;
       }
@@ -2619,13 +2625,16 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   useInput(forwardKey, {});
 
   // Bracketed paste: keyed-stdin wraps terminals that speak DECSET 2004
-  // emit the whole payload as one 'paste' event — newlines are data, never
-  // Enter — so a pasted multi-line message inserts into the input buffer
-  // whole, and ONE Enter later submits (or queues, while busy) it as ONE
-  // message instead of one conversation turn per line. Terminals without
-  // paste markers never emit this event; typing is unaffected. A paste over
-  // the paste-token threshold inserts only a compact token; the full text
-  // goes to the content map and is expanded at submit (see paste-token.ts).
+  // emit the payload as 'paste' events — newlines are data, never Enter —
+  // so a pasted multi-line message inserts into the input buffer whole, and
+  // ONE Enter later submits (or queues, while busy) it as ONE message
+  // instead of one conversation turn per line. A paste larger than one
+  // chunk arrives as SEVERAL sequential fragments (see chunk-parser.ts
+  // #56): each inserts in arrival order, concatenated they are the payload.
+  // Terminals without paste markers never emit this event; typing is
+  // unaffected. A paste over the paste-token threshold inserts only a
+  // compact token; the full text goes to the content map and is expanded at
+  // submit (see paste-token.ts).
   const { stdin } = useStdin();
   useEffect(() => {
     const emitter = stdin as
@@ -3049,7 +3058,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       {phase === 'idle' && slashCandidates.length > 0 && (
         <Box flexDirection="column" marginLeft={2}>
           {slashCandidates.map((cmd, i) => (
-            <Box key={cmd.name}>
+            // Keyed by name#position, not bare name (#65): a custom command
+            // or skill shadowing a builtin puts TWO rows of the same name in
+            // the list — bare-name keys collide (React duplicate-key warning
+            // + a latent list-diffing hazard). Position is the real identity
+            // here: slashCursor indexes this same array.
+            <Box key={`${cmd.name}#${i}`}>
               <Text color={i === slashCursor ? 'cyan' : 'gray'}>
                 {i === slashCursor ? '❯ ' : '  '}
                 /{cmd.name.padEnd(10)} {cmd.description}

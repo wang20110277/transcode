@@ -55,6 +55,20 @@ export function reduceQueue(queue: QueueItem[], action: QueueAction): QueueState
 }
 
 /**
+ * The runChat busy-guard's marking decision (#61/#64): a re-queued DISPLAY
+ * form is counted iff it is slash-shaped — every runChat call site sits
+ * after handleSubmit's record gate in the same invocation, and slash
+ * callers pass the recorded trimmed form as display. Named and pinned so
+ * the three defense layers (this helper, the reducer flag contract, the
+ * integration invariant) stay cross-linked in one place. The keydown
+ * busy-Enqueue does NOT go through here — its dispatch is unrecorded and
+ * must enqueue with slashCounted false.
+ */
+export function slashCountedForRequeue(queuedForm: string): boolean {
+  return queuedForm.startsWith('/');
+}
+
+/**
  * Empty-Enter resumes the queue ONLY at the idle prompt: the apikey phases
  * have their own empty-Enter contract ("reuse the saved key"), and routing
  * their Enter to the queue would swallow a queued prompt as if it were a key.

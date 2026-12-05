@@ -237,8 +237,18 @@ describe('queue slash accounting at the REPL seam', () => {
 
     // '/' opens the popup; the zzd row appears only after the async
     // discovery has loaded customCmds into state.
-    instance.stdin.write('/');
-    await until(() => frame(instance).includes('zzd'));
+    // #65: rows are keyed by bare name — builtin and custom 'help' collide.
+    // The duplicate-key React warning is captured and must be absent.
+    const errors: string[] = [];
+    const origError = console.error;
+    console.error = (...args: unknown[]) => errors.push(args.map(String).join(' '));
+    try {
+      instance.stdin.write('/');
+      await until(() => frame(instance).includes('zzd'));
+    } finally {
+      console.error = origError;
+    }
+    expect(errors.filter(e => e.includes('same key'))).toEqual([]);
 
     // Trailing space: no candidate starts with 'help ' so the popup is
     // suppressed and Enter submits (a lone exact match would complete).
