@@ -518,3 +518,52 @@ describe('ACP MCP 支持', () => {
     expect(continued.error).toBeUndefined();
   });
 });
+
+describe('session/prompt outputSchema 校验', () => {
+  test('非普通对象 → invalidParams + error: 行只进 stderr', async () => {
+    const server = makeServer();
+    const created = (await server.call('session/new', { cwd: workspaceA })).result as {
+      sessionId: string;
+    };
+    const writes: string[] = [];
+    const originalWrite = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: (chunk: unknown) => boolean }).write = (chunk) => {
+      writes.push(String(chunk));
+      return true;
+    };
+    try {
+      for (const bad of [[{ type: 'object' }], 'not-an-object', 42, null]) {
+        const frame = await server.call('session/prompt', {
+          sessionId: created.sessionId,
+          prompt: [{ type: 'text', text: 'hi' }],
+          outputSchema: bad,
+        });
+        expect(frame.error?.code).toBe(-32602);
+        expect(frame.error?.message).toContain('outputSchema');
+      }
+      expect(
+        writes.some((line) => line.startsWith('error: ') && line.includes('invalid outputSchema')),
+      ).toBe(true);
+    } finally {
+      (process.stderr as unknown as { write: typeof process.stderr.write }).write = originalWrite;
+    }
+  });
+
+  test('合法普通对象或缺省 → 不因参数被拒', async () => {
+    const server = makeServer();
+    const created = (await server.call('session/new', { cwd: workspaceA })).result as {
+      sessionId: string;
+    };
+    const ok = await server.call('session/prompt', {
+      sessionId: created.sessionId,
+      prompt: [{ type: 'text', text: '普通一轮' }],
+      outputSchema: { type: 'object', properties: { answer: { type: 'string' } } },
+    });
+    expect(ok.error?.code).not.toBe(-32602);
+    const plain = await server.call('session/prompt', {
+      sessionId: created.sessionId,
+      prompt: [{ type: 'text', text: '再来一轮' }],
+    });
+    expect(plain.error).toBeUndefined();
+  });
+});

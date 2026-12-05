@@ -149,9 +149,21 @@ export class AcpServer implements AcpSessionHost {
         const prompt = Array.isArray(params.prompt)
           ? (params.prompt as AcpPromptBlock[])
           : [];
+        // Same explicit-stderr convention as the session/new model check:
+        // protocol errors don't reach the operational-failure path, so the
+        // machine-readable line is written here.
+        const outputSchema = (params as { outputSchema?: unknown }).outputSchema;
+        if (
+          outputSchema !== undefined &&
+          (typeof outputSchema !== 'object' || outputSchema === null || Array.isArray(outputSchema))
+        ) {
+          process.stderr.write('error: invalid outputSchema\n');
+          throw new RpcError(RPC_ERRORS.invalidParams, 'invalid outputSchema (must be a JSON object)');
+        }
         return await this.getSession(sessionId).prompt({
           sessionId,
           prompt,
+          ...(outputSchema !== undefined ? { outputSchema } : {}),
         } satisfies AcpPromptParams);
       }
 
