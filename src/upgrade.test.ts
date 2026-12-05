@@ -17,6 +17,7 @@ import {
   startNpm,
   tryAcquireUpdateLock,
 } from './upgrade.js';
+import { VERSION } from './version.js';
 
 let configDir: string | undefined;
 let lockDir: string | undefined;
@@ -433,6 +434,141 @@ describe('resolveUpdateRegistry', () => {
     });
     expect(resolveUpdateRegistry('http://127.0.0.1:1', undefined).ok).toBe(true);
   });
+});
+
+describe('update registry wiring (spawned-runner E2E)', () => {
+  const NEXUS = 'http://nexus.internal:8081/repository/npm-group';
+
+  /**
+   * Drives startAutoUpdate()/runUpgrade() in a spawned runner against a
+   * PATH-shimmed fake npm that logs its argv. The upgrade module closure
+   * (upgrade/config/version — no local imports beyond these) is copied to
+   * <root>/lib/ so the dev-install prefix check, the fake `npm root -g`,
+   * and the fake install tree all stay inside the temp dir.
+   */
+  async function runRegistryScenario(opts: {
+    mode: 'auto' | 'cli';
+    registryConfig?: string;
+    registryEnv?: string;
+    viewVersion?: string;
+  }) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'transcode-registry-test-'));
+    try {
+      const rootDir = path.join(dir, 'npm-root');
+      const libDir = path.join(rootDir, 'lib');
+      mkdirSync(libDir, { recursive: true });
+      for (const file of ['upgrade.ts', 'config.ts', 'version.ts']) {
+        writeFileSync(path.join(libDir, file), readFileSync(path.join(import.meta.dir, file), 'utf8'));
+      }
+
+      const argvLog = path.join(dir, 'argv.log');
+      const viewVersion = opts.viewVersion ?? '0.0.0';
+      const pkgDir = path.join(rootDir, '@trans-ai', 'trans-code');
+      const bin = path.join(dir, 'bin');
+      mkdirSync(bin);
+      writeFileSync(
+        path.join(bin, 'npm'),
+        [
+          '#!/bin/sh',
+          `echo "$@" >> ${JSON.stringify(argvLog)}`,
+          'case "$1" in',
+          `  root) echo ${JSON.stringify(rootDir)}; exit 0;;`,
+          `  view) echo ${JSON.stringify(viewVersion)}; exit 0;;`,
+          '  i)',
+          `    mkdir -p ${JSON.stringify(path.join(pkgDir, 'dist'))}`,
+          `    printf '{"version":"0.0.0"}' > ${JSON.stringify(path.join(pkgDir, 'package.json'))}`,
+          `    touch ${JSON.stringify(path.join(pkgDir, 'dist', 'cli.js'))}`,
+          '    exit 0;;',
+          'esac',
+          'exit 1',
+        ].join('\n'),
+      );
+      const { chmodSync } = await import('node:fs');
+      chmodSync(path.join(bin, 'npm'), 0o755);
+
+      const configPath = path.join(dir, 'config.json');
+      const autoUpdate: Record<string, unknown> = { lastCheck: 0 };
+      if (opts.registryConfig !== undefined) autoUpdate.registry = opts.registryConfig;
+      writeFileSync(configPath, JSON.stringify({ autoUpdate }));
+
+      const runner = path.join(libDir, 'runner.ts');
+      writeFileSync(
+        runner,
+        opts.mode === 'auto'
+          ? `import { startAutoUpdate, autoUpdateDone, autoUpdateMessages } from ${JSON.stringify(path.join(libDir, 'upgrade.ts'))};\n` +
+              'import { readFileSync } from "node:fs";\n' +
+              'startAutoUpdate();\n' +
+              'await autoUpdateDone();\n' +
+              'const cfg = JSON.parse(readFileSync(process.env.TRANSCODE_CONFIG_PATH!, "utf8"));\n' +
+              'console.log("REPORT:" + JSON.stringify({ messages: autoUpdateMessages(), lastCheck: cfg.autoUpdate?.lastCheck ?? 0 }));\n'
+          : `import { runUpgrade } from ${JSON.stringify(path.join(libDir, 'upgrade.ts'))};\n` +
+              'await runUpgrade();\n' +
+              'console.log("EXIT:" + (process.exitCode ?? 0));\n',
+      );
+
+      const { spawnSync } = await import('node:child_process');
+      const cleanEnv: Record<string, string> = {};
+      for (const [key, value] of Object.entries(process.env)) {
+        if (value !== undefined && !key.startsWith('BUN_')) cleanEnv[key] = value;
+      }
+      const result = spawnSync(process.execPath, [runner], {
+        timeout: 30_000,
+        encoding: 'utf8',
+        env: {
+          ...cleanEnv,
+          PATH: `${bin}:${process.env.PATH}`,
+          TRANSCODE_CONFIG_PATH: configPath,
+          TRANSCODE_UPDATE_LOCK_PATH: path.join(dir, 'update.lock'),
+          ...(opts.registryEnv !== undefined ? { TRANSCODE_NPM_REGISTRY: opts.registryEnv } : {}),
+        },
+      });
+      const argvLines = existsSync(argvLog) ? readFileSync(argvLog, 'utf8').trim().split('\n').filter(Boolean) : [];
+      const reportLine = (result.stdout ?? '').split('\n').find(l => l.startsWith('REPORT:'));
+      return {
+        status: result.status,
+        stderr: result.stderr ?? '',
+        stdout: result.stdout ?? '',
+        argvExists: existsSync(argvLog),
+        argvLines,
+        report: reportLine ? JSON.parse(reportLine.slice('REPORT:'.length)) : undefined,
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test('a configured registry serves the version check (up-to-date)', async () => {
+    const r = await runRegistryScenario({ mode: 'auto', registryConfig: NEXUS, viewVersion: VERSION });
+    expect(r.status).toBe(0);
+    const view = r.argvLines.find(l => l.startsWith('view '));
+    expect(view).toContain(`--registry=${NEXUS}`);
+    expect(r.argvLines.some(l => l.startsWith('i '))).toBe(false);
+    expect(r.report.messages).toEqual([]);
+    expect(r.report.lastCheck).toBeGreaterThan(0);
+  }, 40_000);
+
+  test('no registry configuration keeps the official registry (regression)', async () => {
+    const r = await runRegistryScenario({ mode: 'auto', viewVersion: VERSION });
+    expect(r.status).toBe(0);
+    const view = r.argvLines.find(l => l.startsWith('view '));
+    expect(view).toContain('--registry=https://registry.npmjs.org');
+    expect(r.report.lastCheck).toBeGreaterThan(0);
+  }, 40_000);
+
+  test('an invalid config registry stops the background updater loudly with zero npm spawns', async () => {
+    const r = await runRegistryScenario({ mode: 'auto', registryConfig: 'bad value', viewVersion: '9.9.9' });
+    expect(r.status).toBe(0);
+    expect(r.report.messages).toContain('⟳ 自动更新未执行：更新源配置无效（bad value）');
+    expect(r.argvExists).toBe(false);
+    expect(r.report.lastCheck).toBe(0);
+  }, 40_000);
+
+  test('runUpgrade refuses an invalid registry before any npm call', async () => {
+    const r = await runRegistryScenario({ mode: 'cli', registryConfig: 'bad value' });
+    expect(r.stderr).toContain('[transcode] invalid update registry (autoUpdate.registry): bad value');
+    expect(r.stdout).toContain('EXIT:1');
+    expect(r.argvExists).toBe(false);
+  }, 40_000);
 });
 
 describe('update lock', () => {
