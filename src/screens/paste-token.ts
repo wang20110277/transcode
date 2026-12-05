@@ -27,12 +27,30 @@ export const ECHO_MAX_DISPLAY_CHARS = 10_000;
 export const ECHO_HEAD_CHARS = 2_500;
 export const ECHO_TAIL_CHARS = 2_500;
 
+/**
+ * Nudge a display cut off a surrogate pair: when the cut falls between a
+ * high and a low surrogate, step one unit TOWARD the folded middle so the
+ * astral char stays whole on one side — inside the hidden section, never
+ * half-in/half-out of a rendered seam (which renders U+FFFD at the join,
+ * #62). Head cuts step back, tail cuts step forward: both kept sections
+ * stay within their char budgets.
+ */
+function cutOnCharBoundary(text: string, cut: number, towardMiddle: -1 | 1): number {
+  const prev = text.charCodeAt(cut - 1);
+  const next = text.charCodeAt(cut);
+  const splits =
+    prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+  return splits ? cut + towardMiddle : cut;
+}
+
 /** Cap a landed input echo at the display budget. */
 export function truncateEchoDisplay(text: string): string {
   if (text.length <= ECHO_MAX_DISPLAY_CHARS) return text;
-  const head = text.slice(0, ECHO_HEAD_CHARS);
-  const tail = text.slice(-ECHO_TAIL_CHARS);
-  const hidden = text.slice(ECHO_HEAD_CHARS, -ECHO_TAIL_CHARS);
+  const headEnd = cutOnCharBoundary(text, ECHO_HEAD_CHARS, -1);
+  const tailStart = cutOnCharBoundary(text, text.length - ECHO_TAIL_CHARS, 1);
+  const head = text.slice(0, headEnd);
+  const tail = text.slice(tailStart);
+  const hidden = text.slice(headEnd, tailStart);
   const hiddenNewlines = (hidden.match(/\n/g) ?? []).length;
   return `${head}\n… +${hiddenNewlines} lines …\n${tail}`;
 }
