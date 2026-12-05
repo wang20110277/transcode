@@ -127,6 +127,10 @@ export class AcpSession {
   private turnSchema?: object;
   /** Wall-clock start of the current turn (ping progress). */
   private turnStartedAt?: number;
+  /** In-turn progress counters (ping) — reset at every prompt(). */
+  private turnToolCalls = 0;
+  private turnLastTool?: string;
+  private turnTokens?: { in: number; out: number };
   private modelSpec: string;
   /** Shared across prompts: shell cwd persistence and read-file tracking. */
   private readonly toolSession: ToolSession;
@@ -365,6 +369,9 @@ export class AcpSession {
         : undefined;
     this.turnSchema = outputSchema;
     this.turnStartedAt = Date.now();
+    this.turnToolCalls = 0;
+    this.turnLastTool = undefined;
+    this.turnTokens = undefined;
 
     try {
       const provider =
@@ -402,7 +409,10 @@ export class AcpSession {
         ...(budget.enabled && budget.tokens > 0 ? { contextTokens: budget.tokens } : {}),
         signal,
         toolSession: this.toolSession,
-        onEvent: (event: AgentEvent) => this.forwardEvent(event),
+        onEvent: (event: AgentEvent) => {
+          this.tapTurnProgress(event);
+          this.forwardEvent(event);
+        },
         requestPermission: (request: PermissionRequest) => this.askPermission(request, signal),
       };
       const result = await runAgentLoop(loopOptions);
@@ -493,6 +503,39 @@ export class AcpSession {
     this.messages.length = 0;
     if (system) this.messages.push(system);
     this.messages.push(...recent);
+  }
+
+  /** In-turn progress from the live event stream (ping). */
+  private tapTurnProgress(event: AgentEvent): void {
+    if (event.type === 'tool_call') {
+      this.turnToolCalls += 1;
+      this.turnLastTool = event.name;
+    } else if (event.type === 'usage') {
+      const tokens = this.turnTokens ?? { in: 0, out: 0 };
+      tokens.in += event.inputTokens ?? 0;
+      tokens.out += event.outputTokens ?? 0;
+      this.turnTokens = tokens;
+    }
+  }
+
+  /** Liveness + progress snapshot for the ping extension method. Progress
+   * fields exist only while a turn is running; tokens appear only when
+   * usage events have been seen (some calls report none — honest absence). */
+  liveProgress(): {
+    busy: boolean;
+    elapsedMs?: number;
+    toolCalls?: number;
+    lastTool?: string;
+    tokens?: { in: number; out: number };
+  } {
+    if (!this.busy) return { busy: false };
+    return {
+      busy: true,
+      elapsedMs: this.turnStartedAt !== undefined ? Date.now() - this.turnStartedAt : 0,
+      toolCalls: this.turnToolCalls,
+      ...(this.turnLastTool !== undefined ? { lastTool: this.turnLastTool } : {}),
+      ...(this.turnTokens !== undefined ? { tokens: this.turnTokens } : {}),
+    };
   }
 
   private forwardEvent(event: AgentEvent): void {

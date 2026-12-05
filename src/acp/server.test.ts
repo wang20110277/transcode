@@ -567,3 +567,36 @@ describe('session/prompt outputSchema 校验', () => {
     expect(plain.error).toBeUndefined();
   });
 });
+
+describe('ping 扩展方法', () => {
+  test('空闲 → {busy:false} 无进度字段', async () => {
+    const server = makeServer();
+    await server.call('session/new', { cwd: workspaceA });
+    const frame = await server.call('ping');
+    expect(frame.result).toEqual({ busy: false });
+  });
+
+  test('prompt 进行中 ping 即时应答:busy true,应答先于 prompt 返回;mock 无 usage → tokens 缺省', async () => {
+    const server = makeServer();
+    const created = (await server.call('session/new', { cwd: workspaceA })).result as {
+      sessionId: string;
+    };
+    const promptFrame = server.call('session/prompt', {
+      sessionId: created.sessionId,
+      prompt: [{ type: 'text', text: '普通一轮' }],
+    });
+    const pingFrame = server.call('ping');
+    const ping = await pingFrame;
+    expect(ping.result).toMatchObject({ busy: true });
+    expect(typeof (ping.result as { elapsedMs?: number }).elapsedMs).toBe('number');
+    expect((ping.result as { tokens?: unknown }).tokens).toBeUndefined();
+    const prompt = await promptFrame;
+    expect(prompt.error).toBeUndefined();
+  });
+
+  test('未知方法错误形态不变(methodNotFound)', async () => {
+    const server = makeServer();
+    const frame = await server.call('definitely/not/a/method');
+    expect(frame.error?.code).toBe(-32601);
+  });
+});

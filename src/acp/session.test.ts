@@ -513,3 +513,44 @@ describe('session/prompt outputSchema(方案 A)', () => {
     expect(textChunks(updates)).toEqual(['[mock] 普通一轮']);
   });
 });
+
+describe('liveProgress(轮内计数)', () => {
+  test('tool_call/usage 喂计数;轮末复位;第二轮从零;tokens 无则缺省', async () => {
+    const updates: unknown[] = [];
+    const host: AcpSessionHost = {
+      sendUpdate: (_sessionId, update) => {
+        updates.push(update);
+      },
+      requestPermission: async () => ({ outcome: { outcome: 'selected', optionId: 'once' } }),
+    };
+    const session = new AcpSession(host, workspace, 'glmc:glm-5.3-flash');
+    const p = session.prompt({
+      sessionId: session.id,
+      prompt: [{ type: 'text', text: 'MOCK_SCHEMA_OK' }],
+      outputSchema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] },
+    });
+    let prog = session.liveProgress();
+    expect(prog.busy).toBe(true);
+    expect(prog.toolCalls).toBe(0);
+    expect(prog.tokens).toBeUndefined();
+    const tap = (event: never) =>
+      (session as unknown as { tapTurnProgress(event: never): void }).tapTurnProgress(event);
+    tap({ type: 'tool_call', toolCallId: 'x', name: 'bash', title: 't', kind: 'execute', input: {} } as never);
+    tap({ type: 'usage', inputTokens: 5, outputTokens: 7 } as never);
+    prog = session.liveProgress();
+    expect(prog.busy).toBe(true);
+    expect(prog.toolCalls).toBe(1);
+    expect(prog.lastTool).toBe('bash');
+    expect(prog.tokens).toEqual({ in: 5, out: 7 });
+    expect(prog.elapsedMs).toBeGreaterThanOrEqual(0);
+    await p;
+    expect(session.liveProgress()).toEqual({ busy: false });
+    const p2 = session.prompt({ sessionId: session.id, prompt: [{ type: 'text', text: '第二轮' }] });
+    prog = session.liveProgress();
+    expect(prog.busy).toBe(true);
+    expect(prog.toolCalls).toBe(0);
+    expect(prog.lastTool).toBeUndefined();
+    expect(prog.tokens).toBeUndefined();
+    await p2;
+  });
+});

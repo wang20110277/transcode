@@ -192,6 +192,25 @@ export class AcpServer implements AcpSessionHost {
         return { sessions };
       }
 
+      // transcode extension: liveness + in-turn progress. The transport
+      // dispatches lines independently, so this answers while a
+      // session/prompt is still running. With several busy sessions the
+      // progress reflects the most recently started turn.
+      case 'ping': {
+        let busiest: AcpSession | undefined;
+        let busiestStart = -1;
+        for (const session of this.sessions.values()) {
+          const progress = session.liveProgress();
+          if (!progress.busy) continue;
+          const started = Date.now() - (progress.elapsedMs ?? 0);
+          if (started >= busiestStart) {
+            busiestStart = started;
+            busiest = session;
+          }
+        }
+        return busiest ? busiest.liveProgress() : { busy: false };
+      }
+
       // Closes the live session; the disk record stays loadable. close()
       // also blocks a still-unwinding round's late persist from clobbering
       // whatever a re-loaded session writes next.

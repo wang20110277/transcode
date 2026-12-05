@@ -58,6 +58,12 @@ export type AgentEvent =
       skippedPermission?: boolean;
       /** The rule that allowed a mutating call without asking. */
       allowedBy?: string;
+    }
+  | {
+      /** Per-request token usage, emitted at stream completion so live consumers (ACP ping progress) can count. Else-if consumers ignore it. */
+      type: 'usage';
+      inputTokens?: number;
+      outputTokens?: number;
     };
 
 export interface PermissionRequest {
@@ -534,6 +540,11 @@ async function runAgentLoopInner(
             ? { cacheReadTokens: usage.input_token_details.cache_read }
             : {}),
           ts: Date.now(),
+        });
+        await options.onEvent({
+          type: 'usage',
+          ...(usage && typeof usage.input_tokens === 'number' ? { inputTokens: usage.input_tokens } : {}),
+          ...(usage && typeof usage.output_tokens === 'number' ? { outputTokens: usage.output_tokens } : {}),
         });
       } catch (error) {
         if (options.signal?.aborted) return { stopReason: 'cancelled', messages };
