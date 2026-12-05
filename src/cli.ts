@@ -50,6 +50,42 @@ export async function runCli(argv: string[]): Promise<void> {
     return;
   }
 
+  if (command === 'stats') {
+    // Efficiency report over the folded per-session stats files. Read-only;
+    // default window 7 days, `--days N` to widen. An invalid value is
+    // refused loudly rather than silently falling back.
+    const { parseDaysFlag, renderStatsReport } = await import('./stats-report.js');
+    const daysIndex = rest.indexOf('--days');
+    const days = parseDaysFlag(daysIndex >= 0 ? rest[daysIndex + 1] : undefined);
+    if (days === null) {
+      process.stderr.write('[transcode] --days 需为 ≥1 的整数天\n');
+      process.exitCode = 1;
+      return;
+    }
+    const { existsSync, readdirSync, readFileSync } = await import('node:fs');
+    const { homedir } = await import('node:os');
+    const path = await import('node:path');
+    const root = process.env.TRANSCODE_STATS_DIR ?? path.join(homedir(), '.transcode', 'stats');
+    const files: Array<{ path: string; raw: unknown }> = [];
+    if (existsSync(root)) {
+      for (const project of readdirSync(root, { withFileTypes: true })) {
+        if (!project.isDirectory()) continue;
+        const projectDir = path.join(root, project.name);
+        for (const entry of readdirSync(projectDir, { withFileTypes: true })) {
+          if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+          const file = path.join(projectDir, entry.name);
+          try {
+            files.push({ path: file, raw: JSON.parse(readFileSync(file, 'utf8')) });
+          } catch {
+            // A corrupt stats file must not sink the report.
+          }
+        }
+      }
+    }
+    process.stdout.write(renderStatsReport(files, Date.now(), days) + '\n');
+    return;
+  }
+
   if (command === 'run') {
     // No Ink here either: keep LangChain's per-chunk merge warnings out of a
     // piped run's stderr (same as the acp branch).
