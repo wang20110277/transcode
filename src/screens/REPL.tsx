@@ -1897,10 +1897,18 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         setHistoryIndex(-1);
         setSavedInput('');
         const { expandCustomCommand } = await import('../custom/commands.js');
-        await runChat(
-          expandCustomCommand(custom, args.length > 0 ? args.join(' ') : undefined),
-          trimmed,
-        );
+        try {
+          await runChat(
+            expandCustomCommand(custom, args.length > 0 ? args.join(' ') : undefined),
+            trimmed,
+          );
+        } catch (error) {
+          // #42: the command file vanished between discovery and expansion —
+          // expandCustomCommand names it; land it visibly instead of an
+          // unhandled rejection the user never sees.
+          addHistory({ input: trimmed, output: `⚠ ${(error as Error).message}` });
+          return;
+        }
         return;
       }
       // A user-invocable skill direct call runs the SAME expansion as the

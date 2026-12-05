@@ -15,12 +15,18 @@ import { parseSkillFile } from '../../skills/frontmatter.js';
  * dispatch context contract (task in → self-contained report out) intact
  * whatever the custom prompt says.
  */
-function fileRolePrompt(entry: AgentFileEntry): string {
-  let raw = '';
+export function fileRolePrompt(entry: AgentFileEntry): string {
+  let raw: string;
   try {
     raw = require('node:fs').readFileSync(entry.filePath, 'utf8');
   } catch {
-    raw = '';
+    // #42: discovered-then-deleted — the old silent empty body degraded the
+    // role to the bare report contract with no trace. Name the vanished
+    // file; the dispatcher gets an actionable error instead of a
+    // mysteriously useless report.
+    throw new Error(
+      `Agent file for role "${entry.name}" vanished between discovery and dispatch: ${entry.filePath}`,
+    );
   }
   const content = parseSkillFile(raw)?.body ?? raw;
   const capped =
@@ -73,7 +79,9 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
     kind: 'execute',
     isMutating: true,
     schema: z.object({
-      role: z.string().describe('Role configured via /route (e.g. research, analysis)'),
+      role: z
+        .string()
+        .describe('Role configured via /route or agent files (e.g. research, analysis)'),
       task: z.string().describe('Fully self-contained sub-task description'),
       tools: z
         .array(z.string())

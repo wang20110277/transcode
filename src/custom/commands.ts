@@ -143,11 +143,14 @@ export async function discoverCustomCommands(cwd: string): Promise<CustomCommand
 
 /** The expanded prompt: file body read fresh, template rules applied. */
 export function expandCustomCommand(entry: CustomCommandEntry, args?: string): string {
-  let raw = '';
+  let raw: string;
   try {
     raw = require('node:fs').readFileSync(entry.filePath, 'utf8');
   } catch {
-    raw = '';
+    // #42: discovered-then-deleted — the old silent empty body ran a chat
+    // turn on a blank prompt with no trace. Name the vanished file; the
+    // REPL call site lands this as a visible ⚠ history entry.
+    throw new Error(`命令文件已消失:${entry.filePath}(发现后被删?请重建或清理该条目)`);
   }
   const content = parseSkillFile(raw)?.body ?? raw;
   return expandTemplate(content, args);
