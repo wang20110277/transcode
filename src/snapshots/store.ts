@@ -8,7 +8,9 @@ export interface TurnMeta {
   files: Record<string, string>;
   /** Workspace-relative paths first created this turn (deleted on undo). */
   created: string[];
-  /** Paths honestly reported as not restorable (baseline D/R entries, oversize). */
+  /** Honestly-reported not-restorable entries: baseline D/R paths, oversize,
+   *  and the non-path marker "(git 状态不可用)" when seal's post-status
+   *  failed after a successful baseline (#53). */
   uncovered: string[];
   /** Clean tracked paths deleted this turn; undo restores them from HEAD. */
   gitRestore: string[];

@@ -88,11 +88,15 @@ async function loadAgentDir(dir: string, source: AgentSource): Promise<AgentFile
       .split('\n')
       .map((line) => line.replace(/^#\s*/, '').trim())
       .find(Boolean) ?? '').slice(0, DESCRIPTION_FALLBACK_CHARS);
+    // #38: a separators-only field ("," / " ,,") parses to [] — truthy, so a
+    // naive spread pins a zero-tool whitelist and silently neuters the
+    // subagent. An empty parse means undeclared: fall back to the default.
+    const tools = fields.tools?.trim() ? parseToolsField(fields.tools) : undefined;
     entries.push({
       name,
       description: fields.description?.trim() || fallback,
       ...(fields.model?.trim() ? { modelSpec: fields.model.trim() } : {}),
-      ...(fields.tools?.trim() ? { tools: parseToolsField(fields.tools) } : {}),
+      ...(tools && tools.length > 0 ? { tools } : {}),
       filePath,
       source,
     });

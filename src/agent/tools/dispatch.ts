@@ -8,6 +8,7 @@ import { createModel, getRouting } from '../../provider/provider.js';
 import { resolveContextTokens } from '../../sessions/compact.js';
 import { discoverAgentFiles, type AgentFileEntry } from '../../custom/agents.js';
 import { parseSkillFile } from '../../skills/frontmatter.js';
+import { BODY_MAX_CHARS } from '../../custom/template.js';
 
 /**
  * A file-defined role's system prompt: the file body (read fresh, capped)
@@ -15,12 +16,18 @@ import { parseSkillFile } from '../../skills/frontmatter.js';
  * dispatch context contract (task in → self-contained report out) intact
  * whatever the custom prompt says.
  */
-function fileRolePrompt(entry: AgentFileEntry): string {
-  let raw = '';
+export function fileRolePrompt(entry: AgentFileEntry): string {
+  let raw: string;
   try {
     raw = require('node:fs').readFileSync(entry.filePath, 'utf8');
   } catch {
-    raw = '';
+    // #42: discovered-then-deleted — the old silent empty body degraded the
+    // role to the bare report contract with no trace. Name the vanished
+    // file; the dispatcher gets an actionable error instead of a
+    // mysteriously useless report.
+    throw new Error(
+      `Agent file for role "${entry.name}" vanished between discovery and dispatch: ${entry.filePath}`,
+    );
   }
   const content = parseSkillFile(raw)?.body ?? raw;
   const capped =
@@ -40,7 +47,6 @@ export interface DispatchDeps {
 
 const DEFAULT_WHITELIST = ['read_file', 'glob', 'grep'];
 const MAX_REPORT_CHARS = 30_000;
-const BODY_MAX_CHARS = 16_000;
 
 /** The dispatch context contract: task text in → final report out. /route roles use it alone; file-defined roles append it after their custom prompt body. */
 const SUBAGENT_REPORT_CONTRACT =
@@ -73,7 +79,9 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
     kind: 'execute',
     isMutating: true,
     schema: z.object({
-      role: z.string().describe('Role configured via /route (e.g. research, analysis)'),
+      role: z
+        .string()
+        .describe('Role configured via /route or agent files (e.g. research, analysis)'),
       task: z.string().describe('Fully self-contained sub-task description'),
       tools: z
         .array(z.string())
@@ -117,7 +125,7 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
         ? (input.tools as string[]).map((name) => String(name))
         : undefined;
       let requested: string[];
-      if (agentFile?.tools) {
+      if (agentFile?.tools && agentFile.tools.length > 0) {
         // A pinned whitelist is the author's contract: the caller cannot
         // widen (or narrow) it — an explicit tools argument is an error, not
         // a silent override.

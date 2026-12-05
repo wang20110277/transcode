@@ -5,7 +5,8 @@ import path from 'node:path';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { AgentLoopOptions, AgentLoopResult } from '../loop.js';
-import { createDispatchAgentTool } from './dispatch.js';
+import { createDispatchAgentTool, fileRolePrompt } from './dispatch.js';
+import { discoverAgentFiles } from '../../custom/agents.js';
 import { readFileTool } from './files.js';
 import { globTool } from './search.js';
 import { setRouting } from '../../provider/provider.js';
@@ -201,6 +202,13 @@ describe('dispatch_agent 文件式角色', () => {
   function fileTool() {
     return createDispatchAgentTool({ runLoop: runLoopStub, tools: pool, model: recordingModel });
   }
+
+  test('#42 agent 文件在发现与派发之间被删:fileRolePrompt 具名抛错,不静默裸契约', async () => {
+    putAgentFile('ghost.md', '---\ndescription: d\nmodel: glmc\n---\n角色正文。');
+    const entry = (await discoverAgentFiles('/tmp')).find((e) => e.name === 'ghost')!;
+    rmSync(entry.filePath); // 发现之后、构建提示词之前文件消失
+    expect(() => fileRolePrompt(entry)).toThrow(/ghost\.md|vanished/);
+  });
 
   test('角色命中文件:正文+契约尾段,frontmatter model 生效', async () => {
     putAgentFile(

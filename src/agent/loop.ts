@@ -95,7 +95,7 @@ export interface AgentLoopOptions {
   requestPermission?: RequestPermission;
   /** Session state shared across tool calls (shell cwd, read files). Created when absent. */
   toolSession?: ToolSession;
-  /** Spec of the run's model; stamped onto the tool session (never clobbers a switched value) so file-defined dispatch roles can default to it. */
+  /** Spec of the run's model; stamped onto the tool session every run (REPL/ACP pass their current spec, so mid-session /models switches propagate; nested runs without a spec keep the session's value) so file-defined dispatch roles can default to it. */
   modelSpec?: string;
   /** Plan mode: read-only exploration; mutating tools are denied with guidance. */
   planMode?: boolean;

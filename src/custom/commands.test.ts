@@ -100,8 +100,14 @@ describe('expandCustomCommand', () => {
     expect(out.length).toBeLessThan(17_000);
     expect(out).toContain('(body truncated)');
   });
-});
 
+  test('#42 发现后被删的命令文件:展开具名抛错,不静默空正文', async () => {
+    putCommand(commandsHome(), 'gone.md', '---\ndescription: d\n---\nBODY');
+    const entry = (await discoverCustomCommands(workspace)).find((e) => e.name === 'gone')!;
+    rmSync(entry.filePath);
+    expect(() => expandCustomCommand(entry)).toThrow(/gone\.md|vanished|消失/);
+  });
+});
 describe('resolveCustomCommand', () => {
   test('只回胜者,查无返回 undefined', async () => {
     putCommand(commandsHome(), 'win.md', '---\ndescription: W\n---\nw');

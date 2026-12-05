@@ -75,6 +75,14 @@ describe('discoverAgentFiles', () => {
     expect(a.tools).toEqual(['read_file', 'grep']);
   });
 
+  test('#38 纯分隔符 tools(如 ",")解析为空时视同未声明,不钉死零工具', async () => {
+    putAgent(agentFilesHome(), 'comma.md', '---\ndescription: d\ntools: ,\n---\nbody');
+    putAgent(agentFilesHome(), 'spaces.md', '---\ndescription: d\ntools: , ,,\n---\nbody');
+    const found = await discoverAgentFiles(workspace);
+    expect(found.find((e) => e.name === 'comma')!.tools).toBeUndefined();
+    expect(found.find((e) => e.name === 'spaces')!.tools).toBeUndefined();
+  });
+
   test('裸正文文件加载(全缺省)', async () => {
     putAgent(agentFilesHome(), 'bare.md', '# 深度审查\n\n你是一个审查员。');
     const bare = (await discoverAgentFiles(workspace)).find((e) => e.name === 'bare')!;

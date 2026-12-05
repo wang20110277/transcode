@@ -110,6 +110,19 @@ describe('discoverSkills', () => {
 });
 
 describe('expandSkill', () => {
+  test('#42 SKILL.md 在发现与展开之间被删:具名抛错,不静默空正文', () => {
+    const entry: SkillEntry = {
+      name: 'gone',
+      displayName: 'gone',
+      description: 'd',
+      userInvocable: true,
+      modelInvocable: true,
+      baseDir: '/nonexistent-skill-dir-xyz',
+      source: 'project',
+    };
+    expect(() => expandSkill(entry)).toThrow(/SKILL\.md|消失|vanished/);
+  });
+
   test('三种参数形态与 ${SKILL_DIR} 替换', async () => {
     const dir = path.join(process.env.TRANSCODE_SKILLS_HOME!, 'sk');
     putSkill(process.env.TRANSCODE_SKILLS_HOME!, 'sk', 'description: d');

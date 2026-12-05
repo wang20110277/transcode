@@ -117,6 +117,10 @@ export class TurnSnapshot {
   /** Untracked paths at baseline: the diff base for bash-created files. */
   private readonly baselineUntracked = new Set<string>();
   private gitRoot: string | null = null;
+  /** realpath of root/gitRoot, resolved ONCE — porcelain rows used to
+   * realpathSync both per entry (#53); neither path changes mid-turn. */
+  private rootReal: string | null = null;
+  private gitRootReal: string | null = null;
   private baselineRan = false;
   private copiedBytes = 0;
   private sealed = false;
@@ -149,6 +153,7 @@ export class TurnSnapshot {
     const status = await this.git.status(this.root).catch(() => null);
     if (!status) return;
     this.gitRoot = status.gitRoot;
+    this.gitRootReal = safeRealpath(status.gitRoot);
     for (const entry of parsePorcelainZ(status.porcelain)) {
       const rel = this.wsRel(entry.path);
       if (rel === null) continue;
@@ -215,6 +220,14 @@ export class TurnSnapshot {
             this.meta.gitModified.push(rel);
           }
         }
+      } else {
+        // #53: baseline ran inside a repo, so a null post-status means the
+        // status call itself failed (timeout/64MB buffer overflow) — the
+        // post-diff is silently missable: bash-created files and deletions
+        // of clean tracked files would vanish from the undo report. Record
+        // the blind spot in uncovered instead: it is not a path, but the
+        // /undo report prints the list and the user sees the gap.
+        this.meta.uncovered.push('(git 状态不可用)');
       }
     }
     for (const rel of [
@@ -290,10 +303,13 @@ export class TurnSnapshot {
 
   /** Repo-root-relative porcelain path -> workspace-relative, null outside.
    * Both sides are canonicalized: git reports physical paths
-   * (/private/var/… on macOS) while the workspace root may be symlinked. */
+   * (/private/var/… on macOS) while the workspace root may be symlinked.
+   * Cached realpaths (#53): per-entry realpathSync of two fixed paths was
+   * pure overhead on large dirty areas. */
   private wsRel(repoRel: string): string | null {
-    const abs = path.resolve(realpathSync(this.gitRoot!), repoRel);
-    const rel = path.relative(realpathSync(this.root), abs);
+    this.rootReal ??= safeRealpath(this.root);
+    const abs = path.resolve(this.gitRootReal ?? this.gitRoot!, repoRel);
+    const rel = path.relative(this.rootReal, abs);
     if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
     return rel.split(path.sep).join('/');
   }
@@ -309,6 +325,15 @@ export class TurnSnapshot {
 
 function sha256Hex(data: Buffer): string {
   return createHash('sha256').update(data).digest('hex');
+}
+
+/** realpath that never throws (a vanished dir canonicalizes to itself). */
+function safeRealpath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
 }
 
 /** What one /undo did (or, when not applied, would do). */
