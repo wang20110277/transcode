@@ -191,6 +191,67 @@ describe('TurnSnapshot git 层', () => {
     expect(meta.uncovered).toContain('(git 状态不可用)');
   });
 
+  test('#68 跨轮去重:与上轮 seal 哈希相同的脏文件硬链不重拷(同 inode)', async () => {
+    writeFileSync(path.join(work, 'big.txt'), 'SAME-BYTES');
+    const z = ' M big.txt\0';
+    const t1 = new TurnSnapshot({ sessionId: 'dedup', turnNo: 1, root: work, git: fakeGit([z, z]) });
+    await t1.ensureGitBaseline();
+    await t1.seal();
+    const t2 = new TurnSnapshot({ sessionId: 'dedup', turnNo: 2, root: work, git: fakeGit([z, z]) });
+    await t2.ensureGitBaseline();
+    const f1 = path.join(turnDir('dedup', 1), 'files', 'big.txt');
+    const f2 = path.join(turnDir('dedup', 2), 'files', 'big.txt');
+    expect(existsSync(f2)).toBe(true);
+    expect(statSync(f2).ino).toBe(statSync(f1).ino); // 硬链:同一 inode
+    expect(readFileSync(f2, 'utf8')).toBe('SAME-BYTES');
+  });
+
+  test('#68 生命周期:去重硬链在上轮目录被 /undo 消费(删目录)后仍持有数据', async () => {
+    writeFileSync(path.join(work, 'keep.txt'), 'STABLE');
+    const z = ' M keep.txt\0';
+    const t1 = new TurnSnapshot({ sessionId: 'life', turnNo: 1, root: work, git: fakeGit([z, z]) });
+    await t1.ensureGitBaseline();
+    await t1.seal();
+    const t2 = new TurnSnapshot({ sessionId: 'life', turnNo: 2, root: work, git: fakeGit([z, z]) });
+    await t2.ensureGitBaseline();
+    await t2.seal();
+    const r1 = await applyUndo('life', work, { overwriteDiverged: false });
+    expect(r1.turnNo).toBe(2); // 消费第 2 轮,目录被删
+    const f1 = path.join(turnDir('life', 1), 'files', 'keep.txt');
+    expect(existsSync(f1)).toBe(true); // 硬链同伴被删名,第 1 轮自己的名字仍在
+    expect(readFileSync(f1, 'utf8')).toBe('STABLE');
+    const r2 = await applyUndo('life', work, { overwriteDiverged: false });
+    expect(r2.turnNo).toBe(1);
+    expect(readFileSync(path.join(work, 'keep.txt'), 'utf8')).toBe('STABLE');
+  });
+
+  test('#68 上轮快照缺失/哈希不匹配时回退真拷贝(不同 inode)', async () => {
+    writeFileSync(path.join(work, 'c1.txt'), 'V1');
+    const z1 = ' M c1.txt\0';
+    const t1 = new TurnSnapshot({ sessionId: 'fallback', turnNo: 1, root: work, git: fakeGit([z1, z1]) });
+    await t1.ensureGitBaseline();
+    await t1.seal();
+    // 轮间内容变了:哈希不匹配 → 拷贝
+    writeFileSync(path.join(work, 'c1.txt'), 'V2-CHANGED');
+    writeFileSync(path.join(work, 'c2.txt'), 'NEW');
+    const z2 = ' M c1.txt\0 M c2.txt\0';
+    const t2 = new TurnSnapshot({ sessionId: 'fallback', turnNo: 2, root: work, git: fakeGit([z2, z2]) });
+    await t2.ensureGitBaseline();
+    expect(statSync(path.join(turnDir('fallback', 2), 'files', 'c1.txt')).ino).not.toBe(
+      statSync(path.join(turnDir('fallback', 1), 'files', 'c1.txt')).ino,
+    );
+    expect(readFileSync(path.join(turnDir('fallback', 2), 'files', 'c1.txt'), 'utf8')).toBe('V2-CHANGED');
+    expect(readFileSync(path.join(turnDir('fallback', 2), 'files', 'c2.txt'), 'utf8')).toBe('NEW');
+  });
+
+  test('#68 盲区标记单独保轮:干净基线 + seal 状态不可用,轮目录留下供 /undo 报出', async () => {
+    const t = new TurnSnapshot({ sessionId: 'gap', turnNo: 1, root: work, git: fakeGit(['', null]) });
+    await t.ensureGitBaseline();
+    await t.seal();
+    expect(existsSync(turnDir('gap', 1))).toBe(true);
+    expect(readTurnMeta('gap', 1)!.uncovered).toContain('(git 状态不可用)');
+  });
+
   test('真仓库集成:基线→改→删→seal,快照是轮前字节', async () => {
     const repo = mkdtempSync(path.join(tmpdir(), 'transcode-snapgit-test-'));
     try {

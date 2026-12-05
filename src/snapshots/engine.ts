@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gitRootOf } from '../agent/context-files.js';
 import {
@@ -14,6 +14,9 @@ import {
   writeTurnMeta,
   type TurnMeta,
 } from './store.js';
+
+/** #53: seal 的 post-status 失败(超时/超限)时记入 uncovered 的非路径标记。 */
+export const GIT_STATUS_GAP = '(git 状态不可用)';
 
 /** Read-only git access for the snapshot engine. Never writes to the repo. */
 export interface GitOps {
@@ -227,7 +230,7 @@ export class TurnSnapshot {
         // of clean tracked files would vanish from the undo report. Record
         // the blind spot in uncovered instead: it is not a path, but the
         // /undo report prints the list and the user sees the gap.
-        this.meta.uncovered.push('(git 状态不可用)');
+        this.meta.uncovered.push(GIT_STATUS_GAP);
       }
     }
     for (const rel of [
@@ -241,11 +244,14 @@ export class TurnSnapshot {
         this.meta.touchedAfter[rel] = '';
       }
     }
+    // #68: 盲区标记单独保轮——否则干净基线 + seal 状态不可用会删掉轮目录,
+    // /undo 无从报出"(git 状态不可用)"(评审 Minor2 与去重同轮裁定)。
     const restorable =
       Object.keys(this.meta.files).length > 0 ||
       this.meta.created.length > 0 ||
       this.meta.gitRestore.length > 0 ||
-      this.meta.gitModified.length > 0;
+      this.meta.gitModified.length > 0 ||
+      this.meta.uncovered.includes(GIT_STATUS_GAP);
     if (!restorable) {
       deleteTurn(this.sessionId, this.turnNo);
       return;
@@ -282,17 +288,70 @@ export class TurnSnapshot {
       this.persist();
       return;
     }
-    if (!exists) {
-      this.meta.created.push(rel);
+    if (exists) {
+      // #68: hash once, try the hardlink path first, else copy (mode-preserving).
+      let currentHash = '';
+      try {
+        currentHash = sha256Hex(readFileSync(abs));
+      } catch {
+        currentHash = '';
+      }
+      if (currentHash && this.linkFromPreviousTurn(rel, abs, currentHash, size)) return;
+      const dest = path.join(turnDir(this.sessionId, this.turnNo), 'files', encodeRelPath(rel));
+      mkdirSync(path.dirname(dest), { recursive: true });
+      copyFileSync(abs, dest); // preserves mode, binary-safe
+      this.copiedBytes += size;
+      this.meta.files[encodeRelPath(rel)] = rel;
+      if (currentHash) this.recordBaselineHash(rel, currentHash);
       this.persist();
       return;
     }
-    const dest = path.join(turnDir(this.sessionId, this.turnNo), 'files', encodeRelPath(rel));
-    mkdirSync(path.dirname(dest), { recursive: true });
-    copyFileSync(abs, dest); // preserves mode, binary-safe
-    this.copiedBytes += size;
-    this.meta.files[encodeRelPath(rel)] = rel;
+    this.meta.created.push(rel);
     this.persist();
+  }
+
+  /**
+   * #68 cross-turn content-addressed dedup: when this turn's baseline
+   * bytes for `rel` hash-match the PREVIOUS turn's BASELINE hash
+   * (touchedBefore — the bytes its snapshot copy actually holds), hardlink
+   * its copy instead of re-copying. NOT touchedAfter: that is the seal-time
+   * hash (post-edit bytes), equal to the snapshot file only when the
+   * previous turn never touched the file — conflating them restores WRONG
+   * bytes across a turn that edited the file (caught by the undo-chain
+   * test). Hardlinks share the inode: consuming the previous turn's
+   * directory only removes one NAME — this turn's link keeps the data
+   * alive, no reference-lifecycle surface. Budget still counts the size
+   * (conservative). Any mismatch/absence falls back to a real copy.
+   */
+  private linkFromPreviousTurn(rel: string, abs: string, currentHash: string, size: number): boolean {
+    const prevNo = this.turnNo - 1;
+    if (prevNo < 1) return false;
+    let prevMeta: TurnMeta | null = null;
+    try {
+      prevMeta = readTurnMeta(this.sessionId, prevNo);
+    } catch {
+      return false;
+    }
+    if (!prevMeta?.touchedBefore) return false; // older meta: no baseline hashes
+    if (!Object.values(prevMeta.files).includes(rel)) return false;
+    if (prevMeta.touchedBefore[rel] !== currentHash) return false;
+    const encoded = encodeRelPath(rel);
+    const dest = path.join(turnDir(this.sessionId, this.turnNo), 'files', encoded);
+    try {
+      mkdirSync(path.dirname(dest), { recursive: true });
+      linkSync(path.join(turnDir(this.sessionId, prevNo), 'files', encoded), dest);
+    } catch {
+      return false; // prev gone / cross-device / FS without links → copy
+    }
+    this.copiedBytes += size;
+    this.meta.files[encoded] = rel;
+    this.recordBaselineHash(rel, currentHash);
+    this.persist();
+    return true;
+  }
+
+  private recordBaselineHash(rel: string, hash: string): void {
+    (this.meta.touchedBefore ??= {})[rel] = hash;
   }
 
   private async markUncovered(rel: string): Promise<void> {
