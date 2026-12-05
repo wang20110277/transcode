@@ -5,24 +5,38 @@
  * queue (nothing auto-fires); Esc at idle clears it.
  */
 
+export interface QueueItem {
+  text: string;
+  /**
+   * True when this dispatch's slash event was already recorded at its
+   * ORIGINAL submit — the runChat busy-guard re-queue path (#61). The
+   * replay re-enters handleSubmit's full chain and must not record it a
+   * second time. The keydown busy-Enqueue leaves it false: that dispatch
+   * has not been recorded yet, the replay is its only record.
+   */
+  slashCounted: boolean;
+}
+
 export type QueueAction =
-  | { type: 'enqueue'; text: string }
+  | { type: 'enqueue'; text: string; slashCounted?: boolean }
   | { type: 'turnEnded' }
   | { type: 'frozen' }
   | { type: 'submitNext' }
   | { type: 'clear' };
 
 export interface QueueState {
-  queue: string[];
-  submit?: string;
+  queue: QueueItem[];
+  submit?: QueueItem;
 }
 
-export function reduceQueue(queue: string[], action: QueueAction): QueueState {
+export function reduceQueue(queue: QueueItem[], action: QueueAction): QueueState {
   switch (action.type) {
     case 'enqueue': {
       const text = action.text.trim();
       if (!text) return { queue };
-      return { queue: [...queue, text] };
+      return {
+        queue: [...queue, { text, slashCounted: action.slashCounted === true }],
+      };
     }
     case 'turnEnded':
     case 'submitNext': {

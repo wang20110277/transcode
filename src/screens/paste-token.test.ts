@@ -108,4 +108,24 @@ describe('truncateEchoDisplay', () => {
     const r = truncateEchoDisplay('a'.repeat(10_501));
     expect(r).toContain('… +0 lines …');
   });
+  test('#62 切界不劈代理对:头尾边界处的 astral 字符保持完整(不产生孤立代理项)', () => {
+    const pair = '𝐀'; // U+1D400 — one astral char, two UTF-16 units
+    // Head cut lands at unit 2500; a pair at units 2499/2500 straddles it.
+    const prefix = 'x'.repeat(2499) + pair;
+    // Total 15002 units; the tail cut (15002-2500=12502) straddles a pair
+    // placed at units 12501/12502.
+    const text = prefix + 'y'.repeat(10_000) + pair + 'z'.repeat(2499);
+    expect(text.length).toBe(15_002);
+    const r = truncateEchoDisplay(text);
+    const headPart = r.slice(0, r.indexOf('\n… +'));
+    const tailPart = r.slice(r.lastIndexOf('…\n') + 2);
+    // A lone high surrogate at the head seam / lone low at the tail seam
+    // renders U+FFFD at the join — the cut must step off the pair.
+    expect(/[\uD800-\uDBFF]$/.test(headPart)).toBe(false);
+    expect(/^[\uDC00-\uDFFF]/.test(tailPart)).toBe(false);
+    // The straddling chars moved into the folded middle, whole.
+    expect(headPart).toBe('x'.repeat(2499));
+    expect(tailPart).toBe('z'.repeat(2499));
+    expect(r).toContain('… +0 lines …');
+  });
 });

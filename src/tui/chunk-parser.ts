@@ -48,17 +48,42 @@ export function splitKeys(chunk: string): string[] {
 }
 
 function rawSplitKeys(chunk: string): string[] {
-  if (chunk.charCodeAt(0) !== 0x1b) return [...chunk];
-  // Escape sequence: lone ESC, ESC+single char, or CSI/SS3 ending at the
-  // first letter/~ (parameter bytes 0x30-0x3F, intermediates 0x20-0x2F).
-  // Lone ESC, or ESC+char (terminals send Alt-modified keys this way —
-  // keep as one key). CSI/SS3 sequences end at the first letter/~.
-  let end = 2;
-  if (chunk[1] === '[' || chunk[1] === 'O') {
-    while (end < chunk.length && !/[a-zA-Z~]/.test(chunk[end]!)) end++;
-    end = Math.min(end + 1, chunk.length);
+  // Walk the whole burst left to right (#54): the runtime merges rapid
+  // keypresses into one chunk ("\x1b[A\x1b[B" for two arrow taps), so
+  // EVERY escape sequence must be carved out whole — mid-chunk sequences
+  // too, not just the leading one — and lone characters stand alone.
+  const keys: string[] = [];
+  let i = 0;
+  while (i < chunk.length) {
+    if (chunk.charCodeAt(i) !== 0x1b) {
+      // One KEY is one CHARACTER, not one code unit: a surrogate pair is a
+      // single astral char and stays whole (review Minor #1 — the rewrite
+      // briefly split pairs; the pre-rewrite [...chunk] iterated code
+      // points and did not). A lone half (malformed input) goes out alone.
+      const code = chunk.charCodeAt(i);
+      const next = chunk.charCodeAt(i + 1);
+      if (code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+        keys.push(chunk.slice(i, i + 2));
+        i += 2;
+      } else {
+        keys.push(chunk[i]!);
+        i++;
+      }
+      continue;
+    }
+    // Escape sequence: lone ESC, ESC+single char, or CSI/SS3 ending at
+    // the first letter/~ (parameter bytes 0x30-0x3F, intermediates
+    // 0x20-0x2F). Lone ESC, or ESC+char (terminals send Alt-modified
+    // keys this way — keep as one key). CSI/SS3 end at the first letter/~.
+    let end = i + 2;
+    if (chunk[i + 1] === '[' || chunk[i + 1] === 'O') {
+      while (end < chunk.length && !/[a-zA-Z~]/.test(chunk[end]!)) end++;
+      end = Math.min(end + 1, chunk.length);
+    }
+    keys.push(chunk.slice(i, end));
+    i = end;
   }
-  return [chunk.slice(0, end), ...[...chunk.slice(end)]];
+  return keys;
 }
 
 /**

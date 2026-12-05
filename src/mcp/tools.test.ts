@@ -210,7 +210,18 @@ describe('MCP 派生 schema 的出站 wire 往返', () => {
         temperature: 0,
         configuration: { baseURL: `http://localhost:${server.port}/v1` },
       });
-      await model.bindTools(bindableTools([agentTool])).invoke([new HumanMessage('search')]);
+      // #50 转换零告警守卫:zod → 出站 JSON Schema 的整条链路不得吐
+      // console.warn(迁移前由 vendor 测试承担,LangChain 1.x 迁移后回钉;
+      // 告警 = 转换器遇到了它不认识的 schema 构造,wire 形状可能已悄悄劣化)。
+      const warns: string[] = [];
+      const origWarn = console.warn;
+      console.warn = (...args: unknown[]) => warns.push(args.map(String).join(' '));
+      try {
+        await model.bindTools(bindableTools([agentTool])).invoke([new HumanMessage('search')]);
+      } finally {
+        console.warn = origWarn;
+      }
+      expect(warns).toEqual([]);
       const fn = captured.tools[0].function;
       expect(fn.name).toBe('mcp__srv__search');
       // 1.x 原生转换器:必填 type 原样;非必填(nullable().optional())以

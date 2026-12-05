@@ -30,8 +30,14 @@ beforeAll(async () => {
         return { content: '标题完成' };
       },
       bindTools: () => ({
-        async stream() {
+        async stream(input: unknown) {
           call++;
+          // #63 busy-echo coverage: a prompt whose content carries the
+          // SLOW-MARK line stalls the first chunk long enough for the test
+          // to observe the busy echo mid-turn. Other prompts stream on.
+          if (JSON.stringify(input).includes('SLOW-MARK')) {
+            await new Promise((resolve) => setTimeout(resolve, 700));
+          }
           // Exact user shape: round 1 = intro text + two tool calls,
           // round 2 = final answer text after the last tool result.
           const rounds = [
@@ -190,6 +196,101 @@ describe('REPL turn landing (static architecture)', () => {
       instance.unmount();
       rmSync('/tmp/transcode-repl-it-token-config.json', { force: true });
       delete process.env.TRANSCODE_CONFIG_PATH;
+    }
+  });
+
+  test('忙时回显保持 token:生成中框外回显只显 token,不泄展开文(#63)', async () => {
+    process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-busy-config.json';
+    process.env.TRANSCODE_SESSIONS_DIR = '/tmp/transcode-repl-it-busy-sessions';
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-busy-config.json', '{}');
+    const { default: REPL } = await import('./REPL.js');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    try {
+      // The SLOW-MARK line stalls the scripted model's first chunk for
+      // 700ms — the busy window this test observes.
+      instance.stdin.emit('paste', 'SLOW-MARK 忙时第一行\n第二行\n第三行\n收尾尾部行');
+      let frame = instance.lastFrame() ?? '';
+      expect(frame).toContain('[Pasted text #1');
+      instance.stdin.write('\r');
+      const deadline = Date.now() + 8000;
+      frame = instance.lastFrame() ?? '';
+      while (Date.now() < deadline && !frame.includes('generating')) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        frame = instance.lastFrame() ?? '';
+      }
+      // Mid-turn: the busy echo carries the compact token only — the
+      // expanded paste must not leak into any live surface.
+      expect(frame).toContain('[Pasted text #1');
+      expect(frame).not.toContain('收尾尾部行');
+      // …and the turn lands with the expanded echo, token gone everywhere.
+      while (Date.now() < deadline && !frame.includes('收尾尾部行')) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        frame = instance.lastFrame() ?? '';
+      }
+      expect(frame).toContain('收尾尾部行');
+      expect(frame).not.toContain('[Pasted text #1');
+    } finally {
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-busy-config.json', { force: true });
+      rmSync('/tmp/transcode-repl-it-busy-sessions', { recursive: true, force: true });
+      delete process.env.TRANSCODE_CONFIG_PATH;
+      delete process.env.TRANSCODE_SESSIONS_DIR;
+    }
+  });
+
+  test('上箭头回溯→再提交:token 原样召回,再提交再展开(#63)', async () => {
+    process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-recall-config.json';
+    process.env.TRANSCODE_SESSIONS_DIR = '/tmp/transcode-repl-it-recall-sessions';
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-recall-config.json', '{}');
+    const { default: REPL } = await import('./REPL.js');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    try {
+      instance.stdin.emit('paste', '回溯轮第一行\n第二行\n第三行\n回溯尾部行');
+      instance.stdin.write('\r');
+      const deadline = Date.now() + 8000;
+      let frame = instance.lastFrame() ?? '';
+      while (Date.now() < deadline && !frame.includes('回溯尾部行')) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        frame = instance.lastFrame() ?? '';
+      }
+      // Landed: expanded echo, no token surface left.
+      expect(frame).not.toContain('[Pasted text #1');
+      // Up-arrow recalls the SUBMITTED form — the token, not the body.
+      instance.stdin.write('\x1b[A');
+      while (Date.now() < deadline && !frame.includes('[Pasted text #1')) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        frame = instance.lastFrame() ?? '';
+      }
+      expect(frame).toContain('[Pasted text #1');
+      // Resubmit: the content map is not pruned, the token expands again.
+      instance.stdin.write('\r');
+      while (
+        Date.now() < deadline &&
+        (frame.match(/回溯尾部行/g) ?? []).length < 2
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        frame = instance.lastFrame() ?? '';
+      }
+      expect((frame.match(/回溯尾部行/g) ?? []).length).toBeGreaterThanOrEqual(2);
+      expect(frame).not.toContain('[Pasted text #1');
+    } finally {
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-recall-config.json', { force: true });
+      rmSync('/tmp/transcode-repl-it-recall-sessions', { recursive: true, force: true });
+      delete process.env.TRANSCODE_CONFIG_PATH;
+      delete process.env.TRANSCODE_SESSIONS_DIR;
     }
   });
 

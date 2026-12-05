@@ -13,7 +13,7 @@ const asRecord = (value: unknown): Record<string, unknown> | undefined =>
     : undefined;
 
 export function jsonSchemaToZod(schema: unknown): z.ZodObject<z.ZodRawShape> {
-  return z.object(objectShape(schema)).passthrough();
+  return z.looseObject(objectShape(schema));
 }
 
 function objectShape(schema: unknown): z.ZodRawShape {
@@ -23,20 +23,20 @@ function objectShape(schema: unknown): z.ZodRawShape {
     ? ((record?.required as unknown[]).filter((item) => typeof item === 'string') as string[])
     : [];
   // zod 4 的 ZodRawShape 索引签名只读,先在可变记录里组装再交出去。
-  const shape: Record<string, z.ZodTypeAny> = {};
+  const shape: Record<string, z.ZodType> = {};
   for (const [key, propSchema] of Object.entries(properties)) {
     shape[key] = leafSchema(propSchema, required.includes(key));
   }
   return shape;
 }
 
-function leafSchema(schema: unknown, required: boolean): z.ZodTypeAny {
+function leafSchema(schema: unknown, required: boolean): z.ZodType {
   const record = asRecord(schema);
   const types = Array.isArray(record?.type) ? (record?.type as unknown[]) : undefined;
   const primary = (types ?? [record?.type]).find((item) => item !== 'null');
   const nullable = Array.isArray(types) && types.includes('null');
 
-  let out: z.ZodTypeAny;
+  let out: z.ZodType;
   switch (primary) {
     case 'string':
       out = z.string();

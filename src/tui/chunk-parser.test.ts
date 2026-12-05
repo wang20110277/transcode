@@ -21,12 +21,45 @@ describe('ChunkParser — 键流(非粘贴,行为与 splitKeys 一致)', () => {
 
   test('完整 CSI 序列整体成键(粘连的后续序列按既有 splitKeys 契约)', () => {
     const p = new ChunkParser();
-    // 既有行为:一个 chunk 只完整拆出第一个转义序列,其余按单字符拆
-    // (多序列粘连是遗留 wart,见 Minor 清单,不在本次范围内)。
     expect(p.feed('\x1b[Ax')).toEqual([
       { type: 'keys', keys: ['\x1b[A', 'x'] },
     ]);
     expect(p.feed('\x1bOP')).toEqual([{ type: 'keys', keys: ['\x1bOP'] }]);
+  });
+
+  test('#54 粘连的多转义序列每个整体成键(快速连按被 runtime 合并成一个 chunk)', () => {
+    const p = new ChunkParser();
+    expect(p.feed('\x1b[A\x1b[B')).toEqual([
+      { type: 'keys', keys: ['\x1b[A', '\x1b[B'] },
+    ]);
+    // 序列后的普通字符仍各自成键,不被吞
+    expect(p.feed('\x1b[Ax\x1b[B\r')).toEqual([
+      { type: 'keys', keys: ['\x1b[A', 'x', '\x1b[B', '\r'] },
+    ]);
+    // 中段序列(前有普通字符)同样整体成键
+    expect(p.feed('a\x1b[Db')).toEqual([
+      { type: 'keys', keys: ['a', '\x1b[D', 'b'] },
+    ]);
+    // Alt+char(ESC+单字符)连续也不拆散
+    expect(p.feed('\x1bax\x1bb')).toEqual([
+      { type: 'keys', keys: ['\x1ba', 'x', '\x1bb'] },
+    ]);
+  });
+
+  test('非 BMP 键入字符整体成键(一个 astral 字符 = 一键,按字符不按码元)', () => {
+    const p = new ChunkParser();
+    // 评审 Minor #1:重写循环曾把代理对拆成两个半代理键(旧 [...chunk]
+    // 按码点迭代不拆)。端态虽收敛,但"一键一字符"契约不容破。
+    expect(p.feed('\u{1D400}x')).toEqual([
+      { type: 'keys', keys: ['\u{1D400}', 'x'] },
+    ]);
+    expect(p.feed('a\u{1F600}b')).toEqual([
+      { type: 'keys', keys: ['a', '\u{1F600}', 'b'] },
+    ]);
+    // 孤立高代理项(理论上不该出现)仍按单码元送出,不吞不并
+    expect(p.feed('a\uD800b')).toEqual([
+      { type: 'keys', keys: ['a', '\uD800', 'b'] },
+    ]);
   });
 
   test('CSI 序列跨 chunk 断开:先持有,拼齐后作为一键送出', () => {
