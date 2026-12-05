@@ -2625,13 +2625,16 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   useInput(forwardKey, {});
 
   // Bracketed paste: keyed-stdin wraps terminals that speak DECSET 2004
-  // emit the whole payload as one 'paste' event — newlines are data, never
-  // Enter — so a pasted multi-line message inserts into the input buffer
-  // whole, and ONE Enter later submits (or queues, while busy) it as ONE
-  // message instead of one conversation turn per line. Terminals without
-  // paste markers never emit this event; typing is unaffected. A paste over
-  // the paste-token threshold inserts only a compact token; the full text
-  // goes to the content map and is expanded at submit (see paste-token.ts).
+  // emit the payload as 'paste' events — newlines are data, never Enter —
+  // so a pasted multi-line message inserts into the input buffer whole, and
+  // ONE Enter later submits (or queues, while busy) it as ONE message
+  // instead of one conversation turn per line. A paste larger than one
+  // chunk arrives as SEVERAL sequential fragments (see chunk-parser.ts
+  // #56): each inserts in arrival order, concatenated they are the payload.
+  // Terminals without paste markers never emit this event; typing is
+  // unaffected. A paste over the paste-token threshold inserts only a
+  // compact token; the full text goes to the content map and is expanded at
+  // submit (see paste-token.ts).
   const { stdin } = useStdin();
   useEffect(() => {
     const emitter = stdin as

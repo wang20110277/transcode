@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { reduceQueue, type QueueItem } from './input-queue.js';
+import { reduceQueue, slashCountedForRequeue, type QueueItem } from './input-queue.js';
 
 /** A keydown-enqueued item: not yet recorded (the replay is its only record). */
 const item = (text: string): QueueItem => ({ text, slashCounted: false });
@@ -79,8 +79,7 @@ describe('shouldResumeQueue', () => {
 });
 
 describe('slashCountedForRequeue(#64 守卫标记决策)', () => {
-  test('runChat 忙时守卫重排队的表单:slash 形已记账,非 slash 形未记', async () => {
-    const { slashCountedForRequeue } = await import('./input-queue.js');
+  test('runChat 忙时守卫重排队的表单:slash 形已记账,非 slash 形未记', () => {
     // 与 handleSubmit 入口的记账条件(trimmed.startsWith('/'))严格同构:
     // 每个 runChat 调用点都坐在记账门之后,display 即原样 trimmed。
     expect(slashCountedForRequeue('/undo')).toBe(true);
