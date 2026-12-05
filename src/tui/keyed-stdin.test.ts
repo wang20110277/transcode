@@ -72,3 +72,54 @@ describe('KeyedStdin — bracketed paste 事件', () => {
     expect(keys).toEqual(['h', 'i', '\r']);
   });
 });
+
+describe('KeyedStdin — 信号致死路径的终端复位(#55)', () => {
+  // 真实信号冒烟:子进程开启 2004 后被 SIGTERM/SIGHUP 杀死,退出字节里
+  // 必须仍有 \x1b[?2004l——process.on('exit') 在信号致死时不运行,包裹
+  // shell 会带着粘贴模式残留、后续输入全是裸 200~/201~ 标记。
+  const spawnAndKill = async (signal: NodeJS.Signals): Promise<string> => {
+    const script = `
+import { KeyedStdin } from ${JSON.stringify(new URL(import.meta.url).pathname.replace(/[^/]*$/, 'keyed-stdin.ts'))};
+Object.defineProperty(process.stdout, 'isTTY', { value: true });
+new KeyedStdin(process.stdin);
+process.stdout.write('READY\\n');
+setInterval(() => {}, 1000);
+`;
+    const proc = Bun.spawn(['bun', '-e', script], {
+      stdout: 'pipe',
+      stderr: 'ignore',
+      stdin: 'ignore',
+    });
+    const reader = proc.stdout!.getReader();
+    const decoder = new TextDecoder();
+    let out = '';
+    // 增量读:先攒到 READY(证明 2004h 已写出、子进程活着),再杀,再排干到 EOF。
+    const deadline = Date.now() + 8000;
+    while (!out.includes('READY')) {
+      if (Date.now() > deadline) throw new Error(`no READY before timeout; out=${JSON.stringify(out)}`);
+      const { done, value } = await reader.read();
+      if (done) throw new Error(`child died before READY; out=${JSON.stringify(out)}`);
+      out += decoder.decode(value, { stream: true });
+    }
+    proc.kill(signal);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      out += decoder.decode(value, { stream: true });
+    }
+    await proc.exited;
+    return out;
+  };
+
+  test('SIGTERM 致死后仍写出 2004l', async () => {
+    const out = await spawnAndKill('SIGTERM');
+    expect(out).toContain('\x1b[?2004h');
+    expect(out).toContain('\x1b[?2004l');
+  }, 15000);
+
+  test('SIGHUP 致死后仍写出 2004l', async () => {
+    const out = await spawnAndKill('SIGHUP');
+    expect(out).toContain('\x1b[?2004h');
+    expect(out).toContain('\x1b[?2004l');
+  }, 15000);
+});
