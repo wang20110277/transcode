@@ -46,6 +46,22 @@ describe('ChunkParser — 键流(非粘贴,行为与 splitKeys 一致)', () => {
     ]);
   });
 
+  test('非 BMP 键入字符整体成键(一个 astral 字符 = 一键,按字符不按码元)', () => {
+    const p = new ChunkParser();
+    // 评审 Minor #1:重写循环曾把代理对拆成两个半代理键(旧 [...chunk]
+    // 按码点迭代不拆)。端态虽收敛,但"一键一字符"契约不容破。
+    expect(p.feed('\u{1D400}x')).toEqual([
+      { type: 'keys', keys: ['\u{1D400}', 'x'] },
+    ]);
+    expect(p.feed('a\u{1F600}b')).toEqual([
+      { type: 'keys', keys: ['a', '\u{1F600}', 'b'] },
+    ]);
+    // 孤立高代理项(理论上不该出现)仍按单码元送出,不吞不并
+    expect(p.feed('a\uD800b')).toEqual([
+      { type: 'keys', keys: ['a', '\uD800', 'b'] },
+    ]);
+  });
+
   test('CSI 序列跨 chunk 断开:先持有,拼齐后作为一键送出', () => {
     const p = new ChunkParser();
     expect(p.feed('\x1b[')).toEqual([]);

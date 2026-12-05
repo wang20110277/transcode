@@ -56,8 +56,19 @@ function rawSplitKeys(chunk: string): string[] {
   let i = 0;
   while (i < chunk.length) {
     if (chunk.charCodeAt(i) !== 0x1b) {
-      keys.push(chunk[i]!);
-      i++;
+      // One KEY is one CHARACTER, not one code unit: a surrogate pair is a
+      // single astral char and stays whole (review Minor #1 — the rewrite
+      // briefly split pairs; the pre-rewrite [...chunk] iterated code
+      // points and did not). A lone half (malformed input) goes out alone.
+      const code = chunk.charCodeAt(i);
+      const next = chunk.charCodeAt(i + 1);
+      if (code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+        keys.push(chunk.slice(i, i + 2));
+        i += 2;
+      } else {
+        keys.push(chunk[i]!);
+        i++;
+      }
       continue;
     }
     // Escape sequence: lone ESC, ESC+single char, or CSI/SS3 ending at
