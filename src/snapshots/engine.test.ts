@@ -178,6 +178,19 @@ describe('TurnSnapshot git 层', () => {
     expect(meta.touchedAfter['u.txt']).toBe(sha256Hex('U'));
   });
 
+  test('seal 时 git 状态不可用(超时/超限):uncovered 记诚实标记,不静默(#53)', async () => {
+    writeFileSync(path.join(work, 'd.txt'), 'D1');
+    const before = ' M d.txt\0';
+    // 基线拿到状态;seal 的 post-status 拿 null —— bash 新建/被删跟踪
+    // 文件从此发现不了,过去整段静默跳过,/undo 报告残缺而无痕迹。
+    const snap = new TurnSnapshot({ sessionId: 'g', turnNo: 6, root: work, git: fakeGit([before, null]) });
+    await snap.ensureGitBaseline();
+    writeFileSync(path.join(work, 'v.txt'), 'V'); // bash 新建,post-status 盲区
+    await snap.seal();
+    const meta = readTurnMeta('g', 6)!;
+    expect(meta.uncovered).toContain('(git 状态不可用)');
+  });
+
   test('真仓库集成:基线→改→删→seal,快照是轮前字节', async () => {
     const repo = mkdtempSync(path.join(tmpdir(), 'transcode-snapgit-test-'));
     try {
