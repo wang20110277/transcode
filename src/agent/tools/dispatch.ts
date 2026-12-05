@@ -8,6 +8,7 @@ import { createModel, getRouting } from '../../provider/provider.js';
 import { resolveContextTokens } from '../../sessions/compact.js';
 import { discoverAgentFiles, type AgentFileEntry } from '../../custom/agents.js';
 import { parseSkillFile } from '../../skills/frontmatter.js';
+import { BODY_MAX_CHARS } from '../../custom/template.js';
 
 /**
  * A file-defined role's system prompt: the file body (read fresh, capped)
@@ -46,7 +47,6 @@ export interface DispatchDeps {
 
 const DEFAULT_WHITELIST = ['read_file', 'glob', 'grep'];
 const MAX_REPORT_CHARS = 30_000;
-const BODY_MAX_CHARS = 16_000;
 
 /** The dispatch context contract: task text in → final report out. /route roles use it alone; file-defined roles append it after their custom prompt body. */
 const SUBAGENT_REPORT_CONTRACT =
@@ -125,7 +125,7 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
         ? (input.tools as string[]).map((name) => String(name))
         : undefined;
       let requested: string[];
-      if (agentFile?.tools) {
+      if (agentFile?.tools && agentFile.tools.length > 0) {
         // A pinned whitelist is the author's contract: the caller cannot
         // widen (or narrow) it — an explicit tools argument is an error, not
         // a silent override.

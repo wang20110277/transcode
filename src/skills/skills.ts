@@ -240,12 +240,16 @@ export async function discoverSkills(
  * (same rules as custom commands).
  */
 export function expandSkill(entry: SkillEntry, args?: string): string {
-  let body = '';
+  let body: string;
   try {
     // Bundled entries may carry a preloaded body; disk is the source of truth.
     body = require('node:fs').readFileSync(path.join(entry.baseDir, 'SKILL.md'), 'utf8');
   } catch {
-    body = '';
+    // #42: discovered-then-deleted — the old silent empty body ran a blank
+    // prompt (REPL direct call) or an ok:true near-empty result (skill
+    // tool). Name the vanished file; both callers surface the error
+    // (REPL lands ⚠ history, invokeTool wraps into ok:false).
+    throw new Error(`技能文件已消失:${path.join(entry.baseDir, 'SKILL.md')}(发现后被删?请重装该技能)`);
   }
   // Placeholder detection is BODY-only (I2): a frontmatter mention must
   // not mark the skill templated — the parsed body is what expandTemplate

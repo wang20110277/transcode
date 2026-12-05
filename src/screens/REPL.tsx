@@ -1921,8 +1921,15 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         // Register as loaded: the model must not re-invoke the skill tool
         // for a body already in context as this turn's input (I3).
         toolSessionRef.current.loadedSkills.add(skill.name);
-        const expanded = expandSkill(skill, args.length > 0 ? args.join(' ') : undefined);
-        await runChat(expanded, trimmed);
+        try {
+          const expanded = expandSkill(skill, args.length > 0 ? args.join(' ') : undefined);
+          await runChat(expanded, trimmed);
+        } catch (error) {
+          // #42: the SKILL.md vanished between discovery and expansion —
+          // expandSkill names it; land it visibly (the skill tool's path
+          // wraps the same throw into ok:false for the model).
+          addHistory({ input: trimmed, output: `⚠ ${(error as Error).message}` });
+        }
         return;
       }
     }
