@@ -36,6 +36,30 @@ export function validateStructuredOutput(
   } catch (error) {
     return { ok: false, error: `JSON 解析失败: ${error instanceof Error ? error.message : String(error)}` };
   }
+  // Root dispatch. The converter is object-rooted (MCP tool inputs are
+  // objects), so primitive roots get a structural check here and roots it
+  // cannot model (unions, $ref, …) pass vacuously once the JSON parses —
+  // the leniency ACP.md documents.
+  const record = schema as { type?: unknown; properties?: unknown; required?: unknown };
+  const rootType = record.type;
+  const objectShaped =
+    rootType === 'object' ||
+    (rootType === undefined && (record.properties !== undefined || record.required !== undefined));
+  if (!objectShaped && rootType !== undefined) {
+    const actualKind = Array.isArray(parsed) ? 'array' : parsed === null ? 'null' : typeof parsed;
+    const matches =
+      rootType === 'array' ? Array.isArray(parsed)
+      : rootType === 'string' ? typeof parsed === 'string'
+      : rootType === 'boolean' ? typeof parsed === 'boolean'
+      : rootType === 'null' ? parsed === null
+      : rootType === 'integer' ? typeof parsed === 'number' && Number.isInteger(parsed)
+      : rootType === 'number' ? typeof parsed === 'number'
+      : true; // unknown type string — vacuous, converter subset rule
+    return matches
+      ? { ok: true, value: parsed }
+      : { ok: false, error: `根类型不符: 期望 ${String(rootType)},得到 ${actualKind}` };
+  }
+  if (!objectShaped) return { ok: true, value: parsed };
   const result = jsonSchemaToZod(schema).safeParse(parsed);
   if (result.success) return { ok: true, value: result.data };
   const issue = result.error.issues[0];

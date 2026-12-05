@@ -320,7 +320,16 @@ async function runMockTurn(
     const badTwice = options.messages.some(
       m => m.getType() === 'human' && textFromContent(m.content).includes('MOCK_SCHEMA_BAD_TWICE'),
     );
+    const slowRepair = options.messages.some(
+      m => m.getType() === 'human' && textFromContent(m.content).includes('MOCK_SLOW_REPAIR'),
+    );
     const isRepair = prompt.includes('未通过输出 schema 校验');
+    if (isRepair && slowRepair) {
+      // Deterministic window for cancel-during-repair tests: the abort is
+      // checked after the pause, mirroring a real in-flight model call.
+      await new Promise(resolve => setTimeout(resolve, 80));
+      if (options.signal?.aborted) return 'cancelled';
+    }
     const reply = badTwice
       ? '```json\n{"answer": 42}\n```'
       : isRepair

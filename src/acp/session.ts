@@ -395,6 +395,11 @@ export class AcpSession {
       }
 
       this.messages.push(new HumanMessage(text));
+      // This turn's own span: everything pushed after its prompt. The
+      // structured-output paths read "the turn's last AI message" from
+      // here — a cancelled turn that produced no reply must NOT re-deliver
+      // a previous turn's answer.
+      const turnMessageStart = this.messages.length;
 
       const budget = resolveContextTokens(this.modelSpec);
       const loopOptions = {
@@ -422,7 +427,7 @@ export class AcpSession {
 
       if (this.turnSchema !== undefined) {
         if (result.stopReason === 'end_turn') {
-          let finalText = lastAiText(this.messages);
+          let finalText = lastAiText(this.messages.slice(turnMessageStart));
           let check = validateStructuredOutput(finalText, this.turnSchema);
           if (!check.ok) {
             // One repair round: same history, tools off — the ask is
@@ -430,7 +435,19 @@ export class AcpSession {
             this.messages.push(new HumanMessage(repairHumanMessage(check.error, this.turnSchema)));
             const repair = await runAgentLoop({ ...loopOptions, tools: [] });
             this.events.push(...repair.events);
-            finalText = lastAiText(this.messages);
+            // A repair round that did not finish (cancel, stream error) is
+            // that outcome — never a schema-validation failure.
+            if (repair.stopReason !== 'end_turn') {
+              const flushText = lastAiText(this.messages.slice(turnMessageStart));
+              if (flushText.trim() !== '') {
+                this.host.sendUpdate(this.id, {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: flushText },
+                });
+              }
+              return { stopReason: ACP_STOP_REASON[repair.stopReason] };
+            }
+            finalText = lastAiText(this.messages.slice(turnMessageStart));
             check = validateStructuredOutput(finalText, this.turnSchema);
           }
           if (!check.ok) {
@@ -451,9 +468,10 @@ export class AcpSession {
             content: { type: 'text', text: stripJsonFences(finalText) },
           });
         } else {
-          // Non-end_turn outcomes are not answers: flush the last AI text
-          // as-is (one chunk) and let the failure stopReason speak.
-          const finalText = lastAiText(this.messages);
+          // Non-end_turn outcomes are not answers: flush the turn's last
+          // AI text as-is (one chunk, none if the turn produced no reply)
+          // and let the failure stopReason speak.
+          const finalText = lastAiText(this.messages.slice(turnMessageStart));
           if (finalText.trim() !== '') {
             this.host.sendUpdate(this.id, {
               sessionUpdate: 'agent_message_chunk',

@@ -74,3 +74,29 @@ describe('文案逐字(契约钉)', () => {
     expect(text).toContain('不要调用工具');
   });
 });
+
+describe('根类型分派(非对象根)', () => {
+  test('array 根:数组合格,对象不合格', () => {
+    const arraySchema = { type: 'array', items: { type: 'string' } };
+    expect(validateStructuredOutput('[1,2]', arraySchema).ok).toBe(true);
+    expect(validateStructuredOutput('{"a":1}', arraySchema).ok).toBe(false);
+  });
+
+  test('string 根:字符串合格,数字不合格', () => {
+    const stringSchema = { type: 'string' };
+    expect(validateStructuredOutput('"hello"', stringSchema).ok).toBe(true);
+    expect(validateStructuredOutput('42', stringSchema).ok).toBe(false);
+  });
+
+  test('integer 根:整数合格,小数与其他不合格', () => {
+    const intSchema = { type: 'integer' };
+    expect(validateStructuredOutput('5', intSchema).ok).toBe(true);
+    expect(validateStructuredOutput('5.5', intSchema).ok).toBe(false);
+    expect(validateStructuredOutput('"x"', intSchema).ok).toBe(false);
+  });
+
+  test('union/$ref 等其余非对象根:JSON 合法即空过(文档承诺的宽容)', () => {
+    expect(validateStructuredOutput('"anything"', { anyOf: [{ type: 'string' }] }).ok).toBe(true);
+    expect(validateStructuredOutput('[1]', { $ref: '#/x' }).ok).toBe(true);
+  });
+});

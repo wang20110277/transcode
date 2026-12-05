@@ -104,7 +104,7 @@ bun bin/transcode.ts acp
 `session/prompt` 可带 `outputSchema`（JSON Schema 普通对象，非对象/数组 → `invalidParams` + stderr `error:` 行）。语义：
 
 - **agent 循环照常**——中间轮次的工具调用与产出不受约束；schema 只约束最终回复。
-- 支持子集与 MCP 工具 schema 一致（同一转换器）：未知形状宽松通过（如 union/`$defs` 不实际约束）。
+- 支持子集与 MCP 工具 schema 一致（同一转换器）：**根类型** `object`（或带 `properties`/`required`）走转换器子集；根类型为 `array`/`string`/`number`/`integer`/`boolean`/`null` 做原生类型检查；union/`$ref` 等其余根宽松通过（JSON 合法即收，不实际约束）。
 - **流式契约（行为变更）**：schema 轮次的 `agent_message_chunk` 不随流转发；宿主本轮收到**恰好一个**该类更新——校验通过后的最终 JSON（已剥 \`\`\`json 围栏，可直接 `JSON.parse`）。thought/工具/权限类更新照发。
 - 校验失败自动**修复重问一次**（同历史、禁用工具）；修复后仍不合格 → stderr `error: model output failed schema validation`，`stopReason: "refusal"`。
 - 非 `end_turn` 收尾（取消/轮次上限/停滞）不校验不修复：末条 AI 文本原样作一个 chunk 冲出，失败 `stopReason` 即信号。
