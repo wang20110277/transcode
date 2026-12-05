@@ -462,11 +462,26 @@ export function startAutoUpdate(): void {
       try {
         emitUpdateMessage(`⟳ 正在后台更新 v${VERSION} → v${plan.to}…（期间请勿手动升级）`);
         // Install, verify, and — because npm can exit 0 over a broken tree
-        // (or lose a race against a foreign npm -g) — repair once.
+        // (or lose a race against a foreign npm -g) — repair once. A
+        // configured registry adds the mirror hazard: `view` metadata and
+        // the tarball it serves can disagree, so a runnable install whose
+        // version is NOT the target is a mismatch — reported honestly,
+        // retried next startup, never "upgraded" to.
         let installed: string | null = null;
-        for (let attempt = 0; attempt < 2 && !installed; attempt++) {
+        let mismatch: string | null = null;
+        for (let attempt = 0; attempt < 2 && !installed && !mismatch; attempt++) {
           const install = await shQuiet('npm', ['i', '-g', plan.spec, `--registry=${registry}`]);
-          if (install.code === 0) installed = verifyInstallUnder(root);
+          if (install.code === 0) {
+            const verified = verifyInstallUnder(root);
+            if (verified !== null && verified !== plan.to) mismatch = verified;
+            else installed = verified;
+          }
+        }
+        if (mismatch !== null) {
+          emitUpdateMessage(
+            `⟳ 自动更新 v${plan.to} 未完成：更新源装到的是 v${mismatch}（源可能未同步），下次启动会自动重试`,
+          );
+          return;
         }
         if (!installed) {
           if (debug) process.stderr.write('[transcode] auto-update: install unverifiable\n');
@@ -551,14 +566,32 @@ async function latestVersion(registry: string, quiet = false): Promise<string | 
 /**
  * Install `spec`, verify, and repair once — shared by the interactive
  * upgrade paths. Reports honestly: prints the verified version on success,
- * or sets exitCode 1 with a manual repair hint. The caller must hold the
- * update lock.
+ * or sets exitCode 1 with a manual repair hint (or with the mirror
+ * mismatch: a runnable install whose version is not `to`). The caller must
+ * hold the update lock.
  */
-async function installInteractiveVerified(root: string, spec: string, registry: string): Promise<void> {
+async function installInteractiveVerified(
+  root: string,
+  spec: string,
+  registry: string,
+  to: string,
+): Promise<void> {
   let installed: string | null = null;
-  for (let attempt = 0; attempt < 2 && !installed; attempt++) {
+  let mismatch: string | null = null;
+  for (let attempt = 0; attempt < 2 && !installed && !mismatch; attempt++) {
     const code = await shInherit('npm', ['i', '-g', spec, `--registry=${registry}`]);
-    if (code === 0) installed = verifyInstallUnder(root);
+    if (code === 0) {
+      const verified = verifyInstallUnder(root);
+      if (verified !== null && verified !== to) mismatch = verified;
+      else installed = verified;
+    }
+  }
+  if (mismatch !== null) {
+    process.stderr.write(
+      `[transcode] the update registry served v${mismatch}, expected v${to} — it may not be synced yet; retry later.\n`,
+    );
+    process.exitCode = 1;
+    return;
   }
   if (installed) {
     process.stdout.write(`Upgraded to v${installed}. Restart transcode if it is running.\n`);
@@ -656,7 +689,7 @@ export async function runUpgrade(target?: string): Promise<void> {
       process.stdout.write(`Upgraded to v${already}. Restart transcode if it is running.\n`);
       return;
     }
-    await installInteractiveVerified(root, `${PKG}@${to}`, registry);
+    await installInteractiveVerified(root, `${PKG}@${to}`, registry, to);
   } finally {
     releaseUpdateLock();
   }

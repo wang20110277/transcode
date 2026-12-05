@@ -451,6 +451,7 @@ describe('update registry wiring (spawned-runner E2E)', () => {
     registryConfig?: string;
     registryEnv?: string;
     viewVersion?: string;
+    installVersion?: string;
   }) {
     const dir = mkdtempSync(path.join(tmpdir(), 'transcode-registry-test-'));
     try {
@@ -463,6 +464,7 @@ describe('update registry wiring (spawned-runner E2E)', () => {
 
       const argvLog = path.join(dir, 'argv.log');
       const viewVersion = opts.viewVersion ?? '0.0.0';
+      const installVersion = opts.installVersion ?? '0.0.0';
       const pkgDir = path.join(rootDir, '@trans-ai', 'trans-code');
       const bin = path.join(dir, 'bin');
       mkdirSync(bin);
@@ -476,7 +478,7 @@ describe('update registry wiring (spawned-runner E2E)', () => {
           `  view) echo ${JSON.stringify(viewVersion)}; exit 0;;`,
           '  i)',
           `    mkdir -p ${JSON.stringify(path.join(pkgDir, 'dist'))}`,
-          `    printf '{"version":"0.0.0"}' > ${JSON.stringify(path.join(pkgDir, 'package.json'))}`,
+          `    printf '{"version":"%s"}' ${JSON.stringify(installVersion)} > ${JSON.stringify(path.join(pkgDir, 'package.json'))}`,
           `    touch ${JSON.stringify(path.join(pkgDir, 'dist', 'cli.js'))}`,
           '    exit 0;;',
           'esac',
@@ -568,6 +570,35 @@ describe('update registry wiring (spawned-runner E2E)', () => {
     expect(r.stderr).toContain('[transcode] invalid update registry (autoUpdate.registry): bad value');
     expect(r.stdout).toContain('EXIT:1');
     expect(r.argvExists).toBe(false);
+  }, 40_000);
+
+  test('a mirror serving a stale tarball fails the background update honestly', async () => {
+    const r = await runRegistryScenario({
+      mode: 'auto',
+      registryConfig: NEXUS,
+      viewVersion: '9.9.9',
+      installVersion: '0.23.6',
+    });
+    expect(r.status).toBe(0);
+    const messages = r.report.messages.join('\n');
+    expect(messages).toContain('⟳ 自动更新 v9.9.9 未完成：更新源装到的是 v0.23.6（源可能未同步），下次启动会自动重试');
+    expect(messages).not.toContain('已自动更新');
+    expect(r.report.lastCheck).toBe(0);
+    const installLines = r.argvLines.filter(l => l.startsWith('i '));
+    expect(installLines).toHaveLength(1);
+    expect(installLines[0]).toContain(`--registry=${NEXUS}`);
+  }, 40_000);
+
+  test('a mirror serving a stale tarball fails runUpgrade with exit 1', async () => {
+    const r = await runRegistryScenario({
+      mode: 'cli',
+      registryConfig: NEXUS,
+      viewVersion: '9.9.9',
+      installVersion: '0.23.6',
+    });
+    expect(r.stderr).toContain('[transcode] the update registry served v0.23.6, expected v9.9.9');
+    expect(r.stdout).toContain('EXIT:1');
+    expect(r.stdout).not.toContain('Upgraded to');
   }, 40_000);
 });
 
