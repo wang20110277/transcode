@@ -77,6 +77,39 @@ const PKG = '@trans-ai/trans-code';
 // to the stale version.
 const OFFICIAL = 'https://registry.npmjs.org';
 
+export type ResolvedUpdateRegistry =
+  | { ok: true; registry: string; origin: 'env' | 'config' | 'official' }
+  | { ok: false; origin: 'env' | 'config'; value: string };
+
+/**
+ * Which npm registry the updater talks to. Explicit replacement, never a
+ * silent fallback: the chosen source (env over config over OFFICIAL) is the
+ * only registry used — an intranet machine that configures Nexus must not
+ * quietly keep hammering npmjs.org. An invalid value fails loudly instead
+ * of falling through: a mistyped source that silently reverted to the
+ * official registry is exactly the failure this config exists to fix.
+ * BARE_WORD is the Windows shell boundary — a value that fails it is
+ * refused, never escaped.
+ */
+export function resolveUpdateRegistry(
+  env: string | undefined,
+  configured: string | undefined,
+): ResolvedUpdateRegistry {
+  const envSet = env !== undefined && env.trim() !== '' ? env : undefined;
+  const configSet = configured !== undefined && configured.trim() !== '' ? configured : undefined;
+  if (envSet !== undefined) {
+    return BARE_WORD.test(envSet)
+      ? { ok: true, registry: envSet, origin: 'env' }
+      : { ok: false, origin: 'env', value: envSet };
+  }
+  if (configSet !== undefined) {
+    return BARE_WORD.test(configSet)
+      ? { ok: true, registry: configSet, origin: 'config' }
+      : { ok: false, origin: 'config', value: configSet };
+  }
+  return { ok: true, registry: OFFICIAL, origin: 'official' };
+}
+
 /**
  * Default 0 = check the registry on every launch (a dist-tags query is a few
  * hundred ms, silent, and only runs when a REPL starts). 24h until 2026-12-01:

@@ -12,6 +12,7 @@ import {
   planAutoUpdate,
   releaseUpdateLock,
   resetAutoUpdateMessages,
+  resolveUpdateRegistry,
   startAutoUpdate,
   startNpm,
   tryAcquireUpdateLock,
@@ -380,6 +381,58 @@ describe('background update silence (spawned-runner E2E)', () => {
     },
     15_000,
   );
+});
+
+describe('resolveUpdateRegistry', () => {
+  const NEXUS = 'http://nexus.internal:8081/repository/npm-group';
+
+  test('env wins over config; config applies when env unset; official when neither', () => {
+    expect(resolveUpdateRegistry(NEXUS, 'http://cfg:1')).toEqual({
+      ok: true,
+      registry: NEXUS,
+      origin: 'env',
+    });
+    expect(resolveUpdateRegistry(undefined, NEXUS)).toEqual({
+      ok: true,
+      registry: NEXUS,
+      origin: 'config',
+    });
+    expect(resolveUpdateRegistry(undefined, undefined)).toEqual({
+      ok: true,
+      registry: 'https://registry.npmjs.org',
+      origin: 'official',
+    });
+  });
+
+  test('an empty or whitespace-only env var counts as unset and falls to config', () => {
+    expect(resolveUpdateRegistry('', NEXUS)).toEqual({ ok: true, registry: NEXUS, origin: 'config' });
+    expect(resolveUpdateRegistry('   ', NEXUS)).toEqual({ ok: true, registry: NEXUS, origin: 'config' });
+  });
+
+  test('an invalid env value fails loudly instead of falling back to config', () => {
+    expect(resolveUpdateRegistry('bad value', NEXUS)).toEqual({
+      ok: false,
+      origin: 'env',
+      value: 'bad value',
+    });
+  });
+
+  test('an invalid config value with no env fails loudly', () => {
+    expect(resolveUpdateRegistry(undefined, 'x?y=1&z')).toEqual({
+      ok: false,
+      origin: 'config',
+      value: 'x?y=1&z',
+    });
+  });
+
+  test('typical registry URLs pass the bare-word boundary', () => {
+    expect(resolveUpdateRegistry('https://nexus.internal:8081/repository/npm-group', undefined)).toEqual({
+      ok: true,
+      registry: 'https://nexus.internal:8081/repository/npm-group',
+      origin: 'env',
+    });
+    expect(resolveUpdateRegistry('http://127.0.0.1:1', undefined).ok).toBe(true);
+  });
 });
 
 describe('update lock', () => {
