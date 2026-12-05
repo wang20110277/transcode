@@ -25,6 +25,7 @@ export interface CustomCommandEntry {
   filePath: string;
   source: CommandSource;
   /** Name of the entry that won this name (shadowed duplicates only). */
+  /** Source of the winning same-name entry (#37; was the name itself — always equal to the loser's own, no information). */
   shadowedBy?: string;
 }
 
@@ -131,7 +132,7 @@ export async function discoverCustomCommands(cwd: string): Promise<CustomCommand
   for (const { dir, source } of scanDirs) {
     for (const entry of await loadCommandDir(dir, source)) {
       if (winners.has(entry.name)) {
-        all.push({ ...entry, shadowedBy: winners.get(entry.name)!.name });
+        all.push({ ...entry, shadowedBy: winners.get(entry.name)!.source }); // #37: 胜者 source(旧值恒等于自身名,无信息量)
       } else {
         winners.set(entry.name, entry);
         all.push(entry);

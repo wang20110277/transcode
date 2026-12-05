@@ -98,6 +98,7 @@ import {
   slashQuery,
 } from './slash-completion.js';
 import { resolveSubmitInput } from './submit.js';
+import { splitCommandArgs } from './arg-split.js';
 import { submitSearchApiKey } from './search-setup.js';
 import {
   reduceQueue,
@@ -1606,7 +1607,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     }
 
     const stripped = trimmed.startsWith('/') ? trimmed.slice(1) : trimmed;
-    const parts = stripped.split(/\s+/);
+    // Quote-aware (#36): '/skills install "/path/with space"' must arrive
+    // as one path argument, not two broken halves.
+    const parts = splitCommandArgs(stripped);
     const cmdName = parts[0];
     const args = parts.slice(1);
 
@@ -2936,7 +2939,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             <Box key={item.baseDir}>
               <Text color={index === skillsPicker.cursor ? 'cyan' : undefined}>
                 {index === skillsPicker.cursor ? '❯ ' : '  '}
-                {item.name} ({item.source}{item.shadowedBy ? `→被 ${item.shadowedBy} 遮蔽` : ''}){'  '}
+                {item.name} ({item.source}{item.shadowedBy ? `→被 ${item.shadowedBy} 来源遮蔽` : ''}){'  '}
                 {item.description.slice(0, 60)}
               </Text>
             </Box>

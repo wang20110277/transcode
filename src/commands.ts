@@ -153,7 +153,7 @@ const commands: Command[] = [
       const lines = entries.map((entry) => {
         const flags = [
           sourceLabels[entry.source],
-          entry.shadowedBy ? `被 ${entry.shadowedBy} 遮蔽` : '',
+          entry.shadowedBy ? `被 ${entry.shadowedBy} 来源遮蔽` : '',
           // A builtin always outranks a same-named command at dispatch —
           // the listing says so (acceptance: 内置赢,列表标注遮蔽).
           getCommands().some((builtin) => builtin.name === entry.name)
@@ -227,7 +227,7 @@ const commands: Command[] = [
       const lines = entries.map((entry) => {
         const flags = [
           entry.source,
-          entry.shadowedBy ? `被 ${entry.shadowedBy} 遮蔽` : '',
+          entry.shadowedBy ? `被 ${entry.shadowedBy} 来源遮蔽` : '',
           entry.userInvocable ? '' : '(不可直调)',
           entry.modelInvocable ? '' : '(对模型隐藏)',
         ].filter(Boolean).join(', ');

@@ -291,3 +291,20 @@ describe('paste-token round-trips at the REPL seam (#63)', () => {
     expect(frame(second)).toContain('R0-');
   });
 });
+
+describe('quote-aware slash args at the REPL seam (#36)', () => {
+  turnTest('引号内的空格参数作为单参传给命令($ARGUMENTS 收到去引号全文)', async () => {
+    const qcmd = path.join(root, '.transcode', 'commands');
+    writeFileSync(path.join(qcmd, 'q.md'), '---\ndescription: q\n---\nQ=$ARGUMENTS');
+    const instance = await mount();
+    // 旧拆参:"two 与 words" 带着字面引号分开传;$ARGUMENTS 拼回 '"two words"'
+    await submit(instance, '/q "two words"');
+    await until(() => frame(instance).includes('Q='));
+    const f = frame(instance);
+    expect(f).toContain('Q=two words');
+    expect(f).not.toContain('Q="two');
+    // 不带引号的行為不变:多空白仍拆多参
+    await submit(instance, '/q plain  args');
+    await until(() => (frame(instance).match(/Q=plain args/g) ?? []).length > 0);
+  });
+});
