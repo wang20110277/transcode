@@ -25,7 +25,6 @@ export interface AgentFileEntry {
   tools?: string[];
   filePath: string;
   source: AgentSource;
-  /** Name of the entry that won this name (shadowed duplicates only). */
   /** Source of the winning same-name entry (#37; was the name itself — always equal to the loser's own, no information). */
   shadowedBy?: string;
 }

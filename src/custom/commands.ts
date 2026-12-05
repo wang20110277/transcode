@@ -24,7 +24,6 @@ export interface CustomCommandEntry {
   /** Absolute path of the .md file. */
   filePath: string;
   source: CommandSource;
-  /** Name of the entry that won this name (shadowed duplicates only). */
   /** Source of the winning same-name entry (#37; was the name itself — always equal to the loser's own, no information). */
   shadowedBy?: string;
 }
@@ -143,7 +142,7 @@ export async function discoverCustomCommands(cwd: string): Promise<CustomCommand
 }
 
 /** The expanded prompt: file body read fresh, template rules applied. */
-export function expandCustomCommand(entry: CustomCommandEntry, args?: string): string {
+export function expandCustomCommand(entry: CustomCommandEntry, args?: string | string[]): string {
   let raw: string;
   try {
     raw = require('node:fs').readFileSync(entry.filePath, 'utf8');

@@ -303,8 +303,9 @@ describe('quote-aware slash args at the REPL seam (#36)', () => {
     const f = frame(instance);
     expect(f).toContain('Q=two words');
     expect(f).not.toContain('Q="two');
-    // 不带引号的行為不变:多空白仍拆多参
+    // 不带引号的行为不变:多空白仍拆多参(until 不报错,断言钉结果)
     await submit(instance, '/q plain  args');
     await until(() => (frame(instance).match(/Q=plain args/g) ?? []).length > 0);
+    expect(frame(instance).match(/Q=plain args/g)).not.toBeNull();
   });
 });

@@ -153,7 +153,9 @@ const commands: Command[] = [
       const lines = entries.map((entry) => {
         const flags = [
           sourceLabels[entry.source],
-          entry.shadowedBy ? `被 ${entry.shadowedBy} 来源遮蔽` : '',
+          entry.shadowedBy
+            ? `被 ${sourceLabels[entry.shadowedBy as keyof typeof sourceLabels] ?? entry.shadowedBy} 来源遮蔽`
+            : '',
           // A builtin always outranks a same-named command at dispatch —
           // the listing says so (acceptance: 内置赢,列表标注遮蔽).
           getCommands().some((builtin) => builtin.name === entry.name)
@@ -227,6 +229,8 @@ const commands: Command[] = [
       const lines = entries.map((entry) => {
         const flags = [
           entry.source,
+          // /skills 列表两侧都打印原始 source(自有来源亦然),保持一致;
+          // sourceLabels 仅 /commands 列表(那里自有来源走标签)。
           entry.shadowedBy ? `被 ${entry.shadowedBy} 来源遮蔽` : '',
           entry.userInvocable ? '' : '(不可直调)',
           entry.modelInvocable ? '' : '(对模型隐藏)',

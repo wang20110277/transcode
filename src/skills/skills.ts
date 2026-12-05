@@ -27,7 +27,6 @@ export interface SkillEntry {
   modelInvocable: boolean;
   baseDir: string;
   source: SkillSource;
-  /** Name of the entry that won this name (shadowed duplicates only). */
   /** Source of the winning same-name entry (#37; was the name itself — always equal to the loser's own, no information). */
   shadowedBy?: string;
 }
@@ -240,7 +239,7 @@ export async function discoverSkills(
  * argument substitution and truncation live in the shared expandTemplate
  * (same rules as custom commands).
  */
-export function expandSkill(entry: SkillEntry, args?: string): string {
+export function expandSkill(entry: SkillEntry, args?: string | string[]): string {
   let body: string;
   try {
     // Bundled entries may carry a preloaded body; disk is the source of truth.

@@ -1610,7 +1610,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     // Quote-aware (#36): '/skills install "/path/with space"' must arrive
     // as one path argument, not two broken halves.
     const parts = splitCommandArgs(stripped);
-    const cmdName = parts[0];
+    const cmdName = parts[0] ?? ''; // 裸 '/' 拆出空数组:stats 事件名与未知命令文案不落 undefined
     const args = parts.slice(1);
 
     // A slash dispatch is a user-invoked command: record it up front, before
@@ -1902,7 +1902,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         const { expandCustomCommand } = await import('../custom/commands.js');
         try {
           await runChat(
-            expandCustomCommand(custom, args.length > 0 ? args.join(' ') : undefined),
+            expandCustomCommand(custom, args.length > 0 ? args : undefined), // #36:数组贯通,$1..$9 保成组边界
             trimmed,
           );
         } catch (error) {
@@ -1925,7 +1925,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         // for a body already in context as this turn's input (I3).
         toolSessionRef.current.loadedSkills.add(skill.name);
         try {
-          const expanded = expandSkill(skill, args.length > 0 ? args.join(' ') : undefined);
+          const expanded = expandSkill(skill, args.length > 0 ? args : undefined); // #36:数组贯通
           await runChat(expanded, trimmed);
         } catch (error) {
           // #42: the SKILL.md vanished between discovery and expansion —

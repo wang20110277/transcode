@@ -32,6 +32,11 @@ describe('splitCommandArgs(#36)', () => {
     expect(splitCommandArgs('install "unclosed path')).toEqual(['install', 'unclosed path']);
   });
 
+  test('多组混合与嵌套异引号(评审补钉)', () => {
+    expect(splitCommandArgs('q "a b" x "c d"')).toEqual(['q', 'a b', 'x', 'c d']);
+    expect(splitCommandArgs('q "a \'b\' c"')).toEqual(['q', "a 'b' c"]);
+  });
+
   test('空引号组是真实的空参数;裸空白不产空参', () => {
     expect(splitCommandArgs('x "" y')).toEqual(['x', '', 'y']);
   });

@@ -12,6 +12,14 @@ describe('expandTemplate', () => {
     );
   });
 
+  test('#36 评审:数组形态保留成组边界($1 绑整组,$ARGUMENTS 连接全文)', () => {
+    expect(expandTemplate('$1|$2', ['src/my file.ts', 'strict'])).toBe('src/my file.ts|strict');
+    expect(expandTemplate('all=$ARGUMENTS', ['a b', 'c'])).toBe('all=a b c');
+    expect(expandTemplate('plain', ['two words'])).toBe('plain\n\nARGUMENTS: two words');
+    // 空串参数仍被位置占位符跳过(与字符串形态 filter(Boolean) 一致)
+    expect(expandTemplate('$1|$2', ['', 'x'])).toBe('x|');
+  });
+
   test('$10 保持字面(单遍替换不回扫)', () => {
     // $1 后跟数字不匹配 → 无占位 → args 尾附;两件事一起钉住
     expect(expandTemplate('v=$10', 'a')).toBe('v=$10\n\nARGUMENTS: a');
