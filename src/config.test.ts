@@ -46,6 +46,19 @@ describe('normalizeAutoUpdate', () => {
       });
     }
   });
+
+  test('registry passes through as a non-empty string', () => {
+    expect(
+      normalizeAutoUpdate({ registry: 'http://nexus.internal:8081/repository/npm-group' }).registry,
+    ).toBe('http://nexus.internal:8081/repository/npm-group');
+  });
+
+  test('registry drops when missing, empty, or not a string', () => {
+    expect(normalizeAutoUpdate({}).registry).toBeUndefined();
+    expect(normalizeAutoUpdate({ registry: '' }).registry).toBeUndefined();
+    expect(normalizeAutoUpdate({ registry: 42 }).registry).toBeUndefined();
+    expect(normalizeAutoUpdate(false).registry).toBeUndefined();
+  });
 });
 
 import { normalizeAutoCompact } from './config.js';
