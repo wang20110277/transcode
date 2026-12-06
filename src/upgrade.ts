@@ -420,13 +420,14 @@ export function startAutoUpdate(): void {
       );
       if (!registryRes.ok) {
         // Names the source (#71): with both env and config set, the user
-        // must not guess which one to fix.
+        // must not guess which one to fix. The value is JSON-quoted (#84):
+        // a whitespace-only value must stay visible after the colon.
         emitUpdateMessage(
-          `⟳ 自动更新未执行：更新源配置无效（${registryRes.origin === 'env' ? 'TRANSCODE_NPM_REGISTRY' : 'autoUpdate.registry'}: ${registryRes.value}）`,
+          `⟳ 自动更新未执行：更新源配置无效（${registryRes.origin === 'env' ? 'TRANSCODE_NPM_REGISTRY' : 'autoUpdate.registry'}: ${JSON.stringify(registryRes.value)}）`,
         );
         if (debug) {
           process.stderr.write(
-            `[transcode] auto-update: invalid update registry (${registryRes.origin}): ${registryRes.value}\n`,
+            `[transcode] auto-update: invalid update registry (${registryRes.origin}): ${JSON.stringify(registryRes.value)}\n`,
           );
         }
         return;
@@ -622,7 +623,7 @@ export async function runUpgrade(target?: string): Promise<void> {
   );
   if (!registryRes.ok) {
     process.stderr.write(
-      `[transcode] invalid update registry (${registryRes.origin === 'env' ? 'TRANSCODE_NPM_REGISTRY' : 'autoUpdate.registry'}): ${registryRes.value}\n`,
+      `[transcode] invalid update registry (${registryRes.origin === 'env' ? 'TRANSCODE_NPM_REGISTRY' : 'autoUpdate.registry'}): ${JSON.stringify(registryRes.value)}\n`,
     );
     process.exitCode = 1;
     return;

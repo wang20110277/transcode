@@ -560,14 +560,14 @@ describe('update registry wiring (spawned-runner E2E)', () => {
   test('an invalid config registry stops the background updater loudly with zero npm spawns', async () => {
     const r = await runRegistryScenario({ mode: 'auto', registryConfig: 'bad value', viewVersion: '9.9.9' });
     expect(r.status).toBe(0);
-    expect(r.report.messages).toContain('⟳ 自动更新未执行：更新源配置无效（autoUpdate.registry: bad value）');
+    expect(r.report.messages).toContain('⟳ 自动更新未执行：更新源配置无效（autoUpdate.registry: "bad value"）');
     expect(r.argvExists).toBe(false);
     expect(r.report.lastCheck).toBe(0);
   }, 40_000);
 
   test('runUpgrade refuses an invalid registry before any npm call', async () => {
     const r = await runRegistryScenario({ mode: 'cli', registryConfig: 'bad value' });
-    expect(r.stderr).toContain('[transcode] invalid update registry (autoUpdate.registry): bad value');
+    expect(r.stderr).toContain('[transcode] invalid update registry (autoUpdate.registry): "bad value"');
     expect(r.stdout).toContain('EXIT:1');
     expect(r.argvExists).toBe(false);
   }, 40_000);
@@ -605,8 +605,16 @@ describe('update registry wiring (spawned-runner E2E)', () => {
   test('#71 非法 env 的消息点名 TRANSCODE_NPM_REGISTRY', async () => {
     const r = await runRegistryScenario({ mode: 'auto', registryEnv: 'bad env value', viewVersion: '9.9.9' });
     expect(r.status).toBe(0);
-    expect(r.report.messages).toContain('⟳ 自动更新未执行：更新源配置无效（TRANSCODE_NPM_REGISTRY: bad env value）');
+    expect(r.report.messages).toContain('⟳ 自动更新未执行：更新源配置无效（TRANSCODE_NPM_REGISTRY: "bad env value"）');
     expect(r.argvExists).toBe(false);
+  }, 40_000);
+
+  test('#84 纯空白 registry 值在非法消息中带引号可见(冒号后不空无一物)', async () => {
+    const r = await runRegistryScenario({ mode: 'auto', registryConfig: ' ', viewVersion: '9.9.9' });
+    expect(r.status).toBe(0);
+    expect(r.report.messages).toContain('⟳ 自动更新未执行：更新源配置无效（autoUpdate.registry: " "）');
+    expect(r.argvExists).toBe(false);
+    expect(r.report.lastCheck).toBe(0); // 与 #69 兄弟用例同钉:失败路径不落节流时间戳
   }, 40_000);
 
   test('a mirror serving a stale tarball fails runUpgrade with exit 1', async () => {
