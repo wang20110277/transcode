@@ -51,7 +51,7 @@ export TRANSCODE_MODEL=openai:gpt-4o
 - `custom` 支持任意 OpenAI 兼容网关：base URL → key → **从网关实时模型列表中选**（OneAPI/NewAPI/自建中转即插即见），无需盲填模型名
 - 自定义网关**可保存多个**：选「Custom」先列出已保存的条目（各带地址），「+ 新建自定义模型…」再加一个。新条目在连通测试通过后才写入（存为 `profiles` 条目，名称默认用模型名），失败的尝试不会覆盖已有配置
 - 不再用的条目在列表里移到它上面按 `d`，`y` 确认删除：连同它的 key、上下文预算和指向它的角色路由一并清掉。正在使用的模型不能删，要先切换到别的模型
-- 地址按 Claude Code 的写法填也行：只填网关根地址（如 `http://host:3000`）时自动探测并改用 `/v1` 路径；网关返回的不是模型响应时给出明确提示
+- 地址只填网关根地址（如 `http://host:3000`）也行：自动探测并改用 `/v1` 路径；网关返回的不是模型响应时给出明确提示
 - 模型很多时（网关列出几百个）在选择页直接输入字符即可模糊筛选：不分大小写、按字符顺序匹配，可用空格分隔多个词；`Esc` 先清空搜索，再按一次才退出
 
 **3. 档案 + 角色路由**（`~/.transcode.json`，任务级模型分派）：
@@ -73,9 +73,9 @@ export TRANSCODE_MODEL=openai:gpt-4o
 
 > **GLM Coding Plan 用户**：套餐只在 Coding 专用端点生效，请用 `glmc` 档案（`https://open.bigmodel.cn/api/coding/paas/v4`）；普通 `glm` 端点会报"429 余额不足"。
 
-### 复用 Claude Code 的 Anthropic 兼容配置
+### 复用 Anthropic 兼容网关的既有配置
 
-如果你已经有一个 Anthropic 兼容网关（例如 DeepSeek 的 `/anthropic` 端点），可以直接沿用 Claude Code 的环境变量，不需要改 `TRANSCODE_MODEL`：
+如果你已经有一个 Anthropic 兼容网关（例如 DeepSeek 的 `/anthropic` 端点），可以直接沿用 `ANTHROPIC_*` 系列环境变量，不需要改 `TRANSCODE_MODEL`：
 
 ```bash
 export ANTHROPIC_AUTH_TOKEN=sk-...

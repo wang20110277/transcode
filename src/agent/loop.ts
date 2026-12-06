@@ -447,7 +447,7 @@ async function runAgentLoopInner(
   const tools = (options.tools ?? AGENT_TOOLS).filter(
     (tool) => !tool.isEnabled || tool.isEnabled(),
   );
-  // Claude Code style: generous default cap (their subagents use 200),
+  // Generous default cap (mainstream agent CLIs use 200 for subagents),
   // overridable via TRANSCODE_MAX_TURNS. Hitting it is loud, never silent.
   const envTurns = Number(process.env.TRANSCODE_MAX_TURNS);
   const maxTurns = options.maxTurns ?? (Number.isFinite(envTurns) && envTurns > 0 ? envTurns : 200);
@@ -882,7 +882,7 @@ async function runAgentLoopInner(
     }
   }
 
-  // Record the cap in the conversation (like Claude Code's max_turns_reached
+  // Record the cap in the conversation (a max_turns_reached-style
   // attachment) and surface it as an event so no surface stays silent.
   const notice = new AIMessage({
     content: `Reached maximum number of turns (${maxTurns}). The task is incomplete — ask the user to say "continue" or raise TRANSCODE_MAX_TURNS.`,

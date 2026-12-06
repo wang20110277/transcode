@@ -324,7 +324,7 @@ function anthropicGatewayUrl(): string | undefined {
   return (process.env.ANTHROPIC_BASE_URL ?? '').trim() || undefined;
 }
 
-/** Model configured by Claude Code / fable-style Anthropic-compatible setups. */
+/** Model configured via the ANTHROPIC_* env vars of Anthropic-compatible setups. */
 function fableModelName(): string {
   const value =
     process.env.ANTHROPIC_DEFAULT_FABLE_MODEL_NAME ??
@@ -639,8 +639,8 @@ export async function verifyModel(
   }
 
   let baseUrl = baseUrlFor(resolved);
-  // A custom gateway can be saved with a root address (Claude Code's
-  // ANTHROPIC_BASE_URL style). Resolve the path the gateway actually serves,
+  // A custom gateway can be saved with a root address (the
+  // ANTHROPIC_BASE_URL convention). Resolve the path the gateway actually serves,
   // and remember it so the saved entry heals on its next verification. An
   // explicit TRANSCODE_BASE_URL override is not the saved entry's address:
   // resolving it must never rewrite the entry. Neither is a staged one.
@@ -668,8 +668,8 @@ export async function verifyModel(
     const first = generations[0]?.[0] as { message?: { response_metadata?: Record<string, unknown> } } | undefined;
     if (!first) {
       // A 2xx without a completion: the address points at a web page or a
-      // non-OpenAI API. A root address (Claude Code's ANTHROPIC_BASE_URL
-      // style) is the usual cause — the OpenAI-style path carries /v1.
+      // non-OpenAI API. A root address (the ANTHROPIC_BASE_URL
+      // convention) is the usual cause — the OpenAI-style path carries /v1.
       const hint =
         baseUrl && !hasVersionPath(baseUrl) ? `，例如 ${baseUrl.replace(/\/+$/, '')}/v1` : '';
       return {

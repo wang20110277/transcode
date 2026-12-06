@@ -966,7 +966,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     [],
   );
 
-  // Auto-compact (Claude Code style proactive): threshold check before each
+  // Auto-compact (proactive): threshold check before each
   // turn, same runCompaction as /compact and resume. Circuit breaker stops
   // after 3 consecutive failures; auto failures warn once per session.
   const autoCompactIfNeeded = async (): Promise<void> => {

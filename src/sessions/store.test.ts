@@ -49,7 +49,7 @@ function sample(title: string, body: string): SessionRecord {
 }
 
 describe('session store', () => {
-  test('newSessionId generates unique UUID v4 ids (Claude Code style)', () => {
+  test('newSessionId generates unique UUID v4 ids', () => {
     const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
     const a = newSessionId();
     const b = newSessionId();

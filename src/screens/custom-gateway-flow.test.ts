@@ -28,7 +28,7 @@ const mounted: ReturnType<typeof render>[] = [];
 
 /**
  * Credential and gateway variables inherited from the developer's shell
- * (e.g. Claude Code's). They must not leak into this test: a mis-navigated
+ * (e.g. another agent CLI's). They must not leak into this test: a mis-navigated
  * keystroke that reaches the chat path would then make a REAL model request.
  */
 const ISOLATED_ENV = [
@@ -174,7 +174,7 @@ describe('custom gateways in /models', () => {
 
     await openCustomGateways(instance);
     await press(instance, '\r'); // nothing saved yet: the list only offers "+ 新建自定义模型…"
-    await submit(instance, root); // BASE_URL, typed the way Claude Code is configured
+    await submit(instance, root); // BASE_URL, typed as a bare root address
     await submit(instance, 'k'); // API key
     await settle();
 

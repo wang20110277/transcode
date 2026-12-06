@@ -22,7 +22,7 @@ let savedEnv: Record<string, string | undefined> = {};
 
 /**
  * Credential and gateway variables inherited from the developer's shell
- * (e.g. Claude Code's): without them a stray chat request cannot go anywhere.
+ * (e.g. another agent CLI's): without them a stray chat request cannot go anywhere.
  */
 const ISOLATED_ENV = [
   'ANTHROPIC_AUTH_TOKEN',

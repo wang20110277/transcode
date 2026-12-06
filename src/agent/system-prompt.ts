@@ -7,7 +7,7 @@ import { discoverSkills } from '../skills/skills.js';
 import { discoverAgentFiles } from '../custom/agents.js';
 
 /** Prompt behind /init: agent analyzes the project and writes TRANS.md. */
-export const INIT_PROMPT = `Analyze this project and create a TRANS.md file at the workspace root that records the project background and working rules, like CLAUDE.md does for Claude Code.
+export const INIT_PROMPT = `Analyze this project and create a TRANS.md file at the workspace root that records the project background and working rules (the CLAUDE.md convention used by agent CLIs).
 
 Explore first with glob, grep and read_file: README, package.json (or other manifest) scripts, the directory layout, entry points, build/test/lint tooling, and any existing contributor docs. Do not guess what you can read.
 

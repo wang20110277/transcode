@@ -44,7 +44,7 @@ export const sessionsRoot = sessionsDir;
 export const projectDirName = (cwd: string): string => cwd.replace(/[\\/:]/g, '-');
 
 /**
- * Project subdirectory name (Claude Code style: "/a/b" -> "-a-b",
+ * Project subdirectory name (mainstream convention: "/a/b" -> "-a-b",
  * "C:\Users\x" -> "C--Users-x"). The drive's colon goes with the separators:
  * it is not a legal part of a Windows directory name, and mkdir fails on it.
  */
@@ -63,7 +63,7 @@ export function projectSlugDir(cwd: string): string {
   }
 }
 
-/** Fresh conversation id: bare UUID v4, like Claude Code session files. */
+/** Fresh conversation id: bare UUID v4 (agent-CLI session-file convention). */
 export function newSessionId(): string {
   return randomUUID();
 }
