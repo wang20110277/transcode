@@ -91,6 +91,36 @@ describe('AcpSession 持久化', () => {
     expect(after.updatedAt).toBe(before.updatedAt);
   });
 
+  test('#83 ACP 链路保住出生项目钉子:新会话记 cwd、fromRecord 继承、persist 透传、close 落出生目录', async () => {
+    const slug = (p: string): string =>
+      require('node:fs').realpathSync(p).replace(/[\\/:]/g, '-');
+    const session = new AcpSession(fakeHost, workspace, 'glmc:glm-5.3-flash');
+    await round(session, '第一轮'); // mock 轮产生事件
+    // 新会话生于当前目录。
+    expect(getSession(session.id)?.originCwd).toBe(workspace);
+
+    // 跨项目状态:记录 cwd 已随当前目录走,出生项目必须随记录继承。
+    const crossCwd = mkdtempSync(path.join(tmpdir(), 'transcode-acp-other-'));
+    try {
+      const born = getSession(session.id)!;
+      const restored = AcpSession.fromRecord(fakeHost, { ...born, cwd: crossCwd, originCwd: workspace });
+      restored.persist();
+      expect(getSession(session.id)?.originCwd).toBe(workspace); // 钉子不丢
+
+      restored.close();
+      const statsFiles = readdirSync(statsDir, { recursive: true })
+        .map((f) => String(f))
+        .filter((f) => f.endsWith('.json'));
+      expect(statsFiles).toHaveLength(1);
+      const statsPath = path.join(statsDir, statsFiles[0]!);
+      expect(path.dirname(statsPath).includes(slug(workspace))).toBe(true);
+      expect(path.dirname(statsPath).includes(slug(crossCwd))).toBe(false);
+      expect((JSON.parse(readFileSync(statsPath, 'utf8')) as { cwd: string }).cwd).toBe(workspace);
+    } finally {
+      rmSync(crossCwd, { recursive: true, force: true });
+    }
+  });
+
   test('取消轮的悬空 tool_calls 落盘前补占位 ToolMessage', async () => {
     const session = new AcpSession(fakeHost, workspace, 'glmc:glm-5.3-flash');
     await round(session, '第一轮');

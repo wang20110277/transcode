@@ -422,6 +422,33 @@ describe('fetchSelectableModelsLive', () => {
     }
   });
 
+  test('#35 根地址网关线上多模型(live 目录同探测:typed 空则 /v1 一次)', async () => {
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(
+      process.env.TRANSCODE_CONFIG_PATH!,
+      JSON.stringify({
+        profiles: { rootgw: { baseUrl: 'http://rootgw', model: 'only' } },
+      }),
+    );
+    scrubEnv();
+    try {
+      const { fetchSelectableModelsLive } = await import('./provider.js');
+      const seen: string[] = [];
+      const live = await fetchSelectableModelsLive(async (baseUrl) => {
+        seen.push(baseUrl);
+        return baseUrl === 'http://rootgw/v1' ? ['ra', 'rb'] : [];
+      });
+      const ids = live.map((m) => m.modelId);
+      expect(ids).toContain('rootgw:ra');
+      expect(ids).toContain('rootgw:rb');
+      expect(ids).not.toContain('rootgw:only'); // 不再退化成单已配模型
+      expect(seen).toContain('http://rootgw'); // typed 先试
+      expect(seen).toContain('http://rootgw/v1'); // 空则 /v1 补一次
+    } finally {
+      restoreEnv();
+    }
+  });
+
   test('单通道 fetcher 抛错只回退该通道', async () => {
     const { writeFileSync } = await import('node:fs');
     writeFileSync(

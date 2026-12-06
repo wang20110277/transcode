@@ -315,6 +315,9 @@ describe('跨项目 /resume 的 stats 归属(#83)', () => {
     // The phase-2 flush saves the session record under B's slug right
     // before the stats write — that file appearing means the flush ran.
     await until(() => jsonFilesUnder(sessionsDir).some((f) => f.includes(projectSlugDir(cwdB))));
+    // Positive tripwire: without this the "one file" assertions below could
+    // pass vacuously if the phase-2 flush silently never ran.
+    expect(jsonFilesUnder(sessionsDir).some((f) => f.includes(projectSlugDir(cwdB)))).toBe(true);
     await settle(200);
     instance.unmount();
 

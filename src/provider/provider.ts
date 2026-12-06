@@ -824,7 +824,10 @@ export async function fetchSelectableModelsLive(
     jobs.push((async () => {
       let live: string[] = [];
       try {
-        live = await fetchModels(gateway.baseUrl.replace(/\/$/, ''), key);
+        // #35: same root-address probe as listEndpointModels — a root
+        // gateway's live multi-model list must not degrade to the single
+        // configured model here either.
+        live = await probeEndpointModels(gateway.baseUrl.replace(/\/$/, ''), key, fetchModels);
       } catch {
         live = []; // channel-level fallback: configured model
       }
@@ -1054,6 +1057,22 @@ async function fetchEndpointModels(baseUrl: string, apiKey?: string): Promise<st
 }
 
 /**
+ * Root-address probe shared by the live model surfaces (#35): NewAPI-style
+ * gateways answer the ROOT /models with a 200 web page — try the typed base
+ * first, then /v1 once. Versioned bases go straight through. Same order as
+ * resolveGatewayBaseUrl, so already-versioned flows never double-probe.
+ */
+async function probeEndpointModels(
+  baseUrl: string,
+  apiKey: string | undefined,
+  fetchModels: (baseUrl: string, apiKey?: string) => Promise<string[]> = fetchEndpointModels,
+): Promise<string[]> {
+  if (hasVersionPath(baseUrl)) return fetchModels(baseUrl, apiKey);
+  const typed = await fetchModels(baseUrl, apiKey);
+  return typed.length > 0 ? typed : fetchModels(`${baseUrl}/v1`, apiKey);
+}
+
+/**
  * Live model list from an endpoint's OpenAI-compatible GET /models, so the
  * /models picker shows what the gateway actually serves (Zhipu's coding
  * endpoint, for one, maps old names to newer generations). Empty list on
@@ -1065,17 +1084,10 @@ export async function listEndpointModels(
   override?: { baseUrl?: string; apiKey?: string },
 ): Promise<string[]> {
   try {
-    let baseUrl = (override?.baseUrl ?? baseUrlFor(resolveModel(specOrId)))?.replace(/\/$/, '');
+    const baseUrl = (override?.baseUrl ?? baseUrlFor(resolveModel(specOrId)))?.replace(/\/$/, '');
     if (!baseUrl) return [];
     const apiKey = override?.apiKey ?? lookupApiKey(resolveModel(specOrId).id);
-    // #35: 根地址网关(NewAPI 类)的根 /models 答 200 网页,拿不到列表;
-    // 与 resolveGatewayBaseUrl 同一探测——typed 先试,空则 /v1 补一次。
-    if (!hasVersionPath(baseUrl)) {
-      const typed = await fetchEndpointModels(baseUrl, apiKey);
-      if (typed.length > 0) return typed;
-      baseUrl = `${baseUrl}/v1`;
-    }
-    return fetchEndpointModels(baseUrl, apiKey);
+    return probeEndpointModels(baseUrl, apiKey);
   } catch {
     return [];
   }
