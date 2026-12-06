@@ -114,7 +114,7 @@ function renderProject(r: ProjectRollup): string[] {
   if (p.allowed > 0) permParts.push(`允许 ${p.allowed}`);
   if (p.denied > 0) permParts.push(`拒绝 ${p.denied}`);
   if (p.always > 0) permParts.push(`总是 ${p.always}`);
-  lines.push(`  权限:${permParts.length > 0 ? permParts.join(' · ') : '本轮无交互'}`);
+  lines.push(`  权限:${permParts.length > 0 ? permParts.join(' · ') : '无权限交互'}`);
   if (r.repeatAsks.length > 0) {
     lines.push('  反复问(≥2 次,可沉淀为 always 规则):');
     for (const a of r.repeatAsks.slice(0, 5)) {
@@ -126,7 +126,7 @@ function renderProject(r: ProjectRollup): string[] {
     lines.push('  模型:');
     for (const m of r.models) {
       if (m.input + m.output + m.cacheRead === 0) {
-        lines.push(`    ${m.name} × ${m.count}(v1 计数,无 token 数据)`);
+        lines.push(`    ${m.name} × ${m.count}(无 token 数据:v1 或网关未报)`);
       } else {
         lines.push(`    ${m.name} × ${m.count} · in ${m.input} · out ${m.output} · cache ${m.cacheRead}`);
       }

@@ -16,7 +16,11 @@ function stats(over: Partial<SessionStats> & { cwd: string }): SessionStats {
     rounds: 1,
     coverage: 'full',
     tokens: { input: 100, output: 50, cacheRead: 10, unknownCalls: 1 },
-    models: { 'glmc:glm-5.3': { count: 2, input: 100, output: 50, cacheRead: 10 } },
+    models: {
+      'glmc:glm-5.3': { count: 2, input: 100, output: 50, cacheRead: 10 },
+      // 零 token 模型(v2 网关未报)——#81 标签分支
+      'glmc:no-usage': { count: 1, input: 0, output: 0, cacheRead: 0 },
+    },
     tools: { bash: { count: 4, errors: 1, objects: ['rm'] } },
     permissions: {
       ask: 3,
@@ -62,6 +66,9 @@ describe('renderStatsReport', () => {
     expect(out).toContain('always');        // 沉淀提示语
     expect(out).toContain('glmc:glm-5.3');  // 模型分列
     expect(out).toContain('unknownCalls');
+    // #81/#82 措辞钉:无 token 数据不得误标 v1;权限空态不称"本轮"
+    expect(out).not.toContain('v1 计数');
+    expect(out).not.toContain('本轮无交互');
   });
 
   test('窗口过滤:endedAt 恰在窗外的不进报表', () => {
@@ -84,6 +91,7 @@ describe('renderStatsReport', () => {
     const v1 = { ...stats({ cwd: '/p' }), schema: 1, models: { 'old:model': 3 } };
     const out = renderStatsReport([{ path: '1.json', raw: v1 }], NOW, 7);
     expect(out).toContain('old:model');
+    expect(out).toContain('无 token 数据:v1 或网关未报');
     expect(out).not.toContain('rm -rf /tmp');
     expect(out).not.toContain('always');
   });

@@ -6,6 +6,7 @@ const USAGE = `transcode v${VERSION}
 Usage:
   transcode                 Start the interactive REPL
   transcode models          Print the model catalog as one-line JSON
+  transcode stats [--days N] Efficiency report over session stats (default 7 days)
   transcode run "prompt"    Non-interactive agent run (usage: transcode run --help)
   transcode acp             Start the ACP stdio server (for transonce, multica and other ACP clients)
   transcode mcp add|remove|list  Manage MCP servers (transcode mcp --help for details)
@@ -56,7 +57,15 @@ export async function runCli(argv: string[]): Promise<void> {
     // refused loudly rather than silently falling back.
     const { parseDaysFlag, renderStatsReport } = await import('./stats-report.js');
     const daysIndex = rest.indexOf('--days');
-    const days = parseDaysFlag(daysIndex >= 0 ? rest[daysIndex + 1] : undefined);
+    // A present flag with no value is a user error, not "use the default"
+    // (#77) — undefined is indistinguishable from absent otherwise.
+    const daysRaw = daysIndex >= 0 ? rest[daysIndex + 1] ?? null : undefined;
+    const days = parseDaysFlag(daysRaw === null ? undefined : daysRaw);
+    if (daysRaw === null) {
+      process.stderr.write('[transcode] --days 需为 ≥1 的整数天(缺值)\n');
+      process.exitCode = 1;
+      return;
+    }
     if (days === null) {
       process.stderr.write('[transcode] --days 需为 ≥1 的整数天\n');
       process.exitCode = 1;

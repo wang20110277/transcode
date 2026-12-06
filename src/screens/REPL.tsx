@@ -465,12 +465,16 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   useEffect(() => {
     if (!busy) return;
     const started = Date.now();
-    setBusyElapsed(0);
     const timer = setInterval(
       () => setBusyElapsed(Math.floor((Date.now() - started) / 1000)),
       1000,
     );
-    return () => clearInterval(timer);
+    // Reset on tear-down (#79): the number zeroes at turn END, so the next
+    // turn's first frame never flashes the previous turn's seconds.
+    return () => {
+      clearInterval(timer);
+      setBusyElapsed(0);
+    };
   }, [busy]);
   /** Monotonic per-conversation turn counter (/undo snapshot addressing;
    *  /resume continues from the session's highest on-disk turn). */
