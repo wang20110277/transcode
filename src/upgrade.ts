@@ -97,7 +97,10 @@ export function resolveUpdateRegistry(
   configured: string | undefined,
 ): ResolvedUpdateRegistry {
   const envSet = env !== undefined && env.trim() !== '' ? env : undefined;
-  const configSet = configured !== undefined && configured.trim() !== '' ? configured : undefined;
+  // A physically-typed config value never silently vanishes: only an
+  // absent or EMPTY field means "not configured" — whitespace-only is a
+  // loud failure (#69), unlike the env side where blank means unset.
+  const configSet = configured !== undefined && configured !== '' ? configured : undefined;
   if (envSet !== undefined) {
     return BARE_WORD.test(envSet)
       ? { ok: true, registry: envSet, origin: 'env' }
@@ -416,7 +419,11 @@ export function startAutoUpdate(): void {
         auto.registry,
       );
       if (!registryRes.ok) {
-        emitUpdateMessage(`⟳ 自动更新未执行：更新源配置无效（${registryRes.value}）`);
+        // Names the source (#71): with both env and config set, the user
+        // must not guess which one to fix.
+        emitUpdateMessage(
+          `⟳ 自动更新未执行：更新源配置无效（${registryRes.origin === 'env' ? 'TRANSCODE_NPM_REGISTRY' : 'autoUpdate.registry'}: ${registryRes.value}）`,
+        );
         if (debug) {
           process.stderr.write(
             `[transcode] auto-update: invalid update registry (${registryRes.origin}): ${registryRes.value}\n`,
