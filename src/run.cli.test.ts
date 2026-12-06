@@ -72,3 +72,11 @@ describe('transcode stats CLI', () => {
     expect(r.stderr).toContain('--days');
   });
 });
+
+describe('清账 #77:stats --days 缺值拒参', () => {
+  test('有 flag 无值 → stderr 提示,退出码 1', () => {
+    const r = spawnRun(['stats', '--days'], {});
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('--days');
+  });
+});

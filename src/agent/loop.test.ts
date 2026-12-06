@@ -971,3 +971,21 @@ describe('compactMessages usage 透出', () => {
     expect(out2.usage).toBeUndefined();
   });
 });
+
+describe('清账 #72:无用量的流不发 usage 事件', () => {
+  test('chunks 无 usage_metadata → onEvent 零 usage 事件(events 数组的 unknownCalls 记账不受影响)', async () => {
+    const seen: AgentEvent[] = [];
+    const result = await runAgentLoop({
+      cwd: process.cwd(),
+      messages: [new HumanMessage('hi')],
+      systemPrompt: 's',
+      model: scriptedModel([{ text: 'answer' }]),
+      onEvent: event => {
+        seen.push(event);
+      },
+    });
+    expect(seen.some(e => e.type === 'usage')).toBe(false);
+    // events 数组照旧记 usage(unknownCalls 口径),只有 onEvent 被门控
+    expect(result.events.some(e => e.type === 'usage')).toBe(true);
+  });
+});

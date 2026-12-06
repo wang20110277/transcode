@@ -560,7 +560,7 @@ describe('update registry wiring (spawned-runner E2E)', () => {
   test('an invalid config registry stops the background updater loudly with zero npm spawns', async () => {
     const r = await runRegistryScenario({ mode: 'auto', registryConfig: 'bad value', viewVersion: '9.9.9' });
     expect(r.status).toBe(0);
-    expect(r.report.messages).toContain('⟳ 自动更新未执行：更新源配置无效（bad value）');
+    expect(r.report.messages).toContain('⟳ 自动更新未执行：更新源配置无效（autoUpdate.registry: bad value）');
     expect(r.argvExists).toBe(false);
     expect(r.report.lastCheck).toBe(0);
   }, 40_000);
@@ -587,6 +587,26 @@ describe('update registry wiring (spawned-runner E2E)', () => {
     const installLines = r.argvLines.filter(l => l.startsWith('i '));
     expect(installLines).toHaveLength(1);
     expect(installLines[0]).toContain(`--registry=${NEXUS}`);
+  }, 40_000);
+
+  test('#70 env 覆盖 config:view argv 带 env 值且压过 config', async () => {
+    const r = await runRegistryScenario({
+      mode: 'auto',
+      registryConfig: 'http://nexus.internal:8081/repository/npm-group',
+      registryEnv: 'http://env-override:1',
+      viewVersion: VERSION,
+    });
+    expect(r.status).toBe(0);
+    const view = r.argvLines.find(l => l.startsWith('view '));
+    expect(view).toContain('--registry=http://env-override:1');
+    expect(view).not.toContain('nexus.internal');
+  }, 40_000);
+
+  test('#71 非法 env 的消息点名 TRANSCODE_NPM_REGISTRY', async () => {
+    const r = await runRegistryScenario({ mode: 'auto', registryEnv: 'bad env value', viewVersion: '9.9.9' });
+    expect(r.status).toBe(0);
+    expect(r.report.messages).toContain('⟳ 自动更新未执行：更新源配置无效（TRANSCODE_NPM_REGISTRY: bad env value）');
+    expect(r.argvExists).toBe(false);
   }, 40_000);
 
   test('a mirror serving a stale tarball fails runUpgrade with exit 1', async () => {
@@ -868,4 +888,13 @@ describe('interactive runUpgrade (spawned-runner E2E)', () => {
     },
     25_000,
   );
+});
+
+describe('清账 #69/#70/#71', () => {
+  test('#69 纯空白 config registry 响亮失败,不静默回落官方源', () => {
+    expect(resolveUpdateRegistry(undefined, ' ')).toEqual({ ok: false, origin: 'config', value: ' ' });
+    expect(resolveUpdateRegistry(undefined, ' \t ')).toEqual({ ok: false, origin: 'config', value: ' \t ' });
+    // env 侧空白=未设置的原语义不变
+    expect(resolveUpdateRegistry(' ', 'http://cfg:1')).toEqual({ ok: true, registry: 'http://cfg:1', origin: 'config' });
+  });
 });

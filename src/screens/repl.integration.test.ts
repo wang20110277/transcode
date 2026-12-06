@@ -347,6 +347,20 @@ describe('generating 心跳(REPL.tsx:2849)', () => {
         banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
       }),
     );
+    // #80:记录 setInterval 创建的 id 与 clearInterval 清掉的 id
+    const createdIds = new Set<number>();
+    const clearedIds = new Set<number>();
+    const originalSet = globalThis.setInterval;
+    const originalClear = globalThis.clearInterval;
+    (globalThis as { setInterval: typeof setInterval }).setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+      const id = originalSet(handler, timeout, ...args as []) as unknown as number;
+      if (timeout === 1000) createdIds.add(id);
+      return id;
+    }) as typeof setInterval;
+    (globalThis as { clearInterval: typeof clearInterval }).clearInterval = ((id?: number) => {
+      if (id !== undefined) clearedIds.add(id);
+      return originalClear(id);
+    }) as typeof clearInterval;
     try {
       for (const ch of 'SLOW2-MARK 心跳观察') instance.stdin.write(ch);
       instance.stdin.write('\r');
@@ -369,7 +383,12 @@ describe('generating 心跳(REPL.tsx:2849)', () => {
       // interval 已停:静置 1.3s 后不再冒出 generating(泄漏即复现)
       await new Promise((resolve) => setTimeout(resolve, 1300));
       expect(frame()).not.toContain('generating');
+      // #80:把泄漏检测做实——本轮创建的每个 1s interval 都必须已被清理
+      for (const id of createdIds) expect(clearedIds).toContain(id);
+      expect(createdIds.size).toBeGreaterThanOrEqual(1);
     } finally {
+      (globalThis as { setInterval: typeof setInterval }).setInterval = originalSet;
+      (globalThis as { clearInterval: typeof clearInterval }).clearInterval = originalClear;
       instance.unmount();
       rmSync('/tmp/transcode-repl-it-heartbeat-config.json', { force: true });
     }

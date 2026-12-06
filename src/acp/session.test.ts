@@ -668,3 +668,21 @@ describe('permission object 发射(评审修复 Critical#1)', () => {
     ]);
   });
 });
+
+describe('清账 #75:真实工具轮的 ping 计数接线', () => {
+  test('MOCK_TOOL_BASH 轮进行中 liveProgress 反映 onEvent 流(toolCalls/lastTool)', async () => {
+    const session = new AcpSession(mockHost, workspace, 'glmc:glm-5.3-flash');
+    const p = session.prompt({ sessionId: session.id, prompt: [{ type: 'text', text: 'MOCK_TOOL_BASH' }] });
+    const deadline = Date.now() + 5000;
+    let prog = session.liveProgress();
+    while (Date.now() < deadline && !(prog.busy && (prog.toolCalls ?? 0) >= 1)) {
+      await new Promise(r => setTimeout(r, 5));
+      prog = session.liveProgress();
+    }
+    expect(prog.busy).toBe(true);
+    expect(prog.toolCalls).toBeGreaterThanOrEqual(1);
+    expect(prog.lastTool).toBe('bash');
+    await p;
+    expect(session.liveProgress()).toEqual({ busy: false });
+  });
+});

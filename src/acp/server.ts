@@ -197,18 +197,20 @@ export class AcpServer implements AcpSessionHost {
       // session/prompt is still running. With several busy sessions the
       // progress reflects the most recently started turn.
       case 'ping': {
-        let busiest: AcpSession | undefined;
-        let busiestStart = -1;
+        // #73: return the progress captured DURING the scan — re-querying
+        // after the loop can miss a turn that just ended.
+        let captured: ReturnType<AcpSession['liveProgress']> | undefined;
+        let capturedStart = -1;
         for (const session of this.sessions.values()) {
           const progress = session.liveProgress();
           if (!progress.busy) continue;
           const started = Date.now() - (progress.elapsedMs ?? 0);
-          if (started >= busiestStart) {
-            busiestStart = started;
-            busiest = session;
+          if (started >= capturedStart) {
+            capturedStart = started;
+            captured = progress;
           }
         }
-        return busiest ? busiest.liveProgress() : { busy: false };
+        return captured ?? { busy: false };
       }
 
       // Closes the live session; the disk record stays loadable. close()
