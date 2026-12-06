@@ -26,17 +26,30 @@ describe('background bash', () => {
   });
 
   test('bash_output without a task_id lists the background tasks', async () => {
-    const session = createToolSession(workspace());
-    const start = await bashTool.execute(
-      { command: 'sleep 2', run_in_background: true },
-      ctx(session),
-    );
-    const id = /bg-\d+/.exec(start)![0]!;
+    const dir = workspace();
+    const session = createToolSession(dir);
+    // 闸门替代 sleep 2:任务在被释放前确定处于 running,列表断言无竞态。
+    const command = `${gate('go')} echo gated-done`;
+    let id: string | undefined;
+    try {
+      const start = await bashTool.execute(
+        { command, run_in_background: true },
+        ctx(session),
+      );
+      id = /bg-\d+/.exec(start)![0]!;
 
-    const listing = await bashOutputTool.execute({}, ctx(session));
-    expect(listing).toContain(id);
-    expect(listing).toContain('sleep 2');
-    expect(listing).toMatch(/running/);
+      const listing = await bashOutputTool.execute({}, ctx(session));
+      expect(listing).toContain(id);
+      expect(listing).toContain('echo gated-done');
+      expect(listing).toMatch(/running/);
+    } finally {
+      if (id) {
+        release(dir, 'go');
+        // 等 50ms 轮询的任务真的退出:不等的话 afterEach 的 rmSync 会先
+        // 删掉标记,任务只能靠 10s 闸门上限自灭(评审实证)。
+        await bashOutputTool.execute({ task_id: id, wait: true }, ctx(session));
+      }
+    }
   });
 
   test('bash_output rejects unknown ids', async () => {
@@ -89,6 +102,28 @@ function workspace(): string {
 
 function ctx(session: ToolSession): ToolContext {
   return { cwd: session.cwd, session };
+}
+
+// 固定睡眠做同步在全量负载下会挂(friction 2026-12-01):负载把两次输出挤进
+// 同一个 data 事件、或让"运行中"的任务在断言前跑完。改事件等待:条件文件做
+// 闸门,每一步只在观察到依赖条件后推进;闸门循环有上限,测试失败也不会泄漏
+// 旋转的 shell。
+function gate(marker: string): string {
+  return `for i in {1..200}; do [ -f ${marker} ] && break; sleep 0.05; done;`;
+}
+
+function release(dir: string, marker: string): void {
+  writeFileSync(path.join(dir, marker), '');
+}
+
+/** 等待条件成立:5ms 轮询,超时抛错(替代固定时长的 sleep 同步)。
+ * deadline 为绝对时刻:多次等待共享同一 deadline,串接总时长不会
+ * 挤爆 bun 单测 5s 上限(否则挂掉时只剩笼统的 TimedOut)。 */
+async function until(cond: () => boolean, deadline = Date.now() + 4_000): Promise<void> {
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error('test condition timeout');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
 }
 
 async function run(session: ToolSession, command: string, input: Record<string, unknown> = {}) {
@@ -149,6 +184,10 @@ describe('bash tool', () => {
 
   test('times out long-running commands and reports it', async () => {
     const session = createToolSession(workspace());
+    // 等待超时发生即是被测机制本身;await execute()(kill→close→
+    // resolve)已是事件等待,sleep 5 只是超阈值的载荷,不是同步睡眠。
+    // 1000ms 对齐生产侧 schema 下限(dispatch 层 min(1000);直调
+    // execute 并不强制,镜像生产形态而已)。
     const output = await run(session, 'sleep 5', { timeout_ms: 1000 });
     expect(output).toMatch(/timed out after 1000ms/);
   });
@@ -175,12 +214,24 @@ describe('bash tool', () => {
 
 describe('bash tool_progress 实时进度', () => {
   test('分阶段输出产生节流事件,\\r 已归一,事件止于 resolve 前', async () => {
-    const session = createToolSession(workspace());
+    const dir = workspace();
+    const session = createToolSession(dir);
     const events: Array<{ type: string; tail: string }> = [];
-    const output = await bashTool.execute(
-      { command: "printf 'x\\rY\\n'; sleep 0.25; echo b" },
+    // 双闸门替代命令内 sleep 0.25:echo b 只在 go1 出现后执行;子进程随后
+    // 闸在 go2 上保持存活,携带 'b' 的 trailing 计时器得以发出——负载下
+    // 事件可能迟到,但不可能再被提前的 close 取消(旧写法两次输出可被
+    // 合并进同一个 data 事件,只剩一个事件)。
+    const exec = bashTool.execute(
+      { command: `printf 'x\\rY\\n'; ${gate('go1')} echo b; ${gate('go2')}` },
       { cwd: session.cwd, session, emit: (event) => events.push(event as never) },
     );
+
+    const deadline = Date.now() + 4_000;
+    await until(() => events.some((e) => e.type === 'tool_progress' && e.tail.includes('Y')), deadline);
+    release(dir, 'go1');
+    await until(() => events.some((e) => e.type === 'tool_progress' && e.tail.includes('b')), deadline);
+    release(dir, 'go2');
+    const output = await exec;
     expect(output).toContain('Y');
     const tails = events.filter((e) => e.type === 'tool_progress').map((e) => e.tail);
     expect(tails.length).toBeGreaterThanOrEqual(2);
@@ -194,6 +245,9 @@ describe('bash tool_progress 实时进度', () => {
   test('静默命令零发射', async () => {
     const session = createToolSession(workspace());
     const events: Array<{ type: string }> = [];
+    // sleep 是纯载荷非同步(同超时用例的 sleep 5):保留一定静默运行时长,
+    // 使"布线层无定时自发发射"的绊线仍在——未来若有人往布线加心跳式
+    // emit,会在此窗口内暴露;零发射断言本身与负载时序无关,不会挂。
     await bashTool.execute(
       { command: 'sleep 0.3' },
       { cwd: session.cwd, session, emit: (event) => events.push(event as never) },
