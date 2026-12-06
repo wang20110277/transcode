@@ -571,11 +571,20 @@ async function runAgentLoopInner(
             : {}),
           ts: Date.now(),
         });
-        await options.onEvent({
-          type: 'usage',
-          ...(usage && typeof usage.input_tokens === 'number' ? { inputTokens: usage.input_tokens } : {}),
-          ...(usage && typeof usage.output_tokens === 'number' ? { outputTokens: usage.output_tokens } : {}),
-        });
+        // onEvent carries live progress (ping): only emit when the gateway
+        // actually reported numbers — tokenless calls stay honestly absent
+        // (#72). The events-array push above is NOT gated (unknownCalls
+        // accounting counts every call).
+        if (
+          usage &&
+          (typeof usage.input_tokens === 'number' || typeof usage.output_tokens === 'number')
+        ) {
+          await options.onEvent({
+            type: 'usage',
+            ...(typeof usage.input_tokens === 'number' ? { inputTokens: usage.input_tokens } : {}),
+            ...(typeof usage.output_tokens === 'number' ? { outputTokens: usage.output_tokens } : {}),
+          });
+        }
       } catch (error) {
         if (options.signal?.aborted) return { stopReason: 'cancelled', messages };
         streamErrors++;
