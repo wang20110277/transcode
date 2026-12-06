@@ -55,6 +55,14 @@ export async function runCli(argv: string[]): Promise<void> {
     // Efficiency report over the folded per-session stats files. Read-only;
     // default window 7 days, `--days N` to widen. An invalid value is
     // refused loudly rather than silently falling back.
+    if (rest.includes('--help') || rest.includes('-h')) {
+      // Same convention as the acp branch: subcommand help goes to stdout
+      // with exit 0 — an unknown flag must not fall through to a report run.
+      process.stdout.write(
+        'Usage: transcode stats [--days N]\n\nEfficiency report over session stats (default 7 days).\n',
+      );
+      return;
+    }
     const { parseDaysFlag, renderStatsReport } = await import('./stats-report.js');
     const daysIndex = rest.indexOf('--days');
     // A present flag with no value is a user error, not "use the default"

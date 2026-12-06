@@ -109,7 +109,7 @@ const ISOLATED_ENV = [
   'TRANSCODE_MODEL',
   'TRANSCODE_API_KEY',
 ];
-const DIR_OVERRIDES = ['TRANSCODE_CONFIG_PATH', 'TRANSCODE_SESSIONS_DIR', 'TRANSCODE_USER_DIR'];
+const DIR_OVERRIDES = ['TRANSCODE_CONFIG_PATH', 'TRANSCODE_SESSIONS_DIR', 'TRANSCODE_USER_DIR', 'TRANSCODE_STATS_DIR'];
 let savedEnv: Record<string, string | undefined> = {};
 let root: string;
 const mounted: ReturnType<typeof render>[] = [];
@@ -125,6 +125,9 @@ beforeEach(() => {
   writeFileSync(process.env.TRANSCODE_CONFIG_PATH, '{}');
   process.env.TRANSCODE_SESSIONS_DIR = path.join(root, 'sessions');
   process.env.TRANSCODE_USER_DIR = path.join(root, 'user');
+  // runTurn ends sessions → writeStatsFile; without this the suite leaks
+  // stub sessions into the developer's real ~/.transcode/stats.
+  process.env.TRANSCODE_STATS_DIR = path.join(root, 'stats');
   delete process.env.TRANSCODE_PERMISSION_MODE;
   // A model switch through /models: skip its connectivity check (no network in tests).
   process.env.TRANSCODE_SKIP_MODEL_CHECK = '1';

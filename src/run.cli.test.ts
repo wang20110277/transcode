@@ -80,3 +80,15 @@ describe('清账 #77:stats --days 缺值拒参', () => {
     expect(r.stderr).toContain('--days');
   });
 });
+
+describe('stats --help:打印用法而非跑报表', () => {
+  test('--help 与 -h 均 → stdout 用法、退出码 0、不产出报表', () => {
+    for (const flag of ['--help', '-h']) {
+      const r = spawnRun(['stats', flag], {});
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain('Usage: transcode stats');
+      expect(r.stdout).toContain('--days');
+      expect(r.stdout).not.toContain('transcode stats ·');   // 不跑报表
+    }
+  }, 30000);
+});

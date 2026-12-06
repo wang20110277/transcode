@@ -29,7 +29,14 @@ interface ProjectRollup {
   repeatAsks: Array<{ name: string; object: string; count: number }>;
   compactions: number;
   sessionsWithCompaction: number;
-  models: Array<{ name: string; count: number; input: number; output: number; cacheRead: number }>;
+  models: Array<{
+    name: string; count: number; input: number; output: number; cacheRead: number;
+    /** Sessions where this model had calls but zero attributed tokens while
+     * the session itself carried tokens (v1-era files, or a gateway that
+     * reported nothing for this model) — their usage is in the project
+     * totals but not in this line. */
+    unattributed: number;
+  }>;
 }
 
 function rollup(cwd: string, stats: SessionStats[]): ProjectRollup {
@@ -48,7 +55,7 @@ function rollup(cwd: string, stats: SessionStats[]): ProjectRollup {
     models: [],
   };
   const tools = new Map<string, { count: number; errors: number }>();
-  const models = new Map<string, { count: number; input: number; output: number; cacheRead: number }>();
+  const models = new Map<string, { count: number; input: number; output: number; cacheRead: number; unattributed: number }>();
   const asks = new Map<string, { name: string; object: string; count: number }>();
   for (const s of stats) {
     r.rounds += s.rounds;
@@ -70,11 +77,21 @@ function rollup(cwd: string, stats: SessionStats[]): ProjectRollup {
       tools.set(name, t);
     }
     for (const [name, entry] of Object.entries(s.models)) {
-      const m = models.get(name) ?? { count: 0, input: 0, output: 0, cacheRead: 0 };
+      const m = models.get(name) ?? { count: 0, input: 0, output: 0, cacheRead: 0, unattributed: 0 };
       m.count += entry.count;
       m.input += entry.input;
       m.output += entry.output;
       m.cacheRead += entry.cacheRead;
+      // The model line would otherwise silently under-report against the
+      // project totals: this session has usage somewhere, but none of it
+      // landed on this model's entry.
+      if (
+        entry.count > 0 &&
+        entry.input + entry.output + entry.cacheRead === 0 &&
+        s.tokens.input + s.tokens.output + s.tokens.cacheRead > 0
+      ) {
+        m.unattributed += 1;
+      }
       models.set(name, m);
     }
     for (const ask of s.permissions.repeatAsks) {
@@ -127,6 +144,11 @@ function renderProject(r: ProjectRollup): string[] {
     for (const m of r.models) {
       if (m.input + m.output + m.cacheRead === 0) {
         lines.push(`    ${m.name} × ${m.count}(无 token 数据:v1 或网关未报)`);
+      } else if (m.unattributed > 0) {
+        lines.push(
+          `    ${m.name} × ${m.count} · in ${m.input} · out ${m.output} · cache ${m.cacheRead}` +
+            `(另有 ${m.unattributed} 个会话未归因:v1 或网关未报)`,
+        );
       } else {
         lines.push(`    ${m.name} × ${m.count} · in ${m.input} · out ${m.output} · cache ${m.cacheRead}`);
       }

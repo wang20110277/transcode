@@ -100,6 +100,38 @@ describe('renderStatsReport', () => {
     const out = renderStatsReport([], NOW, 7);
     expect(out).toContain('最近 7 天无会话记录');
   });
+
+  test('同名模型混归因/未归因会话:token 行注明未归因会话数', () => {
+    // v2 会话:模型带 token;v1 升级形态:同名模型仅计数、token 落在会话级
+    const v1Upgraded = stats({
+      cwd: '/p',
+      sessionId: 'ses_v1',
+      models: { 'glmc:glm-5.3': { count: 3, input: 0, output: 0, cacheRead: 0 } },
+    });
+    const out = renderStatsReport(
+      [
+        { path: '1.json', raw: stats({ cwd: '/p' }) },
+        { path: '2.json', raw: v1Upgraded },
+      ],
+      NOW,
+      7,
+    );
+    expect(out).toContain('glmc:glm-5.3 × 5');            // 计数合并 2+3
+    expect(out).toContain('in 100 · out 50 · cache 10');   // token 只来自 v2 会话
+    expect(out).toContain('另有 1 个会话未归因');            // 差口可见,不再静默
+  });
+
+  test('全部归因时模型行不出现未归因标注', () => {
+    const out = renderStatsReport(
+      [
+        { path: '1.json', raw: stats({ cwd: '/p' }) },
+        { path: '2.json', raw: stats({ cwd: '/p', sessionId: 'ses_y' }) },
+      ],
+      NOW,
+      7,
+    );
+    expect(out).not.toContain('未归因');
+  });
 });
 
 describe('parseDaysFlag', () => {

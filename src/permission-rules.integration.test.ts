@@ -51,7 +51,7 @@ const ISOLATED_ENV = [
   'TRANSCODE_MODEL',
   'TRANSCODE_API_KEY',
 ];
-const DIR_OVERRIDES = ['TRANSCODE_CONFIG_PATH', 'TRANSCODE_SESSIONS_DIR', 'TRANSCODE_USER_DIR'];
+const DIR_OVERRIDES = ['TRANSCODE_CONFIG_PATH', 'TRANSCODE_SESSIONS_DIR', 'TRANSCODE_USER_DIR', 'TRANSCODE_STATS_DIR'];
 const mounted: ReturnType<typeof render>[] = [];
 
 let real: typeof import('./provider/provider.js');
@@ -230,6 +230,7 @@ beforeEach(() => {
   writeConfig({});
   process.env.TRANSCODE_SESSIONS_DIR = path.join(root, 'sessions');
   process.env.TRANSCODE_USER_DIR = path.join(root, 'user');
+  process.env.TRANSCODE_STATS_DIR = path.join(root, 'stats');
   process.env.TRANSCODE_PERMISSION_MODE = 'ask';
   resetPermissionMode();
   clearSessionRules();
