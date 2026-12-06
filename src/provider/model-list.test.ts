@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { clearRegisteredApiKeys, listEndpointModels, registerApiKey } from './provider.js';
+import { clearRegisteredApiKeys, listEndpointModels } from './provider.js';
 
 let configDir: string;
 let server: ReturnType<typeof Bun.serve> | undefined;
@@ -78,9 +78,9 @@ describe('listEndpointModels', () => {
   });
 
   test('returns an empty list on failure so callers can fall back', async () => {
-    registerApiKey('deepseek', 'k');
-    const models = await listEndpointModels('deepseek'); // real URL, no network in test env → fails fast? may hit network…
-    // Use an unreachable local port instead for determinism.
+    // Dead local port (connection refused) — the suite must never touch a real
+    // vendor URL; the former live-DeepSeek variant hit the network and its
+    // result was discarded anyway.
     const { saveConfig } = await import('../config.js');
     saveConfig({
       apiKeys: { custom: 'k' },
@@ -88,6 +88,5 @@ describe('listEndpointModels', () => {
     });
     const none = await listEndpointModels('dead');
     expect(none).toEqual([]);
-    void models;
   });
 });
