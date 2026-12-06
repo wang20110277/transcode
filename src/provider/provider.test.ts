@@ -128,6 +128,33 @@ describe('custom gateway', () => {
     expect(overridden.baseUrl).toBe('https://gw.example.com/v1');
   });
 
+  test('#35b 已删除网关的 spec 落裸名兜底时,名字标注回退通道', () => {
+    // '@' 形 spec 只由 customProfileName 生成;profile 删除后 resolveModel
+    // 落进裸名兜底——路由照旧(id 原样出站),但名字必须说出走了哪条
+    // 通道,不再无声冒充一个可解析的模型。
+    const vars = ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'ANTHROPIC_BASE_URL', 'TRANSCODE_DEFAULT_PROVIDER'];
+    const saved: Record<string, string | undefined> = {};
+    for (const name of vars) {
+      saved[name] = process.env[name];
+      delete process.env[name];
+    }
+    try {
+      const resolved = resolveModel('qwen@a.example');
+      expect(resolved.id).toBe('qwen@a.example');
+      expect(resolved.model).toBe('qwen@a.example'); // id 原样出站,不截断
+      expect(resolved.name).toContain('qwen@a.example');
+      expect(resolved.name).not.toBe('qwen@a.example'); // 有回退标注
+      expect(resolved.name).toContain('回退');
+      // 无 '@' 的裸名兜底不受影响(transonce/multica 直打模型名的特性)。
+      expect(resolveModel('some-plain-model').name).toBe('some-plain-model');
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
   test('appears in the model list', () => {
     expect(getAvailableModels().some((model) => model.id === 'custom')).toBe(true);
   });

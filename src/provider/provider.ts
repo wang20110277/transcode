@@ -388,6 +388,12 @@ export function resolveModel(spec?: string): ResolvedModel {
   if (!raw) return resolveModel('opus');
 
   // User profiles win over built-in registry ids (same name = override).
+  // #31 (record-only): a HAND-EDITED profile whose name contains ':' can
+  // never reach this lookup — such a spec parses as prefix:model below —
+  // and both catalogs skip it (#32). The REPL's saveCustomProfile never
+  // writes such names, so the edge is reachable only by hand-editing the
+  // config; accepted as-is. Note a hand-named profile shadowing a vendor
+  // prefix ('glm') DOES win below — by design, same as bare ids.
   const profile = raw.includes(':') ? undefined : loadConfig().profiles?.[raw];
   if (profile?.baseUrl && profile.model) {
     return {
@@ -447,6 +453,8 @@ export function resolveModel(spec?: string): ResolvedModel {
     const model = raw.slice(colon + 1);
     // gw1:model-a routes through a saved custom gateway (multi-model per
     // gateway); profiles win over vendor prefixes by name, like bare ids.
+    // (#31: a hand-edited profile named 'a:b' is unreachable here — the
+    // prefix/model split makes its own name a different spec.)
     const profile = loadConfig().profiles?.[raw.slice(0, colon)];
     if (profile?.baseUrl && profile.model && model) {
       return {
@@ -494,7 +502,7 @@ export function resolveModel(spec?: string): ResolvedModel {
     if (!guessedKey) {
       return {
         id: raw,
-        name: raw,
+        name: fallbackLabel(raw, 'anthropic'),
         provider: 'anthropic',
         model: raw,
         baseUrl: anthropicGatewayUrl(),
@@ -505,12 +513,25 @@ export function resolveModel(spec?: string): ResolvedModel {
 
   return {
     id: raw,
-    name: raw,
+    name: fallbackLabel(raw, fallback.provider),
     provider: fallback.provider,
     model: raw,
     baseUrl: fallback.baseUrl,
     envKey: fallback.envKey,
   };
+}
+
+/**
+ * Display name for the bare-name fallback (#35b): '@'-shaped specs are
+ * minted exclusively by customProfileName for saved gateways — reaching the
+ * fallback means that gateway is gone. Routing keeps the id as typed (the
+ * call will fail honestly at the endpoint), but the NAME says which channel
+ * carried the fallback instead of silently posing as a resolvable model —
+ * same honesty pattern as switchNote's 实际生效. Plain bare names (the
+ * transonce/multica feature) keep their unlabelled form.
+ */
+function fallbackLabel(raw: string, channel: string): string {
+  return raw.includes('@') ? `${raw}（经 ${channel} 通道回退）` : raw;
 }
 
 function baseUrlFor(resolved: ResolvedModel): string | undefined {
@@ -1044,9 +1065,16 @@ export async function listEndpointModels(
   override?: { baseUrl?: string; apiKey?: string },
 ): Promise<string[]> {
   try {
-    const baseUrl = (override?.baseUrl ?? baseUrlFor(resolveModel(specOrId)))?.replace(/\/$/, '');
+    let baseUrl = (override?.baseUrl ?? baseUrlFor(resolveModel(specOrId)))?.replace(/\/$/, '');
     if (!baseUrl) return [];
     const apiKey = override?.apiKey ?? lookupApiKey(resolveModel(specOrId).id);
+    // #35: 根地址网关(NewAPI 类)的根 /models 答 200 网页,拿不到列表;
+    // 与 resolveGatewayBaseUrl 同一探测——typed 先试,空则 /v1 补一次。
+    if (!hasVersionPath(baseUrl)) {
+      const typed = await fetchEndpointModels(baseUrl, apiKey);
+      if (typed.length > 0) return typed;
+      baseUrl = `${baseUrl}/v1`;
+    }
     return fetchEndpointModels(baseUrl, apiKey);
   } catch {
     return [];

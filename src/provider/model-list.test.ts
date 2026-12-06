@@ -30,6 +30,26 @@ function stubModelsEndpoint(ids: string[]): string {
   return `http://localhost:${server.port}/v1`;
 }
 
+/**
+ * #35: NewAPI-style root gateway — the ROOT /models answers 200 with the
+ * web page (not JSON), only /v1/models serves the model list. A profile
+ * saved with the root address must still get the live multi-model list.
+ */
+function stubRootGateway(ids: string[]): string {
+  server = Bun.serve({
+    port: 0,
+    fetch: (req) => {
+      if (new URL(req.url).pathname === '/v1/models') {
+        return new Response(JSON.stringify({ object: 'list', data: ids.map((id) => ({ id })) }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('<html>console page</html>', { headers: { 'content-type': 'text/html' } });
+    },
+  });
+  return `http://localhost:${server.port}`;
+}
+
 describe('listEndpointModels', () => {
   test('fetches the live model list from the endpoint, newest generation first', async () => {
     const baseUrl = stubModelsEndpoint(['glm-5.1', 'glm-4.6', 'glm-5.3-flash']);
@@ -75,6 +95,17 @@ describe('listEndpointModels', () => {
     const baseUrl = stubModelsEndpoint(['m1', 'm2']);
     const models = await listEndpointModels('', { baseUrl, apiKey: 'k' });
     expect(models).toEqual(['m2', 'm1']); // newest-first heuristic: m2 > m1
+  });
+
+  test('root-address gateway (#35): /v1 probed once when the root /models is a web page', async () => {
+    const baseUrl = stubRootGateway(['m1', 'm2']);
+    const { saveConfig } = await import('../config.js');
+    saveConfig({
+      apiKeys: { custom: 'k' },
+      profiles: { rootgw: { baseUrl, model: 'only-model', keyId: 'custom' } },
+    });
+    const models = await listEndpointModels('rootgw');
+    expect(models).toEqual(['m2', 'm1']); // 与 resolveGatewayBaseUrl 同探测
   });
 
   test('returns an empty list on failure so callers can fall back', async () => {

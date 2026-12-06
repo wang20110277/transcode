@@ -175,6 +175,20 @@ describe('session store', () => {
     expect(buildSessionRecord(base).summary).toBeUndefined();
   });
 
+  test('originCwd 随记录持久化,空值不落字段(#83:stats 钉在出生项目)', () => {
+    const base = {
+      id: 'ses_o1',
+      title: '跨项目',
+      createdAt: 1,
+      cwd: '/tmp/project-b',
+      model: 'deepseek',
+      messages: sample('x', 'y').messages,
+    };
+    expect(buildSessionRecord({ ...base, originCwd: '/tmp/project-a' }).originCwd).toBe('/tmp/project-a');
+    expect(buildSessionRecord({ ...base, originCwd: null })).not.toHaveProperty('originCwd');
+    expect(buildSessionRecord(base)).not.toHaveProperty('originCwd');
+  });
+
   test('list is ordered newest first', () => {
     const older = sample('旧对话', 'a');
     older.createdAt = Date.now() - 10_000;

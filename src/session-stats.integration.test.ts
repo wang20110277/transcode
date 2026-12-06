@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import React from 'react';
 import { render } from 'ink-testing-library';
 import { resetPermissionMode } from './agent/permission.js';
+import { projectSlugDir } from './sessions/store.js';
 import type { SessionEvent, SessionStats } from './sessions/stats.js';
 
 /**
@@ -47,6 +48,7 @@ let savedEnv: Record<string, string | undefined> = {};
 let root: string;
 let sessionsDir: string;
 let statsDir: string;
+let savedCwd: string;
 
 const settle = (ms = 100): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -100,6 +102,7 @@ function jsonFilesUnder(dir: string): string[] {
 }
 
 beforeEach(() => {
+  savedCwd = process.cwd();
   savedEnv = {};
   for (const name of ISOLATED_ENV) {
     savedEnv[name] = process.env[name];
@@ -121,6 +124,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // Cross-project tests chdir; bun runs the whole suite in one process, so
+  // the original cwd must return before the temp root is removed.
+  process.chdir(savedCwd);
   for (const instance of mounted.splice(0)) instance.unmount();
   for (const name of DIR_OVERRIDES) delete process.env[name];
   for (const name of ISOLATED_ENV) {
@@ -261,6 +267,9 @@ describe('/resume 切走前落旧会话统计', () => {
     expect(switchedAway).toBeDefined();
     expect(switchedAway!.coverage).toBe('partial');
     expect(switchedAway!.rounds).toBe(1);
+    // #78:与 /new 同律——/resume 是导航动作,不属于被切走会话的使用,
+    // 切走的旧会话不记 skills.resume。
+    expect(switchedAway!.skills).toEqual({});
   });
 });
 
@@ -275,5 +284,45 @@ describe('/resume 切走(空事件)', () => {
     await submit(instance, '/resume 第一轮内容甲');
     await until(() => frame(instance).includes('已恢复'));
     expect(jsonFilesUnder(statsDir)).toHaveLength(1);
+  });
+});
+
+describe('跨项目 /resume 的 stats 归属(#83)', () => {
+  turnTest('会话 stats 始终落在出生项目目录,不随恢复目录双写', async () => {
+    // 会话生于项目 A;之后从项目 B 恢复继续并退出。stats 的归属目录
+    // 必须钉在出生项目:否则同一 session 在两个 slug 目录各有一份,
+    // 报表按目录聚合即双计。/resume <参数> 经 listSessions() 跨项目检索。
+    const projectA = path.join(root, 'project-a');
+    const projectB = path.join(root, 'project-b');
+    mkdirSync(projectA);
+    mkdirSync(projectB);
+
+    process.chdir(projectA);
+    const cwdA = process.cwd();
+    let instance = await mount();
+    await submit(instance, '跨项目标记甲');
+    await until(() => frame(instance).includes('[mock]'));
+    await submit(instance, '/exit');
+    await until(() => jsonFilesUnder(statsDir).length > 0);
+    instance.unmount();
+
+    process.chdir(projectB);
+    const cwdB = process.cwd();
+    instance = await mount();
+    await submit(instance, '/resume 跨项目标记甲');
+    await until(() => frame(instance).includes('已恢复'));
+    await submit(instance, '/exit');
+    // The phase-2 flush saves the session record under B's slug right
+    // before the stats write — that file appearing means the flush ran.
+    await until(() => jsonFilesUnder(sessionsDir).some((f) => f.includes(projectSlugDir(cwdB))));
+    await settle(200);
+    instance.unmount();
+
+    const statsFiles = jsonFilesUnder(statsDir);
+    // 一份,且在出生项目的目录里。
+    expect(statsFiles).toHaveLength(1);
+    const stats = JSON.parse(readFileSync(statsFiles[0]!, 'utf8')) as SessionStats;
+    expect(stats.cwd).toBe(cwdA);
+    expect(path.dirname(statsFiles[0]!).includes(projectSlugDir(cwdA))).toBe(true);
   });
 });
