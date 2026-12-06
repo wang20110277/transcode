@@ -38,6 +38,26 @@ function stats(over: Partial<SessionStats> & { cwd: string }): SessionStats {
 }
 
 describe('renderStatsReport', () => {
+  test('#83 同 sessionId 双份(历史跨项目双写)只计最新一份', () => {
+    const out = renderStatsReport(
+      [
+        // 出生项目 A 的旧份(endedAt 较早,轮次 5)
+        { path: 'a/1.json', raw: stats({ cwd: '/proj/a', sessionId: 'ses_dup', endedAt: NOW - 5000, rounds: 5 }) },
+        // 跨项目写下的较新份(endedAt 较晚,轮次 2)——唯一计数的一份
+        { path: 'b/1.json', raw: stats({ cwd: '/proj/b', sessionId: 'ses_dup', endedAt: NOW - 1000, rounds: 2 }) },
+        // 不同会话不受影响(轮次 9)
+        { path: 'a/2.json', raw: stats({ cwd: '/proj/a', sessionId: 'ses_other', rounds: 9 }) },
+      ],
+      NOW,
+      7,
+    );
+    expect(out).toContain('2 个会话');
+    // 去重方向:计最新份——B 组轮次 2(不是旧份的 5),A 组只余 ses_other 的 9。
+    expect(out).toContain('会话 1 · 轮次 2');
+    expect(out).toContain('会话 1 · 轮次 9');
+    expect(out).not.toContain('轮次 5');
+  });
+
   test('两项目五节齐:概览/工具/权限+沉淀信号/压缩/模型', () => {
     const out = renderStatsReport(
       [

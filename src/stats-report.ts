@@ -163,9 +163,18 @@ export function renderStatsReport(
   days: number,
 ): string {
   const windowStart = now - days * DAY_MS;
-  const sessions = files
+  const windowed = files
     .map(file => coerceStats(file.raw))
     .filter((s): s is SessionStats => s !== null && s.endedAt >= windowStart);
+  // #83 读侧去重:历史上跨项目恢复的会话可能在两个项目目录各留一份
+  // (写侧已钉出生项目,新数据不再双写)。同一 sessionId 只计 endedAt
+  // 最新的那份——它的事件折叠是累计的,即最完整的一次。
+  const newest = new Map<string, SessionStats>();
+  for (const s of windowed) {
+    const prev = newest.get(s.sessionId);
+    if (!prev || s.endedAt > prev.endedAt) newest.set(s.sessionId, s);
+  }
+  const sessions = [...newest.values()];
   if (sessions.length === 0) {
     return `最近 ${days} 天无会话记录(${files.length} 个文件在库)。`;
   }

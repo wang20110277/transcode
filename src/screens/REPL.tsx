@@ -492,7 +492,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // into every prompt via the session tool list (never the global registry).
   const mcpRef = useRef<McpManager | undefined>(undefined);
   // Conversation persistence: lazily created record + model-generated title.
-  const conversationRef = useRef<{ id: string; createdAt: number; titled: boolean } | null>(null);
+  const conversationRef = useRef<
+    { id: string; createdAt: number; titled: boolean; originCwd?: string } | null
+  >(null);
   const conversationTitleRef = useRef('');
   // Compaction digest of turns older than the kept window (from resume//compact).
   const summaryRef = useRef<string | null>(null);
@@ -510,6 +512,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   const flushSessionStats = (coverage?: 'partial'): void => {
     const conversation = conversationRef.current;
     if (!conversation || eventsRef.current.length === 0) return;
+    // #83: stats 归属钉在出生项目——跨项目 /resume 后再退出,统计仍写
+    // 回出生目录,同一会话不会在两个项目报表里各算一份。会话记录本身
+    // (saveSession)继续随当前目录走,那是跨项目恢复可见的机制。
+    const statsCwd = conversation.originCwd ?? process.cwd();
     try {
       const record = buildSessionRecord({
         id: conversation.id,
@@ -520,9 +526,13 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         messages: messagesRef.current,
         summary: summaryRef.current,
         events: eventsRef.current,
+        originCwd: statsCwd,
       });
       saveSession(record);
-      writeStatsFile({ ...foldRecord(record), ...(coverage ? { coverage } : {}) }, process.cwd());
+      writeStatsFile(
+        { ...foldRecord(record), cwd: statsCwd, ...(coverage ? { coverage } : {}) },
+        statsCwd,
+      );
     } catch (error) {
       process.stderr.write(
         `[transcode] stats write failed: ${error instanceof Error ? error.message : String(error)}\n`,
@@ -554,7 +564,13 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   /** Load a record into the live conversation; shared by /resume arg and picker paths. */
   const applyResume = useCallback(
     (record: SessionRecord, _inputLine: string) => {
-      conversationRef.current = { id: record.id, createdAt: record.createdAt, titled: true };
+      conversationRef.current = {
+        id: record.id,
+        createdAt: record.createdAt,
+        titled: true,
+        // #83:出生项目随记录走;老记录无此字段则钉在其(可能已迁移的)cwd。
+        originCwd: record.originCwd ?? record.cwd,
+      };
       conversationTitleRef.current = record.title;
       summaryRef.current = record.summary ?? null;
       messagesRef.current = record.messages;
@@ -784,6 +800,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
   /** Shared resume flow: auto-compact over-long sessions, then load + render. */
   const resumeWith = async (record: SessionRecord, inputLine: string, keepTurns = DEFAULT_KEEP_TURNS) => {
+    // #78:与 /new 同律——/resume 是导航动作,不属于被切走会话的使用,
+    // partial flush 前先 drop 掉派发时记的 slash 事件(下方 eventsRef
+    // 清空后,恢复进来的会话日志同样不含它:两边都不记)。
+    const last = eventsRef.current[eventsRef.current.length - 1];
+    if (last?.type === 'slash' && last.name === 'resume') eventsRef.current.pop();
     // Switching away ends the active conversation's accounting: flush its
     // stats (marked partial — the session may continue elsewhere later)
     // before the refs swap, exactly like /new and exit.
@@ -989,6 +1010,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         messages: messagesRef.current,
         summary: summaryRef.current,
         events: eventsRef.current,
+        originCwd: conversationRef.current.originCwd,
       });
       const outcome = await runCompaction(record, cfg.keepTurns);
       if (!outcome.compressed) {
@@ -1078,6 +1100,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             id: newSessionId(),
             createdAt: Date.now(),
             titled: false,
+            originCwd: process.cwd(), // #83:会话生于哪个项目,统计就归属哪个项目
           };
           // Echo form (paste tokens expanded), never the model text — a
           // /skill turn's model text is a 16k body (I4); a pasted turn's
@@ -1250,6 +1273,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
               model: ctx.modelId,
               messages: messagesRef.current,
               summary: summaryRef.current,
+              originCwd: conversation.originCwd,
               events: eventsRef.current,
             }),
           );
@@ -1898,6 +1922,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           messages: messagesRef.current,
           summary: summaryRef.current,
           events: eventsRef.current,
+          originCwd: conversationRef.current.originCwd,
         });
         const outcome = process.env.TRANSCODE_MOCK === '1'
           ? { compressed: false as const, record, error: 'mock 模式无模型' }

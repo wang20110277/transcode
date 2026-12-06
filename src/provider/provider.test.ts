@@ -128,6 +128,33 @@ describe('custom gateway', () => {
     expect(overridden.baseUrl).toBe('https://gw.example.com/v1');
   });
 
+  test('#35b 已删除网关的 spec 落裸名兜底时,名字标注回退通道', () => {
+    // '@' 形 spec 只由 customProfileName 生成;profile 删除后 resolveModel
+    // 落进裸名兜底——路由照旧(id 原样出站),但名字必须说出走了哪条
+    // 通道,不再无声冒充一个可解析的模型。
+    const vars = ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'ANTHROPIC_BASE_URL', 'TRANSCODE_DEFAULT_PROVIDER'];
+    const saved: Record<string, string | undefined> = {};
+    for (const name of vars) {
+      saved[name] = process.env[name];
+      delete process.env[name];
+    }
+    try {
+      const resolved = resolveModel('qwen@a.example');
+      expect(resolved.id).toBe('qwen@a.example');
+      expect(resolved.model).toBe('qwen@a.example'); // id 原样出站,不截断
+      expect(resolved.name).toContain('qwen@a.example');
+      expect(resolved.name).not.toBe('qwen@a.example'); // 有回退标注
+      expect(resolved.name).toContain('回退');
+      // 无 '@' 的裸名兜底不受影响(transonce/multica 直打模型名的特性)。
+      expect(resolveModel('some-plain-model').name).toBe('some-plain-model');
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
   test('appears in the model list', () => {
     expect(getAvailableModels().some((model) => model.id === 'custom')).toBe(true);
   });
@@ -390,6 +417,33 @@ describe('fetchSelectableModelsLive', () => {
       expect(ids).toContain('gw1:mc');
       expect(ids).toContain('glmc:glm-5.3-flash'); // glmc 通道线上空 → curated 回退
       expect(ids.some((id) => id.startsWith('deepseek:') || id.startsWith('anthropic:'))).toBe(false);
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  test('#35 根地址网关线上多模型(live 目录同探测:typed 空则 /v1 一次)', async () => {
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(
+      process.env.TRANSCODE_CONFIG_PATH!,
+      JSON.stringify({
+        profiles: { rootgw: { baseUrl: 'http://rootgw', model: 'only' } },
+      }),
+    );
+    scrubEnv();
+    try {
+      const { fetchSelectableModelsLive } = await import('./provider.js');
+      const seen: string[] = [];
+      const live = await fetchSelectableModelsLive(async (baseUrl) => {
+        seen.push(baseUrl);
+        return baseUrl === 'http://rootgw/v1' ? ['ra', 'rb'] : [];
+      });
+      const ids = live.map((m) => m.modelId);
+      expect(ids).toContain('rootgw:ra');
+      expect(ids).toContain('rootgw:rb');
+      expect(ids).not.toContain('rootgw:only'); // 不再退化成单已配模型
+      expect(seen).toContain('http://rootgw'); // typed 先试
+      expect(seen).toContain('http://rootgw/v1'); // 空则 /v1 补一次
     } finally {
       restoreEnv();
     }

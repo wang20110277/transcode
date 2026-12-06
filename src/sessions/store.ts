@@ -25,6 +25,13 @@ export interface SessionRecord {
   summary?: string;
   /** Observability events, appended per round. Absent in pre-stats records. */
   events?: SessionEvent[];
+  /**
+   * Project directory the session was BORN in (#83): stats stay pinned to
+   * the origin project across cross-project /resume hops, so one session
+   * never lands in two project report groups. Absent in older records —
+   * readers fall back to cwd.
+   */
+  originCwd?: string;
 }
 
 interface StoredMessage {
@@ -80,6 +87,8 @@ export interface SessionRecordInput {
   summary?: string | null;
   /** Observability events; null/undefined records carry no events field. */
   events?: SessionEvent[] | null;
+  /** Birth project (#83); null/undefined records carry no originCwd field. */
+  originCwd?: string | null;
 }
 
 /**
@@ -88,12 +97,13 @@ export interface SessionRecordInput {
  * from disk while the old turns are already discarded.
  */
 export function buildSessionRecord(input: SessionRecordInput): SessionRecord {
-  const { summary, events, ...rest } = input;
+  const { summary, events, originCwd, ...rest } = input;
   return {
     ...rest,
     updatedAt: Date.now(),
     ...(summary ? { summary } : {}),
     ...(events && events.length > 0 ? { events } : {}),
+    ...(originCwd ? { originCwd } : {}),
   };
 }
 

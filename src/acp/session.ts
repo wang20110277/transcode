@@ -143,6 +143,13 @@ export class AcpSession {
   private summary?: string;
   /** Observability events (usage/toolCall/permission/roundEnd/…) folded into stats on close. */
   private events: SessionEvent[] = [];
+  /**
+   * Birth project (#83): stats stay pinned to the origin directory across
+   * cross-project loads, so one session never double-counts in two projects'
+   * reports. New sessions are born here; loaded ones inherit from the record
+   * (falling back to its cwd — the self-heal REPL applyResume uses).
+   */
+  private originCwd: string;
   /** Set by close(): a late finally must not clobber the disk record. */
   private closed = false;
   /** In-flight background title upgrade (test seam + dedupe). */
@@ -170,6 +177,7 @@ export class AcpSession {
   ) {
     this.modelSpec = modelSpec?.trim() || process.env.TRANSCODE_MODEL || '';
     this.toolSession = createToolSession(cwd);
+    this.originCwd = cwd;
   }
 
   /** Rebuilds a session from its disk record (session/load after restart). */
@@ -179,6 +187,8 @@ export class AcpSession {
     // TRANSCODE_MODEL fallback would silently switch models across a
     // restart when the record was saved with an empty spec.
     session.modelSpec = record.model;
+    // #83:出生项目随记录继承;老记录无此字段则钉在其 cwd(自愈)。
+    session.originCwd = record.originCwd ?? record.cwd;
     session.id = record.id;
     session.messages.push(...record.messages);
     session.title = record.title;
@@ -205,6 +215,7 @@ export class AcpSession {
         messages: this.messages,
         summary: this.summary,
         events: this.events,
+        originCwd: this.originCwd,
       }),
     );
   }
@@ -216,20 +227,26 @@ export class AcpSession {
     // never fail because a stats write did.
     if (this.events.length > 0) {
       try {
+        // #83: stats 归属钉在出生项目(与 REPL flushSessionStats 同律);
+        // 会话记录本身仍随当前 cwd 走(persist 侧,跨项目恢复可见性)。
         writeStatsFile(
-          foldRecord(
-            buildSessionRecord({
-              id: this.id,
-              title: this.title,
-              createdAt: this.createdAt,
-              cwd: this.cwd,
-              model: this.modelSpec,
-              messages: this.messages,
-              summary: this.summary,
-              events: this.events,
-            }),
-          ),
-          this.cwd,
+          {
+            ...foldRecord(
+              buildSessionRecord({
+                id: this.id,
+                title: this.title,
+                createdAt: this.createdAt,
+                cwd: this.cwd,
+                model: this.modelSpec,
+                messages: this.messages,
+                summary: this.summary,
+                events: this.events,
+                originCwd: this.originCwd,
+              }),
+            ),
+            cwd: this.originCwd,
+          },
+          this.originCwd,
         );
       } catch (error) {
         process.stderr.write(
