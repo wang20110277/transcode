@@ -30,19 +30,25 @@ describe('background bash', () => {
     const session = createToolSession(dir);
     // 闸门替代 sleep 2:任务在被释放前确定处于 running,列表断言无竞态。
     const command = `${gate('go')} echo gated-done`;
+    let id: string | undefined;
     try {
       const start = await bashTool.execute(
         { command, run_in_background: true },
         ctx(session),
       );
-      const id = /bg-\d+/.exec(start)![0]!;
+      id = /bg-\d+/.exec(start)![0]!;
 
       const listing = await bashOutputTool.execute({}, ctx(session));
       expect(listing).toContain(id);
       expect(listing).toContain('echo gated-done');
       expect(listing).toMatch(/running/);
     } finally {
-      release(dir, 'go'); // 让闸住的任务干净退出
+      if (id) {
+        release(dir, 'go');
+        // 等 50ms 轮询的任务真的退出:不等的话 afterEach 的 rmSync 会先
+        // 删掉标记,任务只能靠 10s 闸门上限自灭(评审实证)。
+        await bashOutputTool.execute({ task_id: id, wait: true }, ctx(session));
+      }
     }
   });
 
@@ -110,9 +116,10 @@ function release(dir: string, marker: string): void {
   writeFileSync(path.join(dir, marker), '');
 }
 
-/** 等待条件成立:5ms 轮询,超时抛错(替代固定时长的 sleep 同步)。 */
-async function until(cond: () => boolean, timeoutMs = 4_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+/** 等待条件成立:5ms 轮询,超时抛错(替代固定时长的 sleep 同步)。
+ * deadline 为绝对时刻:多次等待共享同一 deadline,串接总时长不会
+ * 挤爆 bun 单测 5s 上限(否则挂掉时只剩笼统的 TimedOut)。 */
+async function until(cond: () => boolean, deadline = Date.now() + 4_000): Promise<void> {
   while (!cond()) {
     if (Date.now() > deadline) throw new Error('test condition timeout');
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -177,9 +184,10 @@ describe('bash tool', () => {
 
   test('times out long-running commands and reports it', async () => {
     const session = createToolSession(workspace());
-    // 1000ms 是 timeout_ms 的 schema 下限,等待超时发生即是被测机制本身;
-    // await execute()(kill→close→resolve)已是事件等待,sleep 5 只是
-    // 超阈值的载荷,不是同步睡眠 —— 保留。
+    // 等待超时发生即是被测机制本身;await execute()(kill→close→
+    // resolve)已是事件等待,sleep 5 只是超阈值的载荷,不是同步睡眠。
+    // 1000ms 对齐生产侧 schema 下限(dispatch 层 min(1000);直调
+    // execute 并不强制,镜像生产形态而已)。
     const output = await run(session, 'sleep 5', { timeout_ms: 1000 });
     expect(output).toMatch(/timed out after 1000ms/);
   });
@@ -218,9 +226,10 @@ describe('bash tool_progress 实时进度', () => {
       { cwd: session.cwd, session, emit: (event) => events.push(event as never) },
     );
 
-    await until(() => events.some((e) => e.type === 'tool_progress' && e.tail.includes('Y')));
+    const deadline = Date.now() + 4_000;
+    await until(() => events.some((e) => e.type === 'tool_progress' && e.tail.includes('Y')), deadline);
     release(dir, 'go1');
-    await until(() => events.some((e) => e.type === 'tool_progress' && e.tail.includes('b')));
+    await until(() => events.some((e) => e.type === 'tool_progress' && e.tail.includes('b')), deadline);
     release(dir, 'go2');
     const output = await exec;
     expect(output).toContain('Y');
@@ -236,9 +245,11 @@ describe('bash tool_progress 实时进度', () => {
   test('静默命令零发射', async () => {
     const session = createToolSession(workspace());
     const events: Array<{ type: string }> = [];
-    // 节流只在 push 时发射:零输出即零事件,与运行时长无关,无需真实等待。
+    // sleep 是纯载荷非同步(同超时用例的 sleep 5):保留一定静默运行时长,
+    // 使"布线层无定时自发发射"的绊线仍在——未来若有人往布线加心跳式
+    // emit,会在此窗口内暴露;零发射断言本身与负载时序无关,不会挂。
     await bashTool.execute(
-      { command: 'true' },
+      { command: 'sleep 0.3' },
       { cwd: session.cwd, session, emit: (event) => events.push(event as never) },
     );
     expect(events.filter((e) => e.type === 'tool_progress')).toHaveLength(0);
