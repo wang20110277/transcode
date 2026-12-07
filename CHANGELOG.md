@@ -2,6 +2,12 @@
 
 从 0.18.0 起记录每个用户可见的变更,更早版本见 git log。遵循语义化版本;行为变化以 **变更** 标注。
 
+## [0.26.0] - 2026-12-07
+
+### 新增
+
+- `transcode config list|get|set|unset`:命令行查看与编辑 `~/.transcode.json`——免手改 JSON。`set`/`unset` 只开放无专属入口的标量字段(`autoUpdate.enabled/target/registry`、`autoCompact.enabled/contextTokens/keepTurns`),逐字段校验、坏值当场拒绝(`registry` 复用更新器的 BARE_WORD 规则);`model`/`routing`/`webSearch`/`mcpServers` 等拒绝并指向 `/models`、`/route`、`/search`、`transcode mcp`;`apiKeys`/`webSearch.apiKey` 一律脱敏显示(`****尾4位`)、不可命令行设置或明文读取;`autoUpdate` 为布尔 `false` 时 `set` 折叠成对象再写,内部字段 `lastCheck` 不展示。
+
 ## [0.25.3] - 2026-12-06
 
 ### 修复
