@@ -144,3 +144,38 @@ describe('transcode mcp', () => {
     process.exitCode = 0;
   });
 });
+
+describe('transcode config', () => {
+  test('get 经 runCli 分发:stdout 打印默认更新源', async () => {
+    const outWrites: string[] = [];
+    const originalOut = process.stdout.write.bind(process.stdout);
+    (process.stdout as unknown as { write: (chunk: unknown) => boolean }).write = (chunk) => {
+      outWrites.push(String(chunk));
+      return true;
+    };
+    try {
+      await runCli(['config', 'get', 'autoUpdate.registry']);
+    } finally {
+      (process.stdout as unknown as { write: (chunk: unknown) => boolean }).write = originalOut;
+    }
+    expect(outWrites.join('')).toContain('registry.npmjs.org');
+    expect(process.exitCode).toBe(0);
+  });
+
+  test('未知子命令走 config 用法,exitCode 2', async () => {
+    const errWrites: string[] = [];
+    const originalErr = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: (chunk: unknown) => boolean }).write = (chunk) => {
+      errWrites.push(String(chunk));
+      return true;
+    };
+    try {
+      await runCli(['config', 'frobnicate']);
+    } finally {
+      (process.stderr as unknown as { write: (chunk: unknown) => boolean }).write = originalErr;
+    }
+    expect(process.exitCode).toBe(2);
+    expect(errWrites.join('')).toContain('Usage: transcode config');
+    process.exitCode = 0;
+  });
+});

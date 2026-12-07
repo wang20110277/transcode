@@ -10,6 +10,7 @@ Usage:
   transcode run "prompt"    Non-interactive agent run (usage: transcode run --help)
   transcode acp             Start the ACP stdio server (for transonce, multica and other ACP clients)
   transcode mcp add|remove|list  Manage MCP servers (transcode mcp --help for details)
+  transcode config list|get|set|unset  View or edit ~/.transcode.json fields (transcode config --help)
   transcode upgrade [version] Upgrade the npm global install to the latest or a specific version
   transcode --version       Print the version
   transcode --help          Show this help
@@ -172,6 +173,12 @@ export async function runCli(argv: string[]): Promise<void> {
   if (command === 'mcp') {
     const { runMcpCli } = await import('./mcp/cli.js');
     await runMcpCli(rest);
+    return;
+  }
+
+  if (command === 'config') {
+    const { runConfigCli } = await import('./config-cli.js');
+    await runConfigCli(rest);
     return;
   }
 
