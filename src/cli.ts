@@ -137,8 +137,22 @@ export async function runCli(argv: string[]): Promise<void> {
       return;
     }
     const { executeRun, renderRunText, renderRunJson } = await import('./run.js');
+    const { normalizeNotifications } = await import('./config.js');
+    const { notifyTurnEnd, runStopKind } = await import('./notify.js');
+    const runStartedAt = Date.now();
     try {
       const result = await executeRun({ prompt, cwd: process.cwd(), mode, modelSpec });
+      // Completion bell before the printed output: cancelled/refusal mean a
+      // human/host interruption (runStopKind skip) — no ring for those.
+      const bellKind = runStopKind(result.stopReason);
+      if (bellKind !== 'skip') {
+        notifyTurnEnd(
+          bellKind,
+          Math.floor((Date.now() - runStartedAt) / 1000),
+          normalizeNotifications(loadConfig().notifications),
+          'run',
+        );
+      }
       for (const call of result.toolCalls)
         process.stderr.write(`⚙ ${call.name}${call.object ? ` ${call.object}` : ''} ${call.error ? '✗' : '✓'}\n`);
       if (result.stderrHint) process.stderr.write(`${result.stderrHint}\n`);

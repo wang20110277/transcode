@@ -92,3 +92,30 @@ describe('stats --help:打印用法而非跑报表', () => {
     }
   }, 30000);
 });
+
+describe('transcode run 回合完成通知', () => {
+  test('minSeconds 0:结束铃 run 完成 + BEL,写 stderr;stdout 纯文本不变', () => {
+    const proc = spawnRun(['run', '你好'], { notifications: { minSeconds: 0 } });
+    expect(proc.status).toBe(0);
+    expect(proc.stdout.trim()).toBe('[mock] 你好');
+    expect(proc.stderr).toContain('run 完成 · 耗时 ');
+    expect(proc.stderr).toContain('\x07');
+    expect(proc.stderr).toContain('\x1b]9;');
+  }, 30000);
+
+  test('--format json:铃在 stderr,stdout 零控制字节且 JSON 可解析', () => {
+    const proc = spawnRun(['run', '你好', '--format', 'json'], { notifications: { minSeconds: 0 } });
+    expect(proc.status).toBe(0);
+    expect(proc.stdout).not.toContain('\x07');
+    expect(proc.stdout).not.toContain('\x1b]9;');
+    const parsed = JSON.parse(proc.stdout) as { ok: boolean; reply: string };
+    expect(parsed.ok).toBe(true);
+    expect(proc.stderr).toContain('run 完成 · 耗时 ');
+  }, 30000);
+
+  test('默认 10s 阈值:mock 毫秒轮零铃字节', () => {
+    const proc = spawnRun(['run', '你好'], {});
+    expect(proc.status).toBe(0);
+    expect(proc.stderr).not.toContain('\x07');
+  }, 30000);
+});
