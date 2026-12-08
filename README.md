@@ -161,6 +161,7 @@ REPL 启动时会在后台顺带检查一次更新（默认每次启动都查，
 - `"autoUpdate": false` 关闭（默认开启）
 - `"autoUpdate": { "target": "0.12.9" }` 钉住该版本，启动时发现版本不一致就装回它；`target` 缺省是 `"latest"`
 - `"autoUpdate": { "registry": "http://nexus.example:8081/repository/npm-group" }` 显式指定更新源（内网 Nexus 等），检查与安装全部改走该源；也可用环境变量 `TRANSCODE_NPM_REGISTRY` 覆盖。配置即替换——不会再落回官方源，源的同步与正确性由你负责；装到的版本与目标不符会如实报失败、下次启动重试，不会被“升级”成旧版。
+- `"notifications": { "enabled": true, "minSeconds": 10 }` 回合完成/出错与权限等待时的终端铃通知（OSC 9 系统通知 + BEL 兜底，写 stderr，不污染 `run --format json` 的 stdout）。短于 `minSeconds` 秒的轮不响，`0` 每轮响；Esc 取消与用户中断不响。`"notifications": false` 一键关。ACP 不发铃——宿主经 `stopReason` 自建通知。
 
 这几个字段也可以用命令改（免手改 JSON）：
 
@@ -173,7 +174,7 @@ transcode config unset autoUpdate.registry   # 删除字段,恢复默认
 transcode config list                        # 全部配置一览(密钥脱敏)
 ```
 
-`set` 只开放 `autoUpdate.*` / `autoCompact.*` 的标量字段（校验后写入，坏值当场拒绝）；`model`、`routing`、`webSearch`、`mcpServers` 等各有专属入口（`/models`、`/route`、`/search`、`transcode mcp`），`apiKeys` 只脱敏查看、不可命令行设置。详见 `transcode config --help`。
+`set` 只开放 `autoUpdate.*` / `autoCompact.*` / `notifications.*` 的标量字段（校验后写入，坏值当场拒绝）；`model`、`routing`、`webSearch`、`mcpServers` 等各有专属入口（`/models`、`/route`、`/search`、`transcode mcp`），`apiKeys` 只脱敏查看、不可命令行设置。详见 `transcode config --help`。
 
 不配置时检查和安装都走官方 registry（`registry.npmjs.org`）。镜像的元数据和包是分开同步的，刚发布的版本可能查得到却装不到——这正是默认钉官方源、配置源必须通过"装到版本 === 目标"校验的原因。
 

@@ -2,6 +2,15 @@
 
 从 0.18.0 起记录每个用户可见的变更,更早版本见 git log。遵循语义化版本;行为变化以 **变更** 标注。
 
+## [0.27.0] - 2026-12-XX
+
+### 新增
+
+- 回合完成通知:REPL 轮末、权限确认弹出、`transcode run` 结束时向 stderr 发终端通知(OSC 9 带 `完成 · 耗时 3m 4s` 式消息,iTerm2/WezTerm 出系统通知;不识别 OSC 9 的终端静默吞,裸 BEL 兜底响铃)。走开跑长任务,结束了会被叫回来。
+- 默认 10 秒内短轮不响(阈值可配 `minSeconds`,`0` 每轮响);Esc 取消与用户中断(run 的 cancelled/refusal)不响;模型连接失败等错误轮照响且消息标「出错」——loop 以 stopReason 返回的失败族(stalled/max_turn_requests/stream_error)按出错计,不冒充完成。
+- `~/.transcode.json` 增 `notifications: { enabled, minSeconds }`(`false` 一键关),`transcode config set/get/unset notifications.*` 同步开放;`--format json` 的 stdout 保持零控制字节。
+- ACP 不发铃:stdio 是 JSON-RPC,写字节会污染协议;宿主经 `stopReason` 自建通知。
+
 ## [0.26.2] - 2026-12-08
 
 ### 新增
