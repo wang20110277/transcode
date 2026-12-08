@@ -393,4 +393,33 @@ describe('generating 心跳(REPL.tsx:2849)', () => {
       rmSync('/tmp/transcode-repl-it-heartbeat-config.json', { force: true });
     }
   }, 20_000);
+
+  test('轮末 token 行带耗时,与心跳同一进位格式', async () => {
+    process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-elapsed-config.json';
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-elapsed-config.json', '{}');
+    const { default: REPL } = await import('./REPL.js');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    try {
+      pressEnter(instance, '帮我看下框架');
+      const deadline = Date.now() + 8000;
+      let frame = instance.lastFrame() ?? '';
+      while (Date.now() < deadline && !frame.includes('Vite + React,是一个示例应用。')) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        frame = instance.lastFrame() ?? '';
+      }
+      // 存根模型无 usage_metadata → 诚实缺数的 Σ ?;耗时必须随行落地,
+      // 秒数与分钟两形态都接受(慢机下轮次可能跨过 60s)。
+      expect(frame).toMatch(/Σ \? tokens · 耗时 \d+(s|m \d+s)/);
+    } finally {
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-elapsed-config.json', { force: true });
+      delete process.env.TRANSCODE_CONFIG_PATH;
+    }
+  }, 20_000);
 });

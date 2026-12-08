@@ -114,6 +114,7 @@ import { fuzzyFilter } from './fuzzy-filter.js';
 import { BRAND_GREEN } from './banner.js';
 import { quietLibraryNoise } from '../provider/library-noise.js';
 import { renderDiff } from './diff-render.js';
+import { formatElapsed } from './elapsed.js';
 import { createTurnStats, recordCall, renderCollapsed, shouldCollapse, summaryLine, tokenLine } from './turn-summary.js';
 import { sliceLiveTail } from './live-view.js';
 import { renderToolTail, textTailBudget } from './tool-tail.js';
@@ -1082,6 +1083,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       turnEchoRef.current = echoText;
       const modelText = pasteExpansion.text;
       setBusyBoth(true);
+      // Wall clock for the round-tail 耗时 on the token line — one source of
+      // truth with the live heartbeat above (floor at render, same as the tick).
+      const turnStartedAt = Date.now();
       const controller = new AbortController();
       abortRef.current = controller;
       // Set BEFORE the try (#5 follow-up): a pre-turn throw must land under
@@ -1260,7 +1264,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         // gateway supplied no numbers count as unknown (honest-missing Σ ?).
         const { input: inSum, output: outSum, unknownCalls: unknown } = usageTotals(result.events);
         const usageCount = result.events.filter((e) => e.type === 'usage').length;
-        const line = tokenLine(inSum, outSum, unknown, usageCount);
+        const line = tokenLine(inSum, outSum, unknown, usageCount, Math.floor((Date.now() - turnStartedAt) / 1000));
         if (line) streamAppend(`\n${line}`);
         const conversation = conversationRef.current;
         const persist = () =>
@@ -2942,7 +2946,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
       {busy && phase === 'idle' && (
         <Box marginLeft={2} flexDirection="column">
-          <Text dimColor>… generating {busyElapsed}s (Esc to cancel)</Text>
+          <Text dimColor>… generating {formatElapsed(busyElapsed)} (Esc to cancel)</Text>
           {liveTool && (
             <Text dimColor>
               ⚙{' '}

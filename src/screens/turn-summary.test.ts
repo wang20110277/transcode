@@ -64,6 +64,14 @@ describe('token usage line', () => {
     expect(tokenLine(12000, 456, 0, 3)).toBe('Σ in 12.0k · out 456 tokens');
     expect(tokenLine(500, 0, 1, 2)).toBe('Σ in 500 · out 0 tokens');
   });
+
+  test('tokenLine: 耗时 rides along and carries (same format as the heartbeat)', () => {
+    expect(tokenLine(12000, 456, 0, 3, 45)).toBe('Σ in 12.0k · out 456 tokens · 耗时 45s');
+    expect(tokenLine(12000, 456, 0, 3, 184)).toBe('Σ in 12.0k · out 456 tokens · 耗时 3m 4s');
+    expect(tokenLine(0, 0, 2, 2, 3972)).toBe('Σ ? tokens · 耗时 1h 6m');
+    // 未传(旧调用方)不加尾巴
+    expect(tokenLine(500, 0, 1, 2)).toBe('Σ in 500 · out 0 tokens');
+  });
 });
 
 

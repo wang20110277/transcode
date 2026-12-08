@@ -2,6 +2,7 @@
  * Per-turn tool call statistics for the REPL: decides whether a turn's tool
  * log collapses into one summary line and formats that line.
  */
+import { formatElapsed } from './elapsed.js';
 
 export interface TurnStats {
   calls: number;
@@ -40,17 +41,21 @@ export function formatTokens(n: number): string {
 /**
  * Round token line from the round's usage events. Empty when the round had
  * no usage events at all (mock/no-model rounds); 'Σ ?' when the gateway
- * never supplied numbers (honest-missing, mirrors unknownCalls).
+ * never supplied numbers (honest-missing, mirrors unknownCalls). With
+ * elapsedSeconds the turn's wall clock rides along (耗时, carried into
+ * minutes/hours/days by formatElapsed — same format as the live heartbeat).
  */
 export function tokenLine(
   inputTokens: number,
   outputTokens: number,
   unknownCalls: number,
   totalUsageCalls: number,
+  elapsedSeconds?: number,
 ): string {
   if (totalUsageCalls === 0) return '';
-  if (inputTokens === 0 && outputTokens === 0 && unknownCalls > 0) return 'Σ ? tokens';
-  return `Σ in ${formatTokens(inputTokens)} · out ${formatTokens(outputTokens)} tokens`;
+  const elapsed = elapsedSeconds === undefined ? '' : ` · 耗时 ${formatElapsed(elapsedSeconds)}`;
+  if (inputTokens === 0 && outputTokens === 0 && unknownCalls > 0) return `Σ ? tokens${elapsed}`;
+  return `Σ in ${formatTokens(inputTokens)} · out ${formatTokens(outputTokens)} tokens${elapsed}`;
 }
 
 /**
