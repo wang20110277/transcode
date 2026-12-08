@@ -16,9 +16,11 @@ import {
   loadConfig,
   normalizeAutoCompact,
   normalizeAutoUpdate,
+  normalizeNotifications,
   saveConfig,
   type AutoCompactConfig,
   type AutoUpdateConfig,
+  type NotificationsConfig,
 } from './config.js';
 import { resolveUpdateRegistry } from './upgrade.js';
 
@@ -43,6 +45,8 @@ Subcommands:
   autoCompact.enabled            true | false
   autoCompact.contextTokens      >=0 整数(自动压缩的 token 预算;0 = 关闭)
   autoCompact.keepTurns          >=1 整数(压缩时保留的完整轮数)
+  notifications.enabled          true | false(回合完成/权限等待终端铃)
+  notifications.minSeconds       >=0 整数(短于此秒数的轮不响铃;0 = 每轮响)
 
 说明:
   其余字段各有专属入口,不走本命令:model / custom / profiles / apiKeys 在
@@ -54,6 +58,7 @@ Examples:
   transcode config set autoUpdate.registry http://nexus.example:8081/repository/npm-group
   transcode config get autoUpdate.registry
   transcode config unset autoUpdate.registry
+  transcode config set notifications.enabled false
 `;
 
 const usage = (text?: string): ConfigCliResult => ({
@@ -70,7 +75,7 @@ const ok = (output: string): ConfigCliResult => ({ output, exitCode: 0 });
 type ValueType = 'boolean' | 'target' | 'registry' | 'nonnegInt' | 'posInt';
 
 interface SettableField {
-  section: 'autoUpdate' | 'autoCompact';
+  section: 'autoUpdate' | 'autoCompact' | 'notifications';
   leaf: string;
   type: ValueType;
 }
@@ -82,6 +87,8 @@ const SETTABLE: Record<string, SettableField> = {
   'autoCompact.enabled': { section: 'autoCompact', leaf: 'enabled', type: 'boolean' },
   'autoCompact.contextTokens': { section: 'autoCompact', leaf: 'contextTokens', type: 'nonnegInt' },
   'autoCompact.keepTurns': { section: 'autoCompact', leaf: 'keepTurns', type: 'posInt' },
+  'notifications.enabled': { section: 'notifications', leaf: 'enabled', type: 'boolean' },
+  'notifications.minSeconds': { section: 'notifications', leaf: 'minSeconds', type: 'nonnegInt' },
 };
 
 /** Fields that have a dedicated command: set/unset refuses them with a pointer. */
@@ -147,7 +154,7 @@ function parseValue(
  * a fresh object, an object a shallow copy. lastCheck may be lost in the
  * fold — it is an internal throttle cache, cheap to refill. */
 function sectionObject(
-  raw: boolean | AutoUpdateConfig | AutoCompactConfig | undefined,
+  raw: boolean | AutoUpdateConfig | AutoCompactConfig | NotificationsConfig | undefined,
 ): Record<string, unknown> {
   if (raw === false) return { enabled: false };
   if (raw && typeof raw === 'object') return { ...raw };
@@ -156,7 +163,7 @@ function sectionObject(
 
 /** True when the leaf is explicitly present on disk (not a normalized default). */
 function leafExplicitlySet(
-  raw: boolean | AutoUpdateConfig | AutoCompactConfig | undefined,
+  raw: boolean | AutoUpdateConfig | AutoCompactConfig | NotificationsConfig | undefined,
   leaf: string,
 ): boolean {
   if (raw === false) return leaf === 'enabled';
@@ -165,7 +172,7 @@ function leafExplicitlySet(
 }
 
 function readLeaf(
-  raw: boolean | AutoUpdateConfig | AutoCompactConfig | undefined,
+  raw: boolean | AutoUpdateConfig | AutoCompactConfig | NotificationsConfig | undefined,
   leaf: string,
 ): unknown {
   if (raw && typeof raw === 'object') return (raw as Record<string, unknown>)[leaf];
@@ -211,6 +218,14 @@ function autoCompactLines(raw: TranscodeRaw): string[] {
   ];
 }
 
+function notificationsLines(raw: TranscodeRaw): string[] {
+  const n = normalizeNotifications(raw.notifications);
+  return [
+    line('notifications.enabled', String(n.enabled), !leafExplicitlySet(raw.notifications, 'enabled')),
+    line('notifications.minSeconds', String(n.minSeconds), !leafExplicitlySet(raw.notifications, 'minSeconds')),
+  ];
+}
+
 interface TranscodeRaw {
   model?: unknown;
   apiKeys?: Record<string, string>;
@@ -219,6 +234,7 @@ interface TranscodeRaw {
   routing?: Record<string, string>;
   autoUpdate?: boolean | AutoUpdateConfig;
   autoCompact?: boolean | AutoCompactConfig;
+  notifications?: boolean | NotificationsConfig;
   webSearch?: { provider?: string; apiKey?: string };
   permissions?: Record<string, unknown>;
   mcpServers?: Record<string, unknown>;
@@ -299,8 +315,17 @@ function cmdGet(rest: string[]): ConfigCliResult {
     const index = ['autoCompact.enabled', 'autoCompact.contextTokens', 'autoCompact.keepTurns'].indexOf(key);
     return ok(autoCompactLines(raw)[index]!.trim());
   }
-  if (key === 'autoUpdate' || key === 'autoCompact') {
-    const lines = key === 'autoUpdate' ? autoUpdateLines(raw, true) : autoCompactLines(raw);
+  if (key === 'notifications.enabled' || key === 'notifications.minSeconds') {
+    const index = ['notifications.enabled', 'notifications.minSeconds'].indexOf(key);
+    return ok(notificationsLines(raw)[index]!.trim());
+  }
+  if (key === 'autoUpdate' || key === 'autoCompact' || key === 'notifications') {
+    const lines =
+      key === 'autoUpdate'
+        ? autoUpdateLines(raw, true)
+        : key === 'autoCompact'
+          ? autoCompactLines(raw)
+          : notificationsLines(raw);
     return ok(lines.map(l => l.trim()).join('\n'));
   }
   return readOther(key, raw);
@@ -360,6 +385,9 @@ function cmdList(): ConfigCliResult {
     '',
     '自动压缩(autoCompact):',
     ...autoCompactLines(raw),
+    '',
+    '回合完成通知(notifications):',
+    ...notificationsLines(raw),
     '',
     '模型:',
     `  model = ${typeof raw.model === 'string' && raw.model ? raw.model : '(未设置)'}`,

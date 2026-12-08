@@ -280,3 +280,57 @@ describe('损坏配置的防护', () => {
     expect(readFileSync(configPath(), 'utf8')).toBe('{ broken json !!');
   });
 });
+
+describe('config notifications 字段', () => {
+  test('set notifications.enabled false:落盘,get 无默认标', async () => {
+    const result = await runConfigCommand(['set', 'notifications.enabled', 'false']);
+    expect(result.exitCode).toBe(0);
+    expect(userConfig()).toEqual({ notifications: { enabled: false } });
+    const got = await runConfigCommand(['get', 'notifications.enabled']);
+    expect(got.output).toContain('notifications.enabled = false');
+    expect(got.output).not.toContain('(默认)');
+  });
+
+  test('set notifications.minSeconds 30:落盘数字;get 如实', async () => {
+    const result = await runConfigCommand(['set', 'notifications.minSeconds', '30']);
+    expect(result.exitCode).toBe(0);
+    expect(userConfig()).toEqual({ notifications: { minSeconds: 30 } });
+    const got = await runConfigCommand(['get', 'notifications.minSeconds']);
+    expect(got.output).toContain('notifications.minSeconds = 30');
+  });
+
+  test('set notifications.minSeconds -1:拒参,文件不动(同 autoCompact 惯例:按退出码断)', async () => {
+    const result = await runConfigCommand(['set', 'notifications.minSeconds', '-1']);
+    expect(result.exitCode).toBe(1);
+    expect(userConfig()).toEqual({});
+  });
+
+  test('set notifications.minSeconds abc:拒参', async () => {
+    const result = await runConfigCommand(['set', 'notifications.minSeconds', 'abc']);
+    expect(result.exitCode).toBe(1);
+  });
+
+  test('未设置时 get notifications.minSeconds 显示默认 10 带(默认)标', async () => {
+    const got = await runConfigCommand(['get', 'notifications.minSeconds']);
+    expect(got.exitCode).toBe(0);
+    expect(got.output).toContain('notifications.minSeconds = 10(默认)');
+  });
+
+  test('list 含 notifications 两行', async () => {
+    const result = await runConfigCommand(['list']);
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('notifications.enabled');
+    expect(result.output).toContain('notifications.minSeconds');
+  });
+
+  test('unset notifications.enabled:移除后 get 显默认', async () => {
+    await runConfigCommand(['set', 'notifications.enabled', 'false']);
+    const undone = await runConfigCommand(['unset', 'notifications.enabled']);
+    expect(undone.exitCode).toBe(0);
+    // Existing convention: unset leaves the (now-empty) section object —
+    // normalizeNotifications({}) equals the absent form.
+    expect(userConfig()).toEqual({ notifications: {} });
+    const got = await runConfigCommand(['get', 'notifications.enabled']);
+    expect(got.output).toContain('notifications.enabled = true(默认)');
+  });
+});
