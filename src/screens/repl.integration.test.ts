@@ -127,6 +127,9 @@ describe('REPL turn landing (static architecture)', () => {
       expect(frame).toContain('Vite + React,是一个示例应用。');
       expect(occurrences(frame, 'Vite + React,是一个示例应用。')).toBe(1);
       expect(frame).toContain('我来看一下项目结构和关键文件。');
+      // 工具标题行加粗落进最终帧(SGR 1 开、22 关;本用例是进程内首个
+      // 轮次,存根的共享 call 计数走到 tools 轮,后续用例的轮次只有文本)。
+      expect(frame).toMatch(/\x1b\[1m⚙ [^\n]*\x1b\[22m/);
     } finally {
       instance.unmount();
       rmSync('/tmp/transcode-repl-it-config.json', { force: true });
@@ -413,9 +416,9 @@ describe('generating 心跳(REPL.tsx:2849)', () => {
         await new Promise((resolve) => setTimeout(resolve, 100));
         frame = instance.lastFrame() ?? '';
       }
-      // 存根模型无 usage_metadata → 诚实缺数的 Σ ?;耗时必须随行落地,
-      // 秒数与分钟两形态都接受(慢机下轮次可能跨过 60s)。
-      expect(frame).toMatch(/Σ \? tokens · 耗时 \d+(s|m \d+s)/);
+      // 存根模型无 usage_metadata → 诚实缺数的 Σ ?;耗时与完成时刻必须随行
+      // 落地,秒数与分钟两形态都接受(慢机下轮次可能跨过 60s)。
+      expect(frame).toMatch(/Σ \? tokens · 耗时 \d+(s|m \d+s) · 完成 \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
     } finally {
       instance.unmount();
       rmSync('/tmp/transcode-repl-it-elapsed-config.json', { force: true });

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   createTurnStats,
+  formatClock,
   formatTokens,
   recordCall,
   shouldCollapse,
@@ -71,6 +72,20 @@ describe('token usage line', () => {
     expect(tokenLine(0, 0, 2, 2, 3972)).toBe('Σ ? tokens · 耗时 1h 6m');
     // 未传(旧调用方)不加尾巴
     expect(tokenLine(500, 0, 1, 2)).toBe('Σ in 500 · out 0 tokens');
+  });
+
+  test('formatClock: 本地时间 YYYY-MM-DD HH:mm:ss,补零到位', () => {
+    // 构造器按本地时间解释 → 断言与测试机时区无关
+    expect(formatClock(new Date(2026, 11, 8, 14, 32, 5).getTime())).toBe('2026-12-08 14:32:05');
+    expect(formatClock(new Date(2026, 0, 2, 3, 4, 9).getTime())).toBe('2026-01-02 03:04:09');
+  });
+
+  test('tokenLine: 完成时刻随行,耗时之后', () => {
+    const at = new Date(2026, 11, 8, 14, 32, 5).getTime();
+    expect(tokenLine(123700, 7400, 0, 5, 184, at)).toBe(
+      'Σ in 123.7k · out 7.4k tokens · 耗时 3m 4s · 完成 2026-12-08 14:32:05',
+    );
+    expect(tokenLine(0, 0, 2, 2, undefined, at)).toBe('Σ ? tokens · 完成 2026-12-08 14:32:05');
   });
 });
 

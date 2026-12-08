@@ -11,10 +11,10 @@ describe('renderDiff', () => {
     const diff = '@@ -1,2 +1,2 @@\n context\n-old\n+new';
     const out = renderDiff(diff);
     const lines = out.split('\n');
-    expect(lines[0]).toBe(`${CYAN}@@ -1,2 +1,2 @@${RESET}`);
-    expect(lines[1]).toBe(' context');
-    expect(lines[2]).toBe(`${RED}-old${RESET}`);
-    expect(lines[3]).toBe(`${GREEN}+new${RESET}`);
+    expect(lines[0]).toBe(`  ${CYAN}@@ -1,2 +1,2 @@${RESET}`);
+    expect(lines[1]).toBe('   context');
+    expect(lines[2]).toBe(`  ${RED}-old${RESET}`);
+    expect(lines[3]).toBe(`  ${GREEN}+new${RESET}`);
   });
 
   test('caps output and reports omitted lines', () => {
@@ -31,6 +31,6 @@ describe('renderDiff', () => {
   test('neutral lines like truncation markers stay uncolored', () => {
     const out = renderDiff('+a\n... (+12 more lines)');
     const lines = out.split('\n');
-    expect(lines[1]).toBe('... (+12 more lines)');
+    expect(lines[1]).toBe('  ... (+12 more lines)');
   });
 });

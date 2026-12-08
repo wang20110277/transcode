@@ -123,6 +123,13 @@ import { expansionTitle, latestFoldedIndex, NOTHING_FOLDED, stepFoldedIndex, win
 import { buildSystemPrompt, INIT_PROMPT, loadProjectContext } from '../agent/system-prompt.js';
 import { HumanMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
 
+// Tool title lines (`⚙ patch: … ✓`) ride inside plain-string transcript
+// output, so emphasis is raw SGR. 22 (not 0) so a bold title never resets
+// surrounding color state; the line never contains \n so tail slicing
+// (whole lines only) can't split the pair.
+const BOLD = '\x1b[1m';
+const UNBOLD = '\x1b[22m';
+
 interface BannerData {
   logo: string;
   model: string;
@@ -1217,12 +1224,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
               );
               if (event.diff) {
                 // Edits and writes stay visible immediately — rare and important.
-                streamAppend(`\n⚙ ${title} ${marker}\n${renderDiff(event.diff)}`);
+                streamAppend(`\n${BOLD}⚙ ${title} ${marker}${UNBOLD}\n${renderDiff(event.diff)}`);
               } else if (event.name === 'todo_write' || event.name === 'dispatch_agent') {
                 // Progress state and sub-agent reports: show immediately.
                 streamAppend(`\n${event.output}`);
               } else {
-                bufferedLines.push(`\n⚙ ${title} ${marker}`);
+                bufferedLines.push(`\n${BOLD}⚙ ${title} ${marker}${UNBOLD}`);
               }
               lastWasTool = true;
             }
@@ -1264,7 +1271,15 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         // gateway supplied no numbers count as unknown (honest-missing Σ ?).
         const { input: inSum, output: outSum, unknownCalls: unknown } = usageTotals(result.events);
         const usageCount = result.events.filter((e) => e.type === 'usage').length;
-        const line = tokenLine(inSum, outSum, unknown, usageCount, Math.floor((Date.now() - turnStartedAt) / 1000));
+        const turnEndedAt = Date.now();
+        const line = tokenLine(
+          inSum,
+          outSum,
+          unknown,
+          usageCount,
+          Math.floor((turnEndedAt - turnStartedAt) / 1000),
+          turnEndedAt,
+        );
         if (line) streamAppend(`\n${line}`);
         const conversation = conversationRef.current;
         const persist = () =>
