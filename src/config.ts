@@ -25,6 +25,8 @@ export interface TranscodeConfig {
   autoUpdate?: boolean | AutoUpdateConfig;
   /** Auto-compact on threshold: `false` disables, an object configures it. */
   autoCompact?: boolean | AutoCompactConfig;
+  /** Turn-end / permission-wait terminal bell: `false` disables, an object configures it. Bad values fall back to defaults (never break startup). */
+  notifications?: boolean | NotificationsConfig;
   /** Web search vendor + key (user-configured; validated by normalizeWebSearchConfig). */
   webSearch?: unknown;
   /** Permission rules by effect; each entry is `tool` or `tool(object)`. See agent/permission-rules.ts. */
@@ -136,6 +138,44 @@ export function normalizeAutoCompact(raw: unknown): NormalizedAutoCompact {
     thresholdChars: threshold,
     contextTokens,
     keepTurns,
+  };
+}
+
+/** Raw (on-disk) shape of the notifications config block. */
+export interface NotificationsConfig {
+  enabled?: boolean;
+  /** Turns shorter than this (seconds) ring no bell; 0 = every turn. */
+  minSeconds?: number;
+}
+
+/** Normalized form used by the bell emitters (src/notify.ts). */
+export interface NormalizedNotifications {
+  enabled: boolean;
+  minSeconds: number;
+}
+
+const DEFAULT_NOTIFICATIONS: NormalizedNotifications = {
+  enabled: true,
+  minSeconds: 10,
+};
+
+/**
+ * Normalizes the raw notifications config value. Anything unrecognizable
+ * falls back to the enabled default rather than throwing — same contract
+ * as normalizeAutoUpdate.
+ */
+export function normalizeNotifications(raw: unknown): NormalizedNotifications {
+  if (raw === false) return { ...DEFAULT_NOTIFICATIONS, enabled: false };
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_NOTIFICATIONS };
+  }
+  const obj = raw as NotificationsConfig;
+  return {
+    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : true,
+    minSeconds:
+      typeof obj.minSeconds === 'number' && Number.isFinite(obj.minSeconds) && obj.minSeconds >= 0
+        ? obj.minSeconds
+        : DEFAULT_NOTIFICATIONS.minSeconds,
   };
 }
 

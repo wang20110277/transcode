@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { normalizeAutoUpdate } from './config.js';
+import { normalizeAutoUpdate, normalizeNotifications } from './config.js';
 
 describe('normalizeAutoUpdate', () => {
   test('false disables auto-update, keeping default target and lastCheck', () => {
@@ -188,5 +188,30 @@ describe('loadConfig 损坏保护(#8)', () => {
       delete process.env.TRANSCODE_CONFIG_PATH;
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('normalizeNotifications', () => {
+  test('缺省 → 默认开、10s', () => {
+    expect(normalizeNotifications(undefined)).toEqual({ enabled: true, minSeconds: 10 });
+  });
+  test('false 简写 → 关、minSeconds 仍默认', () => {
+    expect(normalizeNotifications(false)).toEqual({ enabled: false, minSeconds: 10 });
+  });
+  test('合法对象透传(含 minSeconds: 0)', () => {
+    expect(normalizeNotifications({ enabled: false, minSeconds: 0 }))
+      .toEqual({ enabled: false, minSeconds: 0 });
+  });
+  test('坏值逐字段回默认:非布尔、负数、NaN、Infinity、字符串', () => {
+    expect(normalizeNotifications({ enabled: 'yes', minSeconds: -1 }))
+      .toEqual({ enabled: true, minSeconds: 10 });
+    expect(normalizeNotifications({ minSeconds: Number.NaN })).toEqual({ enabled: true, minSeconds: 10 });
+    expect(normalizeNotifications({ minSeconds: Number.POSITIVE_INFINITY })).toEqual({ enabled: true, minSeconds: 10 });
+    expect(normalizeNotifications({ minSeconds: '10' })).toEqual({ enabled: true, minSeconds: 10 });
+  });
+  test('垃圾形态(null/数组/字符串)整体回默认', () => {
+    expect(normalizeNotifications(null)).toEqual({ enabled: true, minSeconds: 10 });
+    expect(normalizeNotifications([1])).toEqual({ enabled: true, minSeconds: 10 });
+    expect(normalizeNotifications('on')).toEqual({ enabled: true, minSeconds: 10 });
   });
 });
