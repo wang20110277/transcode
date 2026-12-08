@@ -20,6 +20,10 @@ beforeAll(async () => {
   // place, so the namespace object itself would turn into the mock.
   real = { ...(await import('../provider/provider.js')) };
   let call = 0;
+  // The shared `call` counter keeps rising across every test in this file,
+  // so the PERM-MARK branch needs its own per-scenario counter to reliably
+  // emit the write_file round first and the closing text second.
+  let permCall = 0;
   const scriptedModel = {
     config: { name: 'Stub Model' },
     model: {
@@ -42,6 +46,36 @@ beforeAll(async () => {
           // generating line's elapsed counter is observable mid-turn.
           if (JSON.stringify(input).includes('SLOW2-MARK')) {
             await new Promise((resolve) => setTimeout(resolve, 1600));
+          }
+          // Permission-wait bell coverage: prompts carrying PERM-MARK get a
+          // write_file call (round 1) that must pass the permission gate.
+          if (JSON.stringify(input).includes('PERM-MARK')) {
+            permCall++;
+            const permRounds = [
+              [
+                new AIMessageChunk({
+                  content: '',
+                  tool_call_chunks: [
+                    {
+                      id: 'p1',
+                      name: 'write_file',
+                      args: '{"path":"/tmp/transcode-repl-it-perm.txt","content":"x"}',
+                      index: 0,
+                    },
+                  ],
+                }),
+              ],
+              [new AIMessageChunk({ content: '权限测试收尾。' })],
+            ];
+            return (async function* () {
+              for (const chunk of permRounds[Math.min(permCall, 2) - 1]!) yield chunk;
+            })();
+          }
+          // Error-turn bell coverage: prompts carrying ERR-MARK fail the
+          // stream; the loop retries twice, then ends with stopReason
+          // stream_error (returned, not thrown — the round tail carries ⚠).
+          if (JSON.stringify(input).includes('ERR-MARK')) {
+            throw new Error('模拟失败');
           }
           // Exact user shape: round 1 = intro text + two tool calls,
           // round 2 = final answer text after the last tool result.
@@ -423,6 +457,218 @@ describe('generating 心跳(REPL.tsx:2849)', () => {
       instance.unmount();
       rmSync('/tmp/transcode-repl-it-elapsed-config.json', { force: true });
       delete process.env.TRANSCODE_CONFIG_PATH;
+    }
+  }, 20_000);
+});
+
+describe('回合完成通知(notifications config)', () => {
+  // Bell bytes land on stderr; spy it for the duration of one test. Only
+  // bell-shaped output is asserted (\x07 / OSC 9), so unrelated stderr
+  // noise never interferes.
+  const spyStderr = (): { cap: string[]; restore: () => void } => {
+    const cap: string[] = [];
+    const orig = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((s: string) => {
+      cap.push(s);
+      return true;
+    }) as typeof process.stderr.write;
+    return { cap, restore: () => { process.stderr.write = orig; } };
+  };
+  const hasBell = (cap: string[]) => cap.some((s) => s.includes('\x07'));
+  const stripAnsi = (instance: ReturnType<typeof render>) =>
+    (instance.lastFrame() ?? '').replace(/\x1b\[[0-9;]*m/g, '');
+  const waitFor = async (
+    instance: ReturnType<typeof render>,
+    needle: string | ((f: string) => boolean),
+    deadlineMs: number,
+  ): Promise<string> => {
+    const match = typeof needle === 'string' ? (f: string) => f.includes(needle) : needle;
+    const deadline = Date.now() + deadlineMs;
+    let frame = stripAnsi(instance);
+    while (Date.now() < deadline && !match(frame)) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      frame = stripAnsi(instance);
+    }
+    return frame;
+  };
+
+  test('轮末响:minSeconds 0,自然结束轮 stderr 出 OSC 9 + BEL', async () => {
+    process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-bell1-config.json';
+    process.env.TRANSCODE_SESSIONS_DIR = '/tmp/transcode-repl-it-bell1-sessions';
+    process.env.TRANSCODE_STATS_DIR = '/tmp/transcode-repl-it-bell1-stats';
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-bell1-config.json', JSON.stringify({ notifications: { minSeconds: 0 } }));
+    const { default: REPL } = await import('./REPL.js');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    const { cap, restore } = spyStderr();
+    try {
+      pressEnter(instance, '铃响观察');
+      const frame = await waitFor(instance, 'Vite + React,是一个示例应用。', 8000);
+      expect(frame).toContain('Vite + React,是一个示例应用。');
+      expect(cap.some((s) => s.startsWith('\x1b]9;完成 · 耗时 '))).toBe(true);
+      expect(hasBell(cap)).toBe(true);
+    } finally {
+      restore();
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-bell1-config.json', { force: true });
+      rmSync('/tmp/transcode-repl-it-bell1-sessions', { recursive: true, force: true });
+      rmSync('/tmp/transcode-repl-it-bell1-stats', { recursive: true, force: true });
+      delete process.env.TRANSCODE_CONFIG_PATH;
+      delete process.env.TRANSCODE_SESSIONS_DIR;
+      delete process.env.TRANSCODE_STATS_DIR;
+    }
+  }, 20_000);
+
+  test('短轮静默:默认 10s 阈值,mock 毫秒轮零铃字节', async () => {
+    process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-bell2-config.json';
+    process.env.TRANSCODE_SESSIONS_DIR = '/tmp/transcode-repl-it-bell2-sessions';
+    process.env.TRANSCODE_STATS_DIR = '/tmp/transcode-repl-it-bell2-stats';
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-bell2-config.json', '{}');
+    const { default: REPL } = await import('./REPL.js');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    const { cap, restore } = spyStderr();
+    try {
+      pressEnter(instance, '静默观察');
+      const frame = await waitFor(instance, 'Vite + React,是一个示例应用。', 8000);
+      expect(frame).toContain('Vite + React,是一个示例应用。');
+      expect(hasBell(cap)).toBe(false);
+    } finally {
+      restore();
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-bell2-config.json', { force: true });
+      rmSync('/tmp/transcode-repl-it-bell2-sessions', { recursive: true, force: true });
+      rmSync('/tmp/transcode-repl-it-bell2-stats', { recursive: true, force: true });
+      delete process.env.TRANSCODE_CONFIG_PATH;
+      delete process.env.TRANSCODE_SESSIONS_DIR;
+      delete process.env.TRANSCODE_STATS_DIR;
+    }
+  }, 20_000);
+
+  test('Esc 取消不响:阈值 0 也不响(取消永不响)', async () => {
+    process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-bell3-config.json';
+    process.env.TRANSCODE_SESSIONS_DIR = '/tmp/transcode-repl-it-bell3-sessions';
+    process.env.TRANSCODE_STATS_DIR = '/tmp/transcode-repl-it-bell3-stats';
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-bell3-config.json', JSON.stringify({ notifications: { minSeconds: 0 } }));
+    const { default: REPL } = await import('./REPL.js');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    const { cap, restore } = spyStderr();
+    try {
+      // SLOW-MARK stalls the first chunk 700ms — the busy window for Esc.
+      for (const ch of 'SLOW-MARK 取消观察') instance.stdin.write(ch);
+      instance.stdin.write('\r');
+      const busy = await waitFor(instance, 'generating', 8000);
+      expect(busy).toContain('generating');
+      instance.stdin.write('\x1b');
+      const done = await waitFor(instance, '(cancelled)', 8000);
+      expect(done).toContain('(cancelled)');
+      expect(hasBell(cap)).toBe(false);
+    } finally {
+      restore();
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-bell3-config.json', { force: true });
+      rmSync('/tmp/transcode-repl-it-bell3-sessions', { recursive: true, force: true });
+      rmSync('/tmp/transcode-repl-it-bell3-stats', { recursive: true, force: true });
+      delete process.env.TRANSCODE_CONFIG_PATH;
+      delete process.env.TRANSCODE_SESSIONS_DIR;
+      delete process.env.TRANSCODE_STATS_DIR;
+    }
+  }, 20_000);
+
+  test('权限等待响:ask 模式弹问即铃,不受阈值约束', async () => {
+    process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-bell4-config.json';
+    process.env.TRANSCODE_SESSIONS_DIR = '/tmp/transcode-repl-it-bell4-sessions';
+    process.env.TRANSCODE_STATS_DIR = '/tmp/transcode-repl-it-bell4-stats';
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-bell4-config.json', JSON.stringify({ notifications: { minSeconds: 0 } }));
+    const { default: REPL } = await import('./REPL.js');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    const { cap, restore } = spyStderr();
+    try {
+      pressEnter(instance, '/mode ask');
+      // Settle on the mode indicator (not any 'ask' text — the /mode usage
+      // error also contains it) before typing the next prompt: a write that
+      // follows '\r' in the same tick merges into the same input line.
+      const modeFrame = await waitFor(instance, (f) => /mode: ask ·/.test(f), 4000);
+      expect(modeFrame).toMatch(/mode: ask ·/);
+      // Unconditional tick boundary: waitFor can match its first frame
+      // without awaiting, and a write in the same tick as '\r' merges
+      // into one stdin chunk (known harness pitfall).
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      for (const ch of 'PERM-MARK 权限测试') instance.stdin.write(ch);
+      instance.stdin.write('\r');
+      const asked = await waitFor(instance, '— allow?', 8000);
+      expect(asked).toContain('— allow?');
+      expect(cap.some((s) => s.startsWith('\x1b]9;等待权限确认 · write:'))).toBe(true);
+      expect(hasBell(cap)).toBe(true);
+      // Deny (plain 'n', no Enter) and let the turn settle.
+      instance.stdin.write('n');
+      const done = await waitFor(instance, '权限测试收尾。', 8000);
+      expect(done).toContain('权限测试收尾。');
+      // The denied-tool turn still ends naturally → turn-end bell is fine;
+      // this test only requires the permission bell to have fired.
+    } finally {
+      restore();
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-bell4-config.json', { force: true });
+      rmSync('/tmp/transcode-repl-it-bell4-sessions', { recursive: true, force: true });
+      rmSync('/tmp/transcode-repl-it-bell4-stats', { recursive: true, force: true });
+      delete process.env.TRANSCODE_CONFIG_PATH;
+      delete process.env.TRANSCODE_SESSIONS_DIR;
+      delete process.env.TRANSCODE_STATS_DIR;
+    }
+  }, 20_000);
+
+  test('出错轮响且标错:stream 失败轮铃标出错', async () => {
+    process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-bell5-config.json';
+    process.env.TRANSCODE_SESSIONS_DIR = '/tmp/transcode-repl-it-bell5-sessions';
+    process.env.TRANSCODE_STATS_DIR = '/tmp/transcode-repl-it-bell5-stats';
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-bell5-config.json', JSON.stringify({ notifications: { minSeconds: 0 } }));
+    const { default: REPL } = await import('./REPL.js');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    const { cap, restore } = spyStderr();
+    try {
+      pressEnter(instance, 'ERR-MARK 失败观察');
+      const frame = await waitFor(instance, '模型连接失败', 8000);
+      expect(frame).toContain('模型连接失败');
+      expect(cap.some((s) => s.startsWith('\x1b]9;出错 · 耗时 '))).toBe(true);
+      expect(hasBell(cap)).toBe(true);
+    } finally {
+      restore();
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-bell5-config.json', { force: true });
+      rmSync('/tmp/transcode-repl-it-bell5-sessions', { recursive: true, force: true });
+      rmSync('/tmp/transcode-repl-it-bell5-stats', { recursive: true, force: true });
+      delete process.env.TRANSCODE_CONFIG_PATH;
+      delete process.env.TRANSCODE_SESSIONS_DIR;
+      delete process.env.TRANSCODE_STATS_DIR;
     }
   }, 20_000);
 });

@@ -61,7 +61,8 @@ import {
   type CustomGatewayEntry,
   type ModelId,
 } from '../provider/provider.js';
-import { CONTEXT_BUDGET_CHOICES, loadConfig, normalizeAutoCompact, writeContextTokens } from '../config.js';
+import { CONTEXT_BUDGET_CHOICES, loadConfig, normalizeAutoCompact, normalizeNotifications, writeContextTokens } from '../config.js';
+import { notifyPermissionWait, notifyTurnEnd, runStopKind } from '../notify.js';
 import {
   checkWebSearch,
   normalizeWebSearchConfig,
@@ -989,6 +990,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         };
         signal.addEventListener('abort', onAbort);
         pendingPermissionRef.current = { request, resolve: settle };
+        // The question is now actually up (auto/readonly returned above
+        // without waiting): ring immediately, exempt from the turn-end
+        // threshold — "we need you" is not "we finished".
+        notifyPermissionWait(request.title, normalizeNotifications(loadConfig().notifications));
         setPhase('permission');
       });
     },
@@ -1102,6 +1107,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       let endedNaturally = false;
       let turnHiddenLines: string[] | undefined;
       let snapshot: TurnSnapshot | undefined;
+      // The loop RETURNS failure stop reasons (stream_error and family)
+      // instead of throwing them — captured here so the finally-side bell
+      // can tell a failed-but-returned turn from a clean end_turn.
+      let turnStopReason: string | undefined;
       try {
         // Mint the conversation BEFORE the loop runs: this turn's snapshot
         // is addressed by sessionId/<turnNo> (mint-at-submit ruling).
@@ -1236,6 +1245,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           },
           requestPermission: request => askInTerminal(request, controller.signal),
         });
+        turnStopReason = result.stopReason;
 
         // A finished plan is only useful once the session can act again: in
         // plan mode the next shift+tab lands on auto, /mode ask keeps prompts.
@@ -1359,6 +1369,22 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         // The agent may have created/removed files; rebuild @-completion list.
         setFileList(null);
         dragFlush();
+        // Turn-end bell: abort = the human cancelled (they are watching, no
+        // ring); a thrown error or a failure stopReason rings as 出错; a
+        // clean end_turn rings as 完成 — both gated by the notifications
+        // threshold so turns the human watched stay silent.
+        const bellKind = controller.signal.aborted
+          ? 'skip'
+          : endedNaturally
+            ? runStopKind(turnStopReason ?? 'end_turn')
+            : 'error';
+        if (bellKind !== 'skip') {
+          notifyTurnEnd(
+            bellKind,
+            Math.floor((Date.now() - turnStartedAt) / 1000),
+            normalizeNotifications(loadConfig().notifications),
+          );
+        }
         // Queue continuation: only a naturally-ended turn auto-submits the
         // next queued prompt; cancel and error freeze it (Enter resumes).
         const queued = applyQueue(endedNaturally ? { type: 'turnEnded' } : { type: 'frozen' });
