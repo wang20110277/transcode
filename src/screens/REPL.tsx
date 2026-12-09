@@ -118,6 +118,7 @@ import { renderDiff } from './diff-render.js';
 import { formatElapsed } from './elapsed.js';
 import { createTurnStats, recordCall, renderCollapsed, shouldCollapse, summaryLine, tokenLine } from './turn-summary.js';
 import { sliceLiveTail } from './live-view.js';
+import { resizeNeedsRepaint } from './resize-repaint.js';
 import { renderToolTail, textTailBudget } from './tool-tail.js';
 import { clearScreen } from './clear-screen.js';
 import { expansionTitle, latestFoldedIndex, NOTHING_FOLDED, stepFoldedIndex, windowedDetail } from './expansion.js';
@@ -467,6 +468,48 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // ---- chat state ----
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  // Terminal resize: stock Ink repaints incrementally — it erases by the
+  // PREVIOUS frame's row count while the terminal already reflowed those
+  // rows, so the erase misaligns and stale busy-echo rows survive above
+  // the live block (2026-12-09 resize residue). Reference-renderer
+  // defense: on width change or height shrink (see resize-repaint.ts) do
+  // ONE full repaint, debounced past the drag — clear the visible screen
+  // (never ESC[3J: the scrollback IS the transcript) and remount <Static>
+  // through the generation key so the whole history flushes afresh.
+  const viewportRef = useRef<{ columns: number; rows: number } | null>(null);
+  useEffect(() => {
+    if (!stdout) return;
+    const readViewport = () => ({
+      columns: stdout.columns ?? 80,
+      rows: stdout.rows ?? 24,
+    });
+    viewportRef.current = readViewport();
+    // Latch, not endpoint comparison: a drag round trip can leave the
+    // viewport back at its starting size by the time the debounce fires,
+    // yet Ink already painted misaligned narrow frames in between. Any
+    // intermediate viewport that would need a repaint latches the flag.
+    let dirty = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onResize = () => {
+      if (!stdout.isTTY) return; // piped/CI output has no screen to repaint
+      const prev = viewportRef.current ?? readViewport();
+      if (resizeNeedsRepaint(prev, readViewport())) dirty = true;
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (!dirty) return;
+        dirty = false;
+        viewportRef.current = readViewport();
+        stdout.write('\x1b[2J\x1b[H');
+        setChat(p => ({ ...p, generation: p.generation + 1 }));
+      }, 200);
+    };
+    stdout.on('resize', onResize);
+    return () => {
+      stdout.off('resize', onResize);
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [stdout]);
   // Heartbeat for the generating line: one number ticking at 1Hz — the
   // silent stretches (model TTFB, between tool rounds) become visibly
   // alive without a spinner or extra repaint amplification.
