@@ -62,7 +62,8 @@ describe('REPL 权限模式角标', () => {
     const promptRow = lines.findIndex(line => line.includes('▎'));
     const indicatorRow = lines.findIndex(line => line.includes(`mode: readonly${HINT}`));
     // The input box's own bottom rule is the last rule of the startup frame.
-    const bottomRuleRow = lines.findLastIndex(line => line.trimStart().startsWith('─'));
+    // The rule glyph is ASCII '-' (see history-rule.ts: never box-drawing).
+    const bottomRuleRow = lines.findLastIndex(line => line.trimStart().startsWith('-'));
     expect(promptRow).toBeGreaterThanOrEqual(0);
     expect(bottomRuleRow).toBeGreaterThan(promptRow);
     expect(indicatorRow).toBeGreaterThan(bottomRuleRow);
