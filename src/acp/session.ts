@@ -56,7 +56,10 @@ const MAX_TOOL_OUTPUT_IN_UPDATE = 20_000;
  * Loop stop reasons → the ACP enum. Exhaustive over `StopReason`, so adding a
  * loop reason fails to compile here instead of leaking to a host unchecked.
  * `stalled` (no ACP counterpart) reads as the turn rail; `stream_error` is an
- * error outcome, which ACP expresses as `refusal`.
+ * error outcome, which ACP expresses as `refusal`. The failure family is
+ * triplicated: run.ts FAILURE_HINTS (exit code + stderr hint) and notify.ts
+ * runStopKind (bell triage) mirror these keys — a stop reason added or
+ * renamed in the loop must be updated in all three.
  */
 const ACP_STOP_REASON: Record<StopReason, AcpStopReason> = {
   end_turn: 'end_turn',

@@ -141,6 +141,7 @@ export async function runCli(argv: string[]): Promise<void> {
     const { normalizeNotifications } = await import('./config.js');
     const { notifyTurnEnd, runStopKind } = await import('./notify.js');
     const runStartedAt = Date.now();
+    const notifications = normalizeNotifications(loadConfig().notifications);
     try {
       const result = await executeRun({ prompt, cwd: process.cwd(), mode, modelSpec });
       // Completion bell before the printed output: cancelled/refusal mean a
@@ -150,7 +151,7 @@ export async function runCli(argv: string[]): Promise<void> {
         notifyTurnEnd(
           bellKind,
           Math.floor((Date.now() - runStartedAt) / 1000),
-          normalizeNotifications(loadConfig().notifications),
+          notifications,
           'run',
         );
       }
@@ -165,6 +166,15 @@ export async function runCli(argv: string[]): Promise<void> {
       process.exitCode = result.exitCode;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      // Mirror the success-path bell for a late failure (e.g. saveSession
+      // throwing after the round finished): the human who walked away still
+      // gets the run 失败 ring, gated the same way (enabled + minSeconds).
+      notifyTurnEnd(
+        'error',
+        Math.floor((Date.now() - runStartedAt) / 1000),
+        notifications,
+        'run',
+      );
       process.stderr.write(`error: ${message}\n`);
       if (format === 'json') process.stdout.write(`${JSON.stringify({ ok: false, stopReason: 'refusal', error: message })}\n`);
       process.exitCode = 1;

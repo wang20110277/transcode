@@ -11,7 +11,7 @@ const bin = path.join(import.meta.dir, '..', 'bin', 'transcode.ts');
 // developer's real ~/.transcode (config, sessions, stats, user memory).
 const roots: string[] = [];
 
-function spawnRun(args: string[], config: unknown) {
+function spawnRun(args: string[], config: unknown, envExtra?: Record<string, string>) {
   const configPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cli-cfg-')), 'c.json');
   const sessionsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-ses-'));
   const statsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-sta-'));
@@ -25,6 +25,7 @@ function spawnRun(args: string[], config: unknown) {
     TRANSCODE_SESSIONS_DIR: sessionsDir,
     TRANSCODE_STATS_DIR: statsDir,
     TRANSCODE_USER_DIR: userDir,
+    ...envExtra,
   };
   return spawnSync('bun', [bin, ...args], { env, encoding: 'utf8' });
 }
@@ -117,5 +118,34 @@ describe('transcode run 回合完成通知', () => {
     const proc = spawnRun(['run', '你好'], {});
     expect(proc.status).toBe(0);
     expect(proc.stderr).not.toContain('\x07');
+  }, 30000);
+
+  test('清账 #87:notifications.enabled false——minSeconds 0 也不响,开关全链路生效', () => {
+    const proc = spawnRun(['run', '你好'], { notifications: { enabled: false, minSeconds: 0 } });
+    expect(proc.status).toBe(0);
+    expect(proc.stdout.trim()).toBe('[mock] 你好');
+    expect(proc.stderr).not.toContain('\x07');
+    expect(proc.stderr).not.toContain('\x1b]9;');
+  }, 30000);
+});
+
+describe('清账 #85:run catch 路径错误铃', () => {
+  test('saveSession 晚抛(会话目录被文件占位):exit 1,run 失败铃写 stderr', () => {
+    // 触发面 = 积压 #85:轮次已完成、executeRun 尾部 saveSession 才抛。
+    // sessions 根被 regular file 占位 → mkdirSync ENOTDIR → executeRun 拒绝
+    // → cli.ts catch。走开场景下这声铃是唯一的失败信号。
+    const occupiedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-occ-'));
+    roots.push(occupiedRoot);
+    const occupied = path.join(occupiedRoot, 'sessions');
+    fs.writeFileSync(occupied, '');
+    const proc = spawnRun(['run', '你好'], { notifications: { minSeconds: 0 } }, {
+      TRANSCODE_SESSIONS_DIR: occupied,
+    });
+    expect(proc.status).toBe(1);
+    expect(proc.stderr).toContain('error:');           // catch 落 error: <message>
+    expect(proc.stderr).toContain('run 失败 · 耗时 ');  // 错误铃与成功铃同形
+    expect(proc.stderr).toContain('\x1b]9;');
+    expect(proc.stderr).toContain('\x07');
+    expect(proc.stdout).not.toContain('[mock]');        // catch 路径不产正文
   }, 30000);
 });

@@ -37,7 +37,13 @@ function replyText(messages: BaseMessage[]): string {
   return '';
 }
 
-/** Loop failure stop reasons → exit 1 + a per-cause stderr hint. `end_turn` (and unknown values) stay a success. */
+/**
+ * Loop failure stop reasons → exit 1 + a per-cause stderr hint. `end_turn`
+ * (and unknown values) stay a success. This failure family is triplicated:
+ * notify.ts runStopKind (bell triage) and acp/session.ts ACP_STOP_REASON
+ * (host enum) mirror these keys — a stop reason added or renamed in the loop
+ * must be updated in all three.
+ */
 const FAILURE_HINTS: Readonly<Record<string, string>> = {
   stalled: '错误:轮次停滞(模型重复无效调用),任务未完成',
   max_turn_requests: '错误:达到轮次上限,任务未完成;可用 TRANSCODE_MAX_TURNS 提高',

@@ -66,8 +66,12 @@ export function notifyPermissionWait(
 /**
  * run stop-reason triage for the completion bell. cancelled/refusal mean a
  * human or host interrupted — they are watching, no bell. The failure family
- * mirrors run.ts FAILURE_HINTS keys: when a stop reason is added or renamed
- * there, change both.
+ * is triplicated over the loop's stop reasons: run.ts FAILURE_HINTS (exit
+ * code + stderr hint), this triage (bell), and acp/session.ts
+ * ACP_STOP_REASON (host enum) — a stop reason added or renamed in the loop
+ * must be updated in all three. `refusal` never comes out of the core loop
+ * today (only the ACP session layer produces it, and that path never rings),
+ * so its skip branch here is defensive.
  */
 export function runStopKind(stopReason: string): 'done' | 'error' | 'skip' {
   if (stopReason === 'cancelled' || stopReason === 'refusal') return 'skip';
