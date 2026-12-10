@@ -1,6 +1,6 @@
 # transcode 迭代路线
 
-日期:2026-12-10 · 状态:近期开发项全部交付,仅余 Windows 手测;0.27.1–0.29.0 已发(/cd 与显示修复);回合通知轮记账 #85–#87 已清(minor/sweep-85-87 分支待审查发版) · 基线:transcode 0.29.0
+日期:2026-12-10 · 状态:近期开发项全部交付,仅余 Windows 手测;0.27.1–0.29.0 已发(/cd 与显示修复);回合通知轮记账 #85–#87 已随 0.29.1 发布 · 基线:transcode 0.29.1
 
 ## 定位与排序原则(2026-12-01 务虚会)
 
@@ -53,7 +53,7 @@ transcode 的身份是**基建和产品并重**,资源按两个身份的交集�
 
 2026-12-08–10 交付 0.27.1–0.29.0:输入回显框横线改 ASCII、终端尺寸变化全量重画(0.27.1–0.27.2,双宽终端与窄化场景的显示修复);`/cd` 中途切换工作目录——对话与分析结论保留,地图/横幅/工具随新目录接管,退出记 `~/.transcode/last-cwd` 供 shell 跟随(0.28.0);`/cd` 目录补全弹窗——实时列子目录,Tab/Enter 补全,精确匹配收起(0.29.0)。同日文档整备:README 补齐 stats/自定义命令/子 Agent 与目录说明;过程文档清理,docs 仅留 roadmap/principles/friction/ACP/windows-checklist。
 
-2026-12-10 清账 #85–#87(minor/sweep-85-87,待审查):#85 run catch 路径镜像错误铃(saveSession 晚抛的走开场景,E2E 钉);#86 停因三处(run.ts FAILURE_HINTS / notify.ts runStopKind / acp ACP_STOP_REASON)注释互链;#87 notifications.enabled:false 端到端钉(变异检查证实咬合)。随下个 patch 发版。
+2026-12-10 清账 #85–#87 并随 0.29.1 发布(minor/sweep-85-87,评审 Ready 0C/0I/3M,#88–#90 记账):#85 run catch 路径镜像错误铃(saveSession 晚抛的走开场景,E2E 钉);#86 停因三处(run.ts FAILURE_HINTS / notify.ts runStopKind / acp ACP_STOP_REASON)注释互链;#87 notifications.enabled:false 端到端钉(变异检查证实咬合)。
 
 ## 近期(2026-12-05 重排,friction 驱动)
 
