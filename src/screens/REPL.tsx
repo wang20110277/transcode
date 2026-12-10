@@ -1,6 +1,6 @@
 import { Box, Static, Text, useInput, useApp, useStdin, useStdout } from 'ink';
 import { useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { existsSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import path from 'node:path';
@@ -73,6 +73,7 @@ import {
 } from '../provider/web-search.js';
 import { VERSION } from '../version.js';
 import { runAgentLoop, type PermissionRequest } from '../agent/loop.js';
+import { lastCwdPath } from '../agent/memory.js';
 import { withPlanMode } from '../agent/system-prompt.js';
 import { AGENT_TOOL_NAMES, AGENT_TOOLS, createToolSession } from '../agent/tools/index.js';
 import { getPermissionMode, nextPermissionMode, setPermissionMode, subscribePermissionMode, type PermissionMode } from '../agent/permission.js';
@@ -308,6 +309,23 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // carries the startup directory and the App never re-renders on a chdir,
   // so the REPL keeps the current workspace directory itself.
   const [workspaceDir, setWorkspaceDir] = useState(() => banner?.dir ?? process.cwd());
+  // Exit receipt for /cd: a child process cannot move the parent shell's
+  // cwd, so the REPL records where the session ended up for an optional
+  // shell wrapper (README). Written only when the session actually moved —
+  // ordinary exits leave no file churn.
+  const [startupDir] = useState(() => process.cwd());
+  useEffect(() => {
+    return () => {
+      const finalDir = process.cwd();
+      if (finalDir === startupDir) return;
+      try {
+        mkdirSync(path.dirname(lastCwdPath()), { recursive: true });
+        writeFileSync(lastCwdPath(), `${finalDir}\n`);
+      } catch {
+        // Best effort: exiting must never fail on a read-only HOME.
+      }
+    };
+  }, [startupDir]);
   const bannerEntry = banner
     ? { input: '', output: '', banner: { ...banner, dir: workspaceDir } }
     : null;

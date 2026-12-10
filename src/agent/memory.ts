@@ -46,6 +46,15 @@ export function memoryDir(): string {
 }
 
 /**
+ * Where the REPL records its final workspace directory on exit after a /cd:
+ * a child process cannot move the parent shell's cwd, so an optional shell
+ * wrapper (README) reads this file to follow the session.
+ */
+export function lastCwdPath(): string {
+  return path.join(userMemoryRoot(), 'last-cwd');
+}
+
+/**
  * Trimmed, separator-free single-token file stem; null when the name
  * cannot be a memory file. Internal whitespace is rejected (frontmatter
  * round-trips stay line-stable and /forget's single-token args reach the

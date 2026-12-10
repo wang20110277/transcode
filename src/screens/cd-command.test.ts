@@ -286,4 +286,31 @@ describe('/cd', () => {
     expect(frame(instance)).toContain('已切换工作目录'); // 队列重放执行了切换
     expect(process.cwd()).toBe(canonical);
   });
+
+  turnTest('退出时记录最后工作目录', async () => {
+    const file = path.join(process.env.TRANSCODE_USER_DIR!, 'last-cwd');
+    const instance = await mount();
+    await submit(instance, `/cd ${target}`);
+    await until(() => process.cwd() === realpathSync(target));
+    await settle(100);
+
+    // 手动卸载并从 afterEach 清单移除(重复 unmount 不必要)
+    mounted.splice(mounted.indexOf(instance), 1);
+    instance.unmount();
+    await settle(150);
+
+    expect(readFileSync(file, 'utf8').trim()).toBe(realpathSync(target));
+  });
+
+  turnTest('未 /cd 的会话退出不写 last-cwd', async () => {
+    const file = path.join(process.env.TRANSCODE_USER_DIR!, 'last-cwd');
+    const instance = await mount();
+    await settle(100);
+
+    mounted.splice(mounted.indexOf(instance), 1);
+    instance.unmount();
+    await settle(150);
+
+    expect(existsSync(file)).toBe(false);
+  });
 });
