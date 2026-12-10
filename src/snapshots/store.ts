@@ -22,6 +22,14 @@ export interface TurnMeta {
   touchedAfter: Record<string, string>;
   /** Mutation channels seen this turn, for the /undo blind-spot report. */
   toolsSeen: { bash: boolean; mcp: string[] };
+  /**
+   * Absolute workspace root the turn ran in. /cd can move the REPL to
+   * another directory mid-session; undo must restore into the directory
+   * the turn actually edited, not wherever the caller sits now. Absent in
+   * metas written before the field existed — callers fall back to their
+   * own root then.
+   */
+  root?: string;
 }
 
 export const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024;

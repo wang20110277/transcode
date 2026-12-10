@@ -1,6 +1,7 @@
 import { Box, Static, Text, useInput, useApp, useStdin, useStdout } from 'ink';
 import { useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import path from 'node:path';
 import {
@@ -303,9 +304,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   }
   // The banner for the model in use right now. /clear prints it again, so it
   // must be read from the current prop, never from a copy kept at mount: the
-  // model may have been switched since.
+  // model may have been switched since. The dir line follows /cd: the prop
+  // carries the startup directory and the App never re-renders on a chdir,
+  // so the REPL keeps the current workspace directory itself.
+  const [workspaceDir, setWorkspaceDir] = useState(() => banner?.dir ?? process.cwd());
   const bannerEntry = banner
-    ? { input: '', output: '', banner }
+    ? { input: '', output: '', banner: { ...banner, dir: workspaceDir } }
     : null;
   const [chat, setChat] = useState<ChatView>(() => ({
     // Banner prints once as the first static item (spec ruling #3).
@@ -1868,7 +1872,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
               ),
             );
             for (const rel of [...report.restored, ...report.deleted, ...report.gitRestored]) {
-              toolSessionRef.current.readFileState.delete(path.resolve(process.cwd(), rel));
+              toolSessionRef.current.readFileState.delete(path.resolve(report.root, rel));
             }
           }
         } catch (error) {
@@ -1876,6 +1880,56 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           // EACCES…) must never take the REPL down (Review Focus #4).
           const message = error instanceof Error ? error.message : String(error);
           addHistory({ input: trimmed, output: `撤销失败:${message}(快照栈未消费,可重试)` });
+        }
+      }
+      maybeContinueQueue(fromQueue);
+      commitInput('');
+      setHistoryIndex(-1);
+      setSavedInput('');
+      dragFlush();
+      return;
+    }
+
+    if (cmdName === 'cd') {
+      if (busyRef.current) {
+        // Queued input replays after the turn; this guards a direct path.
+        addHistory({ input: trimmed, output: '轮进行中,等本轮结束后再 /cd。' });
+      } else if (args.length === 0) {
+        addHistory({ input: trimmed, output: `当前工作目录:${process.cwd()}` });
+      } else {
+        const raw = args.join(' ');
+        const expanded = raw.startsWith('~') ? path.join(homedir(), raw.slice(1)) : raw;
+        const resolved = path.resolve(expanded);
+        if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+          addHistory({ input: trimmed, output: `目录不存在:${resolved}` });
+        } else {
+          const from = process.cwd();
+          const canonical = realpathSync(resolved);
+          process.chdir(canonical);
+          // The turn's tools move with the new root: bash spawn cwd, the
+          // file tools' path base and their deleted-cwd recovery fallback.
+          // Nothing else caches the old directory — the system prompt,
+          // snapshot root and loop cwd are rebuilt from process.cwd() every
+          // turn, and stats stay bucketed to the conversation's originCwd.
+          toolSessionRef.current.cwd = canonical;
+          toolSessionRef.current.rootCwd = canonical;
+          setWorkspaceDir(canonical);
+          // A printed header cannot change in place (Static prints each
+          // entry once), so the switch prints it again for the new dir —
+          // the model-switch landing uses the same trick.
+          addHistory({
+            input: trimmed,
+            output: `已切换工作目录:${from} → ${canonical}`,
+            banner: banner ? { ...banner, dir: canonical } : undefined,
+          });
+          // Model-visible receipt: the transcript still reads like the old
+          // workspace; announce the move so relative paths rebase.
+          messagesRef.current.push(
+            new HumanMessage(
+              `[系统通告] 用户已将工作目录从 ${from} 切换到 ${canonical};` +
+                '后续相对路径(read/write/edit/glob/grep/bash)一律基于新目录,此前的分析结论继续有效。',
+            ),
+          );
         }
       }
       maybeContinueQueue(fromQueue);

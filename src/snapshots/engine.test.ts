@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { encodeRelPath, readTurnMeta, turnDir } from './store.js';
+import { encodeRelPath, readTurnMeta, turnDir, writeTurnMeta } from './store.js';
 import { GIT_STATUS_GAP, TurnSnapshot, applyUndo, type GitOps } from './engine.js';
 
 const execFileAsync = promisify(execFile);
@@ -422,5 +422,56 @@ describe('seal 补盲:bash 改动基线时干净的已跟踪文件', () => {
     const over = await applyUndo('m2', work, { git: showGit(Buffer.from('FROMHEAD')), overwriteDiverged: true });
     expect(over.applied).toBe(true);
     expect(readFileSync(path.join(work, 'c.txt'), 'utf8')).toBe('FROMHEAD');
+  });
+});
+
+describe('/cd 跨目录撤销:meta 记录轮根', () => {
+  test('meta 落盘轮根 root,快照构建后目录可追溯', async () => {
+    writeFileSync(path.join(work, 'a.txt'), 'BASE');
+    const snap = new TurnSnapshot({ sessionId: 'cdr', turnNo: 1, root: work });
+    await snap.ensureOriginal(path.join(work, 'a.txt'));
+    expect(readTurnMeta('cdr', 1)!.root).toBe(work);
+  });
+
+  test('applyUndo 优先 meta 里的轮根:恢复落回原目录,不吃当前传入的别的 root', async () => {
+    const file = path.join(work, 'a.txt');
+    writeFileSync(file, 'BASE');
+    const snap = new TurnSnapshot({ sessionId: 'cdr', turnNo: 2, root: work });
+    await snap.ensureOriginal(file);
+    writeFileSync(file, 'TURN');
+    await snap.seal();
+
+    // /cd 之后的调用形态:REPL 传的是当前 cwd(别的目录)
+    const elsewhere = mkdtempSync(path.join(tmpdir(), 'transcode-snapengine-other-'));
+    try {
+      const report = await applyUndo('cdr', elsewhere, { overwriteDiverged: false });
+      expect(report.applied).toBe(true);
+      expect(report.root).toBe(work);
+      expect(readFileSync(file, 'utf8')).toBe('BASE'); // 恢复在原轮根
+      expect(existsSync(path.join(elsewhere, 'a.txt'))).toBe(false); // 没落去别处
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  test('旧 meta(无 root 字段)回退调用方传入的 root', async () => {
+    writeFileSync(path.join(work, 'old.txt'), 'NEW');
+    const legacyMeta = {
+      files: { 'old.txt': 'old.txt' },
+      created: [],
+      uncovered: [],
+      gitRestore: [],
+      gitModified: [],
+      touchedAfter: { 'old.txt': sha256Hex('NEW') },
+      toolsSeen: { bash: false, mcp: [] },
+    };
+    mkdirSync(path.join(turnDir('cdr', 3), 'files'), { recursive: true });
+    writeFileSync(path.join(turnDir('cdr', 3), 'files', 'old.txt'), 'OLD');
+    writeTurnMeta('cdr', 3, legacyMeta);
+
+    const report = await applyUndo('cdr', work, { overwriteDiverged: false });
+    expect(report.applied).toBe(true);
+    expect(report.root).toBe(work);
+    expect(readFileSync(path.join(work, 'old.txt'), 'utf8')).toBe('OLD');
   });
 });

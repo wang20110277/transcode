@@ -328,6 +328,12 @@ const commands: Command[] = [
     execute: () => ({ output: 'Undoing…' }),
   },
   {
+    name: 'cd',
+    description: '切换工作目录(/cd <path>);对话与分析结论保留,新目录接管工具与系统提示',
+    // Intercepted by the REPL (needs toolSession + messages + banner state).
+    execute: () => ({ output: 'Changing directory…' }),
+  },
+  {
     name: 'route',
     description: 'Show or set role→model routing (analysis/design/vision/…)',
     execute: (args) => {

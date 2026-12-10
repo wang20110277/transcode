@@ -141,6 +141,9 @@ export class TurnSnapshot {
     this.sessionId = options.sessionId;
     this.turnNo = options.turnNo;
     this.root = path.resolve(options.root);
+    // /cd can move the workspace mid-session; every persisted meta carries
+    // the root its turn actually ran in so undo restores into it.
+    this.meta.root = this.root;
     this.git = options.git ?? realGitOps;
     this.maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
     this.maxTurnBytes = options.maxTurnBytes ?? DEFAULT_MAX_TURN_BYTES;
@@ -417,6 +420,8 @@ function safeRealpath(p: string): string {
 export interface UndoReport {
   /** The turn consumed (or examined); null when the stack is empty. */
   turnNo: number | null;
+  /** The workspace root the restore ran against (the turn's own root when known). */
+  root: string;
   restored: string[];
   deleted: string[];
   gitRestored: string[];
@@ -440,7 +445,6 @@ export async function applyUndo(
   opts: { git?: GitOps; overwriteDiverged: boolean },
 ): Promise<UndoReport & { applied: boolean }> {
   const git = opts.git ?? realGitOps;
-  const rootAbs = path.resolve(root);
 
   let turnNo = latestTurnNo(sessionId);
   let meta = turnNo > 0 ? readTurnMeta(sessionId, turnNo) : null;
@@ -451,6 +455,7 @@ export async function applyUndo(
   if (meta === null || turnNo <= 0) {
     return {
       turnNo: null,
+      root: path.resolve(root),
       restored: [],
       deleted: [],
       gitRestored: [],
@@ -461,8 +466,13 @@ export async function applyUndo(
     };
   }
 
+  // The turn's own root wins: after a mid-session /cd the caller's cwd is a
+  // different directory than the one the snapshotted turn edited.
+  const rootAbs = path.resolve(meta.root ?? root);
+
   const report: UndoReport = {
     turnNo,
+    root: rootAbs,
     restored: [],
     deleted: [],
     gitRestored: [],
