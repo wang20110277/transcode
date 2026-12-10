@@ -94,6 +94,7 @@ import { listProjectSessions, resolveResumeTarget, splitResumeArgs } from '../se
 import { DEFAULT_KEEP_TURNS, compressSession, estimateTokens, parseKeepCount, resolveContextTokens, shouldAutoCompact, transcriptEntries, splitTurns } from '../sessions/compact.js';
 import { walkFiles } from '../agent/tools/fs-utils.js';
 import { applyCompletion, filterFiles, mentionQuery } from './file-completion.js';
+import { applyDirCompletion, cdArgQuery, filterDirNames, loadSubdirs } from './dir-completion.js';
 import {
   applySlashCompletion,
   filterSlashCommands,
@@ -702,6 +703,36 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     () => (mentionActive && fileList ? filterFiles(fileList, mention ?? '', 8) : []),
     [mentionActive, fileList, mention],
   );
+
+  // /cd directory completion (mirrors the @-mention popup): the query comes
+  // from the input line, candidates load one readdir level below the typed
+  // prefix (re-queried when the prefix changes — the fragment filters live).
+  const [dirCursor, setDirCursor] = useState(0);
+  const [dirDismissed, setDirDismissed] = useState(false);
+  const [dirList, setDirList] = useState<{ prefix: string; names: string[] } | null>(null);
+  const cdArg = phase === 'idle' && !busy ? cdArgQuery(input) : null;
+  const cdDirPrefix = cdArg?.dirPrefix ?? null;
+  const dirCandidates =
+    cdArg && dirList?.prefix === cdArg.dirPrefix ? filterDirNames(dirList.names, cdArg.frag).slice(0, 8) : [];
+  const dirActive = cdArg !== null && !dirDismissed && dirCandidates.length > 0;
+
+  useEffect(() => {
+    if (cdArg === null) setDirDismissed(false);
+  }, [cdArg === null]);
+  useEffect(() => {
+    setDirCursor(0);
+  }, [cdDirPrefix, cdArg?.frag]);
+  useEffect(() => {
+    if (cdDirPrefix === null) return;
+    let cancelled = false;
+    void (async () => {
+      const names = await loadSubdirs(cdDirPrefix, process.cwd());
+      if (!cancelled) setDirList({ prefix: cdDirPrefix, names });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [cdDirPrefix]);
 
   // Slash-command popup (mirrors the @-mention popup): candidates for the
   // current input, a cursor, and a dismissed flag reset when the query changes.
@@ -2290,7 +2321,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       expansionIndex !== null &&
       expansionIndex >= 0 &&
       (key.upArrow || key.downArrow) &&
-      !(mentionActive && mentionCandidates.length > 0)
+      !(mentionActive && mentionCandidates.length > 0) &&
+      !dirActive
     ) {
       const next = stepFoldedIndex(chat.history, expansionIndex, key.upArrow ? -1 : 1);
       if (next !== expansionIndex) {
@@ -2302,6 +2334,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     // @-mention popup: Esc dismisses it instead of exiting the app.
     if (key.escape && mentionActive && mentionCandidates.length > 0) {
       setMentionDismissed(true);
+      return;
+    }
+    // /cd directory popup: same — Esc dismisses instead of exiting.
+    if (key.escape && dirActive) {
+      setDirDismissed(true);
       return;
     }
     // Slash-command popup: same — Esc dismisses instead of exiting.
@@ -2758,6 +2795,23 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       }
       if (key.tab || key.return) {
         commitInput(applyCompletion(inputRef.current, mentionCandidates[mentionCursor]));
+        return;
+      }
+    }
+
+    // /cd directory popup: ↑↓ navigate, Tab/Enter complete (takes precedence
+    // over history navigation and submission).
+    if (phase === 'idle' && dirActive) {
+      if (key.upArrow) {
+        setDirCursor(prev => (prev - 1 + dirCandidates.length) % dirCandidates.length);
+        return;
+      }
+      if (key.downArrow) {
+        setDirCursor(prev => (prev + 1) % dirCandidates.length);
+        return;
+      }
+      if (key.tab || key.return) {
+        commitInput(applyDirCompletion(inputRef.current, cdArg?.frag ?? '', dirCandidates[dirCursor]!));
         return;
       }
     }
@@ -3367,6 +3421,20 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
               <Text color="gray" dimColor>↑↓ navigate · tab/enter insert · esc close</Text>
             </>
           )}
+        </Box>
+      )}
+
+      {phase === 'idle' && !busy && dirActive && (
+        <Box flexDirection="column" marginLeft={2}>
+          {dirCandidates.map((name, i) => (
+            <Box key={name}>
+              <Text color={i === dirCursor ? 'cyan' : 'gray'}>
+                {i === dirCursor ? '❯ ' : '  '}
+                {name}
+              </Text>
+            </Box>
+          ))}
+          <Text color="gray" dimColor>↑↓ navigate · tab/enter complete · esc close</Text>
         </Box>
       )}
     </Box>

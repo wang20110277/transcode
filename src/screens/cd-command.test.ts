@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 import { render } from 'ink-testing-library';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AIMessageChunk, type BaseMessage } from '@langchain/core/messages';
@@ -285,6 +285,22 @@ describe('/cd', () => {
     await settle(300);
     expect(frame(instance)).toContain('已切换工作目录'); // 队列重放执行了切换
     expect(process.cwd()).toBe(canonical);
+  });
+
+  turnTest('路径补全:输入子目录前缀弹窗列出候选,Tab 补全,Enter 切换', async () => {
+    mkdirSync(path.join(target, 'unique-sub'));
+    const instance = await mount();
+    // 只打字不回车:输入 `/cd <target>/uni`
+    for (const ch of `/cd ${target}/uni`) instance.stdin.write(ch);
+    await until(() => frame(instance).includes('unique-sub/')); // 弹窗候选
+
+    instance.stdin.write('\t'); // Tab 补全
+    await settle(200);
+    expect(frame(instance)).toContain('unique-sub/▎'); // 输入行已补全(尾随光标符)
+
+    instance.stdin.write('\r');
+    await until(() => frame(instance).includes('已切换工作目录'));
+    expect(process.cwd()).toBe(realpathSync(path.join(target, 'unique-sub')));
   });
 
   turnTest('退出时记录最后工作目录', async () => {
