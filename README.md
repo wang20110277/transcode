@@ -118,6 +118,7 @@ bun run test:acp:real        # 完整 ACP + 工具调用（会创建临时 works
 | `TRANSCODE_CONFIG_PATH` | 配置文件路径，默认 `~/.transcode.json` |
 | `TRANSCODE_USER_DIR` | 用户目录，默认 `~/.transcode`（全局指令 `TRANS.md` 与 `memory/`） |
 | `TRANSCODE_SESSIONS_DIR` | 会话保存目录，默认 `~/.transcode/sessions` |
+| `TRANSCODE_STATS_DIR` | 会话统计目录，默认 `~/.transcode/stats`（`transcode stats` 报表的数据源） |
 | `TRANSCODE_SKIP_UPDATE` | 设为 `1` 关闭启动时的自动更新 |
 | `TRANSCODE_UPDATE_INTERVAL_HOURS` | 自动更新的检查间隔（小时），默认 0（每次启动都查） |
 | `TRANSCODE_MOCK` | 设为 `1` 使用本地 mock 模型（仅用于协议测试） |
@@ -205,6 +206,14 @@ schtasks /create /tn NightlyCheck /tr "cmd /c transcode run \"检查 TODO 与过
 transcode run "修复 lint 错误" --mode auto --format json
 ```
 
+## 效率报表
+
+```bash
+transcode stats [--days N]
+```
+
+聚合 `~/.transcode/stats/` 里的会话统计（REPL、ACP 与 `run` 的每轮使用都会落盘），默认最近 7 天、按项目分组，只读不写盘。版面五节：会话/轮次/用时、tokens 与未归因调用占比、工具调用与错误率（前 10）、权限确认与**反复问信号**（同一工具同一对象被问 ≥2 次的列出来，提示可以沉淀成 allow 规则）、压缩频率与按模型 token。辅助调用（手工 `/compact`、轮内自动压缩、标题生成、视觉转述）的 token 同入账；网关未报用量如实缺省、不造零。`--days` 必须带值；统计目录可用 `TRANSCODE_STATS_DIR` 覆盖。
+
 ## REPL 命令
 
 | 命令 | 作用 |
@@ -225,7 +234,9 @@ transcode run "修复 lint 错误" --mode auto --format json
 | `/remember <text>` | 手动保存一条记忆 |
 | `/forget <name>` | 删除一条记忆 |
 | `/search` | 配置联网搜索商与 key |
-| `/skills` | 列出可用技能(名称/来源/描述;`/<技能名>` 直接调用) |
+| `/mcp` | 列出 MCP 服务器的来源、状态、工具数与错误(见「MCP 服务器」) |
+| `/skills` | 列出可用技能(名称/来源/描述;`/<技能名>` 直接调用);`/skills install <src> [--project]` 安装外部技能(见「技能」) |
+| `/commands` | 列出自定义命令(名称/来源/遮蔽关系;`/<命令名>` 直接调用,见「自定义命令与子 Agent」) |
 | `/clear` | 清屏：屏幕清空，重新显示启动横幅；之前的输出进入终端的滚动记录，向上滚动还能看。对话本身继续，模型仍然记得之前的内容 |
 | `/exit` | 退出 |
 
@@ -490,15 +501,22 @@ src/
   agent/           Agent 循环、权限模式、系统提示、用户记忆
     tools/         工具实现（读写、搜索、bash、子任务分派、联网、记忆）
   provider/        多模型注册、自定义网关、角色路由、联网搜索
+  mcp/             MCP 服务器连接与管理
+  skills/          技能发现与安装
+  custom/          自定义命令与文件定义子 Agent
+  snapshots/       轮次快照（/undo 恢复）
   screens/         Ink REPL 与渲染辅助
   sessions/        会话存储与压缩
   tui/             键盘输入拆分
   commands.ts      REPL 命令
   config.ts        ~/.transcode.json 读写
+  config-cli.ts    transcode config 命令行管理
   upgrade.ts       transcode upgrade 与自动更新
+  run.ts           transcode run 非交互执行
+  stats-report.ts  transcode stats 效率报表
   cli.ts           命令行入口分发
   main.tsx         REPL 入口
-docs/              ACP.md 与迭代路线 roadmap.md
+docs/              ACP.md、迭代路线 roadmap.md、开发准则与 friction/Windows 清单
 scripts/           构建、版本同步与 ACP 冒烟脚本
 ```
 
@@ -507,3 +525,19 @@ scripts/           构建、版本同步与 ACP 冒烟脚本
 目录式技能(`<name>/SKILL.md`),渐进加载:系统提示只列名称+描述,模型判断任务匹配后经 `skill` 工具按需载入正文;也可 `/<技能名> 参数` 直接调用(与工具同一展开路径)。发现顺序:内置 > `~/.transcode/skills` > `.transcode/skills`(向上至 git 根)> 兼容 `.claude/skills`、`.agents/skills`;同名先到先得。frontmatter 支持 `name`/`description`/`when_to_use`/`argument-hint`/`user-invocable`/`disable-model-invocation`,未知键忽略;正文可 `${SKILL_DIR}`、`$ARGUMENTS`、`$1..$N` 占位。
 
 **安装外部技能**:`/skills install <目录|SKILL.md 路径|git URL> [--project]`——自动识别来源内按任意常见布局(Claude 布局/`skills/*`/根目录)的技能并拷入共享的 `~/.agents/skills/`(其他 agent 装的也能直接用,反之亦然);会话里说「把 X 装成技能」同样生效(skill_install 工具,受权限确认)。
+
+## 自定义命令与子 Agent
+
+与技能同一套「一个 `.md` 文件即一个扩展」的思路,不改代码:
+
+**自定义命令**:`~/.transcode/commands/<名>.md`(用户级,所有项目可用)或 `.transcode/commands/<名>.md`(项目级,cwd 向上找到 git 根;两级都兼容 `.claude/commands`)。文件名去掉 `.md` 就是命令名,`/<名> 参数` 调用,展开成一条用户消息发给模型;frontmatter 支持 `description`、`argument-hint`,正文支持 `$ARGUMENTS`(全部参数原文)与 `$1`..`$N` 占位。同名先到先得:内置命令 > 原生目录(用户 → 项目就近)> 兼容目录;`/commands` 列出全部条目、来源与遮蔽关系,斜杠补全弹窗同样会列出。
+
+**文件定义子 Agent**:`~/.transcode/agents/<名>.md`(用户级)或 `.transcode/agents/<名>.md`(项目级),注册为 `dispatch_agent` 的一个角色——正文即子 Agent 的系统提示,frontmatter:
+
+| 字段 | 说明 |
+| --- | --- |
+| `name` / `description` | 调用名(缺省用文件名)与给主模型的派发指引 |
+| `model` | 档案 spec,取值同 `/route`(如 `glmc`、`openai:gpt-4o`);缺省用会话当前模型 |
+| `tools` | 工具白名单。写死即作者契约:调用方不可放宽也不可收窄(显式传 `tools` 参数会报错);缺省为派发默认的只读三件套(`read_file`、`glob`、`grep`) |
+
+系统提示会把可用子 Agent 列给主模型,按 `dispatch_agent(role)` 派发;`/route` 显式配置的同名角色优先于文件。派发仍需授权,子 Agent 照旧禁止递归派发。
