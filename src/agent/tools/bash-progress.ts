@@ -1,5 +1,5 @@
 /**
- * Live progress plumbing for the bash tool (spec: docs/superpowers/specs/2026-11-30-bash-live-progress-design.md).
+ * Live progress plumbing for the bash tool.
  *
  * normalizeTail applies terminal semantics to \r: a completed line shows the
  * segment after its last \r; an OPEN trailing line (no \n yet) that ends in

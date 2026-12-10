@@ -1,5 +1,5 @@
 /**
- * Skill discovery and expansion (spec: docs/superpowers/specs/2026-11-29-skills-design.md).
+ * Skill discovery and expansion.
  *
  * Directory-form skills (<name>/SKILL.md) are scanned bundled → user →
  * project → compat (.claude/.agents), first match wins by name and later

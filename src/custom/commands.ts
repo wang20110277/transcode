@@ -1,5 +1,5 @@
 /**
- * Custom command discovery and expansion (spec: docs/superpowers/specs/2026-11-29-custom-commands-agents-design.md).
+ * Custom command discovery and expansion.
  *
  * Flat `.md` files: the file stem is the invocation name. Tier order is
  * family-split — native (user → project) outranks compat (.claude) — with

@@ -1,6 +1,5 @@
 /**
- * Pure navigation and rendering data for the /skills picker (spec:
- * docs/superpowers/specs/2026-11-29-skills-picker-design.md). Keys and
+ * Pure navigation and rendering data for the /skills picker. Keys and
  * ink rendering live in REPL.tsx; everything decidable is tested here.
  */
 import type { SkillEntry } from '../skills/skills.js';

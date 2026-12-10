@@ -1,5 +1,5 @@
 /**
- * Skill installation (spec: docs/superpowers/specs/2026-11-29-skill-install-design.md).
+ * Skill installation.
  *
  * One core, two surfaces (/skills install and the skill_install tool):
  * recognize every skill inside a source — a SKILL.md file path, a

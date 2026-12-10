@@ -1094,8 +1094,9 @@ export async function listEndpointModels(
 }
 
 /**
- * Effective OpenAI-style base URL for an address typed by the user. Claude
- * Code's ANTHROPIC_BASE_URL is the gateway root (http://host:3000) while
+ * Effective OpenAI-style base URL for an address typed by the user. The
+ * ANTHROPIC_BASE_URL convention of mainstream terminal Agent CLIs is the
+ * gateway root (http://host:3000) while
  * OpenAI-style clients need the versioned path (http://host:3000/v1): on
  * NewAPI every non-/v1 path answers 200 with the web page, so the root
  * address fails only as an empty completion. The typed URL wins when its

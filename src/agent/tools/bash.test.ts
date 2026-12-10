@@ -61,7 +61,7 @@ describe('background bash', () => {
 });
 
 describe('bash tool wiring', () => {
-  test('description uses claudecode-style hard wording against file dumps', () => {
+  test('description uses hard wording against file dumps', () => {
     const d = bashTool.description;
     expect(d).toContain('IMPORTANT');
     expect(d).toContain('NOT cat');

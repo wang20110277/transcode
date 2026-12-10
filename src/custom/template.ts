@@ -1,5 +1,5 @@
 /**
- * Shared prompt-template expansion (spec: docs/superpowers/specs/2026-11-29-custom-commands-agents-design.md).
+ * Shared prompt-template expansion.
  *
  * One expansion semantics for skills AND custom commands: placeholder
  * detection is BODY-only, a single pass substitutes $ARGUMENTS/$1..$9

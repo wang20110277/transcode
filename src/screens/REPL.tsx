@@ -1676,8 +1676,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           addHistory({ input: '••••••••', output: 'API key 不能为空。' });
           return;
         }
-        // The address may be typed Claude-Code-style (the gateway root, as in
-        // ANTHROPIC_BASE_URL): resolve the path the gateway actually serves
+        // The address may be typed as the bare gateway root (the
+        // ANTHROPIC_BASE_URL convention): resolve the path the gateway serves
         // and keep it — it is what gets saved for this gateway.
         const effective = await resolveGatewayBaseUrl(customBaseDraft, apiKey);
         setCustomBaseDraft(effective);

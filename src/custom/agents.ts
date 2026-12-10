@@ -1,5 +1,5 @@
 /**
- * File-defined sub-agent discovery (spec: docs/superpowers/specs/2026-11-29-custom-commands-agents-design.md).
+ * File-defined sub-agent discovery.
  *
  * Flat `.md` files registering as dispatch_agent roles: the body is the
  * sub-agent system prompt, frontmatter carries name/description/model/

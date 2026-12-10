@@ -106,7 +106,7 @@ describe('verifyModel against a non-API response', () => {
 });
 
 describe('resolveGatewayBaseUrl', () => {
-  test('a root address typed Claude-Code-style resolves to the versioned path the gateway serves', async () => {
+  test('a root address typed per the ANTHROPIC_BASE_URL convention resolves to the versioned path the gateway serves', async () => {
     const root = startGateway();
 
     expect(await resolveGatewayBaseUrl(root, 'k')).toBe(`${root}/v1`);
