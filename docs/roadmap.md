@@ -1,6 +1,6 @@
 # transcode 迭代路线
 
-日期:2026-12-11 · 状态:近期开发项全部交付,仅余 Windows 手测;权限模式默认改 auto 已随 0.30.0 发布,/mode 弹窗补全(Termux 适配)已随 0.31.0 发布 · 基线:transcode 0.31.0
+日期:2026-12-11 · 状态:近期开发项全部交付,仅余 Windows 手测;权限模式默认 auto(0.30.0)、/mode 弹窗补全(0.31.0)、/cd 与 @ 弹窗分页(0.32.0)已发 · 基线:transcode 0.32.0
 
 ## 定位与排序原则(2026-12-01 务虚会)
 
@@ -58,6 +58,8 @@ transcode 的身份是**基建和产品并重**,资源按两个身份的交集�
 2026-12-11 交付 0.30.0:权限模式默认值由 ask 改为 auto——REPL 与 ACP 统一,不设 `TRANSCODE_PERMISSION_MODE` 即开机全放行(变量值无效按未设置处理;`run` 非交互无问人通道,仍走 `--mode` 旗标默认 readonly);Shift+Tab 循环顺序调整为 auto → readonly → ask → plan——从默认逐级收紧,`plan` 的下一站仍是 `auto`,方案就绪一键执行不变;`/mode` 列举顺序同步。行为变化按约定以 **变更** 标注入 CHANGELOG。
 
 2026-12-11 交付 0.31.0:`/mode` 参数弹窗补全——输入 `/mode ` 实时弹四模式候选(说明行 + `(current)` 标),↑↓/Tab/Enter/Esc 与 `/`、`@`、`/cd` 弹窗同一套交互,唯一精确命中自动收起、Enter 直发切换。动机:Termux 触屏键盘缺 SHIFT、shift+tab 循环不可达,补全路径零修饰键即可完整切换模式(默认 extra-keys 的 TAB 与方向键就够)。
+
+2026-12-11 交付 0.32.0:`/cd` 与 `@` 弹窗候选分页——两弹窗原硬截前 8 条,候选更多时够不着(`@` 的 subsequence 段被截基本全废);现全量候选按页浏览:↑↓ 跨页沿自动翻页、**←→ 翻页**保页内偏移、多页时提示行带页码。翻页纯函数(moveCursor/flipPage/pageSlice)从 skills-picker 提取到 list-window.ts 真身 + re-export 保兼容。
 
 ## 近期(2026-12-05 重排,friction 驱动)
 
