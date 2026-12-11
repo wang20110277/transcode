@@ -61,7 +61,7 @@ bun bin/transcode.ts acp
 }
 ```
 
-`model` 可省略，省略时使用 `TRANSCODE_MODEL` 或默认 `opus`。`mcpServers` 数组（stdio：`{name, command, args?, env?}`；HTTP：`{name, url, headers?}`）与 `~/.transcode.json`、`.transcode/mcp.json` 合并（同名 ACP 覆盖文件配置），并行连接（每服务器 5 秒超时），失败或结构错误跳过并在 stderr 出一行 `[transcode] mcp: ...`，不影响会话。工具以 `mcp__<server>__<tool>` 进入会话工具表，权限走 `session/request_permission`。`session/load` 同样接受 `mcpServers`；不带时仅用文件配置。
+`model` 可省略，省略时使用 `TRANSCODE_MODEL` 或默认 `opus`。`mcpServers` 数组（stdio：`{name, command, args?, env?}`；HTTP：`{name, url, headers?}`）与 `~/.transcode.json`、`.transcode/mcp.json` 合并（同名 ACP 覆盖文件配置），并行连接（每服务器 5 秒超时），失败或结构错误跳过并在 stderr 出一行 `[transcode] mcp: ...`，不影响会话。工具以 `mcp__<server>__<tool>` 进入会话工具表，权限按模式把关（`ask` 时走 `session/request_permission`）。`session/load` 同样接受 `mcpServers`；不带时仅用文件配置。
 
 返回：
 
@@ -159,7 +159,7 @@ bun bin/transcode.ts acp
 
 ## 权限流程
 
-写文件、改文件、执行 bash 在默认 `ask` 模式下会触发：
+写文件、改文件、执行 bash 在 `ask` 模式下会触发（默认模式是 `auto`，不请求；设 `TRANSCODE_PERMISSION_MODE=ask` 走下述流程）：
 
 ```json
 {
@@ -202,10 +202,10 @@ bun bin/transcode.ts acp
 
 | `TRANSCODE_PERMISSION_MODE` | 行为 |
 | --- | --- |
-| `ask`（默认） | 变更类工具向客户端请求授权 |
+| `auto`（默认，与 REPL 一致） | 全部自动允许 |
+| `ask` | 变更类工具向客户端请求授权 |
 | `readonly` | 只允许读/搜索；写和 bash 直接拒绝 |
 | `plan` | 只读；变更被拒并引导 Agent 以实施方案（`PLAN READY`）收尾，不向客户端请求授权 |
-| `auto` | 全部自动允许 |
 
 ## 模型解析
 

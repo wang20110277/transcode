@@ -72,6 +72,7 @@ describe('mode command', () => {
 
   test('/mode bogus reports the valid modes without switching', async () => {
     const mode = findCommand('mode')!;
+    setPermissionMode('ask');
     const result = await mode.execute(['bogus'], { modelId: 'deepseek', setModelId: () => {} });
     expect(result.output).toContain('Unknown mode');
     expect(getPermissionMode()).toBe('ask');

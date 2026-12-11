@@ -259,7 +259,7 @@ const commands: Command[] = [
   },
   {
     name: 'mode',
-    description: 'Show or switch permission mode (ask | readonly | plan | auto)',
+    description: 'Show or switch permission mode (auto | readonly | ask | plan)',
     execute: (args) => {
       const target = args[0]?.toLowerCase();
       if (!target) {

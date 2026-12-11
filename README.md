@@ -106,7 +106,7 @@ bun run test:acp:real        # 完整 ACP + 工具调用（会创建临时 works
 | --- | --- |
 | `TRANSCODE_MODEL` | 默认模型。注册表 id、档案名、`provider:model`，或裸模型名 |
 | `TRANSCODE_DEFAULT_PROVIDER` | 裸模型名走哪个 provider，默认 `openai` |
-| `TRANSCODE_PERMISSION_MODE` | `ask`（默认） / `readonly` / `plan` / `auto`；REPL 里可用 `/mode` 或 Shift+Tab 运行时切换（循环顺序 ask → readonly → plan → auto），当前模式常驻显示在输入框左下角（`mode: ask · (shift+tab to cycle) · esc to cancel`） |
+| `TRANSCODE_PERMISSION_MODE` | `auto`（默认） / `ask` / `readonly` / `plan`；REPL 与 ACP 统一默认 `auto`——不设即开机全放行，要逐次确认设 `ask`。`run` 非交互、无问人通道，走 `--mode` 旗标、默认 `readonly`。REPL 里可用 `/mode` 或 Shift+Tab 运行时切换（循环顺序 auto → readonly → ask → plan），当前模式常驻显示在输入框左下角（`mode: auto · (shift+tab to cycle) · esc to cancel`） |
 | `TRANSCODE_ALLOW_OUTSIDE_CWD` | 设为 `1` 才允许读写工作区之外的路径 |
 | `TRANSCODE_BASE_URL` | 覆盖当前模型的 base URL（所有 provider） |
 | `TRANSCODE_MAX_TOKENS` | 单次回复的 `max_tokens`，默认 `8192` |
@@ -220,7 +220,7 @@ transcode stats [--days N]
 | --- | --- |
 | `/help` | 列出全部命令 |
 | `/models` | 选厂商 → 选模型 → 输入 key，切换当前模型（见「配置模型」） |
-| `/mode [模式]` | 查看或切换权限模式：`ask` / `readonly` / `plan` / `auto`，Shift+Tab 循环切换 |
+| `/mode [模式]` | 查看或切换权限模式：`auto`（REPL/ACP 开机默认） / `readonly` / `ask` / `plan`，Shift+Tab 循环切换 |
 | `/permissions [clear]` | 查看权限模式、配置里的权限规则和本会话记下的规则；`/permissions clear` 清空本会话记下的 |
 | `/route [角色 档案]` | 查看或设置角色 → 模型档案的路由；`/route 角色 -` 删除角色 |
 | `/compact [N]` | 无参查看上下文预算；`/compact <N>` 把旧轮提炼成前情提要，保留最近 N 轮（默认 1） |
@@ -298,7 +298,7 @@ export DEEPSEEK_API_KEY=...
 multica daemon restart
 ```
 
-ACP 默认权限模式是 `ask`：写文件、改文件、执行命令前会向客户端发 `session/request_permission`。multica 会自动选择 `allow_once`。如果你在别的 headless 客户端里使用，可以设 `TRANSCODE_PERMISSION_MODE=auto`；设为 `readonly` 则只允许读/搜索；设为 `plan` 则只读，并让 Agent 以实施方案（`PLAN READY`）收尾。
+ACP 默认权限模式是 `auto`（与 REPL 一致）：变更类操作直接执行，不向客户端发请求。要逐次授权可以设 `TRANSCODE_PERMISSION_MODE=ask`——写文件、改文件、执行命令前会向客户端发 `session/request_permission`，multica 会自动选择 `allow_once`。设为 `readonly` 则只允许读/搜索；设为 `plan` 则只读，并让 Agent 以实施方案（`PLAN READY`）收尾。
 
 ## 工具
 
@@ -433,7 +433,7 @@ transcode mcp list
 
 ## 方案先行
 
-`plan` 是一个权限模式：`/mode plan` 或按 Shift+Tab 切过去（循环顺序 ask → readonly → plan → auto）。该模式下变更类工具全部被拒，Agent 被引导先只读探索、再产出**编号实施方案**（以 `PLAN READY` 结束）；提问照常回答，模式一直保留到你切走为止。方案出来后会提示下一步：按 Shift+Tab 切到 `auto`，或输入 `/mode ask` 保留逐次确认，然后回复“执行” —— 探索和动手分离，防止一上来就改错。
+`plan` 是一个权限模式：`/mode plan` 或按 Shift+Tab 切过去（循环顺序 auto → readonly → ask → plan，`plan` 的下一站回到 `auto`）。该模式下变更类工具全部被拒，Agent 被引导先只读探索、再产出**编号实施方案**（以 `PLAN READY` 结束）；提问照常回答，模式一直保留到你切走为止。方案出来后会提示下一步：按 Shift+Tab 切到 `auto`，或输入 `/mode ask` 保留逐次确认，然后回复“执行” —— 探索和动手分离，防止一上来就改错。
 
 ## 上下文
 

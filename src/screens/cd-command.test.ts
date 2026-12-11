@@ -117,8 +117,8 @@ beforeEach(async () => {
   process.env.TRANSCODE_STATS_DIR = path.join(root, 'stats');
   process.env.TRANSCODE_SNAPSHOTS_DIR = path.join(root, 'snapshots');
   // write_file in scripted turns runs without an interactive prompt. The
-  // mode is module state (the previous afterEach resets it to ask): re-read
-  // the env, or the tool call would hang on a permission prompt.
+  // mode is module state (the previous afterEach resets it to the default,
+  // auto): re-read the env, or the tool call would hang on a permission prompt.
   process.env.TRANSCODE_PERMISSION_MODE = 'auto';
   const { resetPermissionMode } = await import('../agent/permission.js');
   resetPermissionMode();

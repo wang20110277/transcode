@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { getSession, type SessionRecord } from '../sessions/store.js';
-import { resetPermissionMode } from '../agent/permission.js';
+import { resetPermissionMode, setPermissionMode } from '../agent/permission.js';
 import { clearSessionRules } from '../agent/permission-rules.js';
 import { AcpSession, type AcpSessionHost } from './session.js';
 
@@ -357,7 +357,8 @@ describe('AcpSession MCP lifecycle', () => {
 describe('AcpSession 会话统计', () => {
   test('prompt 事件随 persist 落盘,close 写 stats;权限事件含极性;空会话 close 不写', async () => {
     // ask 模式:auto/readonly 的早退不发权限事件,极性用例必须走到 host 问答。
-    resetPermissionMode();
+    // 默认模式现在是 auto——必须显式钉住 ask,不能依赖默认值。
+    setPermissionMode('ask');
     clearSessionRules();
     // 不存在的 cwd → projectSlugDir 走原文拼写 fallback(/tmp 是符号链接,realpath 会变 /private)。
     const cwd = '/tmp/acp-stats-cwd';
@@ -661,6 +662,8 @@ describe('修复轮 Important#2/#3(轮跨度与修复 stopReason)', () => {
 
 describe('permission object 发射(评审修复 Critical#1)', () => {
   test('应答事件带归类 object;两次同对象 → repeatAsks 端到端成活', async () => {
+    // 极性路径要走 host 问答,模式必须是 ask——默认模式现在是 auto。
+    setPermissionMode('ask');
     const session = new AcpSession(mockHost, workspace, 'glmc:glm-5.3-flash');
     await round(session, 'hello');
     const ask = (session as unknown as {

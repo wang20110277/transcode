@@ -73,7 +73,7 @@ describe('REPL 权限模式角标', () => {
     expect(indent(lines[indicatorRow]!)).toBe(indent(lines[promptRow]!));
   });
 
-  test('Shift+Tab 按顺序循环角标:ask → readonly → plan → auto → ask(先问、再读、再计划、执行)', async () => {
+  test('Shift+Tab 按顺序循环角标:auto → readonly → ask → plan → auto(从默认逐级收紧:只读、问、计划)', async () => {
     const instance = mount();
     await settle();
     const shown: string[] = [];
@@ -82,7 +82,7 @@ describe('REPL 权限模式角标', () => {
       await settle();
       shown.push(plain(instance.lastFrame() ?? '').match(/mode: (\w+) · \(shift\+tab to cycle\)/)?.[1] ?? '(no indicator)');
     }
-    expect(shown).toEqual(['readonly', 'plan', 'auto', 'ask']);
+    expect(shown).toEqual(['readonly', 'ask', 'plan', 'auto']);
     // The indicator is the only feedback: nothing lands in the transcript.
     expect(plain(instance.lastFrame() ?? '')).not.toContain('权限模式 →');
   });

@@ -2769,7 +2769,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       // shared input handling below: what is typed filters this list.
     }
 
-    // Shift+Tab cycles permission modes (ask → readonly → plan → auto). Runs FIRST:
+    // Shift+Tab cycles permission modes (auto → readonly → ask → plan). Runs FIRST:
     // ink reports shift+tab as a bare {tab} key (raw input '[Z'), so every
     // later tab branch (popup completion, slash completion) would misfire.
     if (key.tab && (ch === '[Z' || key.shift) && phase === 'idle') {
