@@ -2,6 +2,13 @@
 
 从 0.18.0 起记录每个用户可见的变更,更早版本见 git log。遵循语义化版本;行为变化以 **变更** 标注。
 
+## [0.30.0] - 2026-12-11
+
+### 变更
+
+- **权限模式默认值由 `ask` 改为 `auto`,REPL 与 ACP 统一**:不设 `TRANSCODE_PERMISSION_MODE` 时开机即 `auto`,变更类操作不再逐次确认(ACP 也不再向客户端发 `session/request_permission`);环境变量值无效时按未设置处理,同样落 `auto`。要逐次确认设 `TRANSCODE_PERMISSION_MODE=ask`。`transcode run` 非交互、无问人通道,默认仍为 `readonly`(走 `--mode` 旗标,不受本变量影响)。
+- **Shift+Tab 循环顺序由 `ask → readonly → plan → auto` 调整为 `auto → readonly → ask → plan`**:从默认的 `auto` 出发逐级收紧(只读 → 问 → 计划);`plan` 的下一站仍是 `auto`,方案就绪后一键执行的提示不变。`/mode` 的模式列举顺序同步。
+
 ## [0.29.1] - 2026-12-10
 
 ### 修复
