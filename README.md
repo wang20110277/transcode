@@ -220,7 +220,7 @@ transcode stats [--days N]
 | --- | --- |
 | `/help` | 列出全部命令 |
 | `/models` | 选厂商 → 选模型 → 输入 key，切换当前模型（见「配置模型」） |
-| `/mode [模式]` | 查看或切换权限模式：`auto`（REPL/ACP 开机默认） / `readonly` / `ask` / `plan`，Shift+Tab 循环切换 |
+| `/mode [模式]` | 查看或切换权限模式：`auto`（REPL/ACP 开机默认） / `readonly` / `ask` / `plan`，Shift+Tab 循环切换。输入 `/mode ` 时下方实时弹出模式候选（每行一句说明、当前模式标 `current`），↑↓ 选择、Tab/Enter 补全，打全唯一候选自动收起、Enter 直接执行，Esc 关闭——不依赖修饰键，Termux 触屏键盘（打不出 Shift+Tab）也能完整切换 |
 | `/permissions [clear]` | 查看权限模式、配置里的权限规则和本会话记下的规则；`/permissions clear` 清空本会话记下的 |
 | `/route [角色 档案]` | 查看或设置角色 → 模型档案的路由；`/route 角色 -` 删除角色 |
 | `/compact [N]` | 无参查看上下文预算；`/compact <N>` 把旧轮提炼成前情提要，保留最近 N 轮（默认 1） |

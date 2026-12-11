@@ -95,6 +95,7 @@ import { DEFAULT_KEEP_TURNS, compressSession, estimateTokens, parseKeepCount, re
 import { walkFiles } from '../agent/tools/fs-utils.js';
 import { applyCompletion, filterFiles, mentionQuery } from './file-completion.js';
 import { applyDirCompletion, cdArgQuery, filterDirNames, loadSubdirs } from './dir-completion.js';
+import { applyModeCompletion, filterModeNames, modeArgQuery } from './mode-completion.js';
 import {
   applySlashCompletion,
   filterSlashCommands,
@@ -733,6 +734,23 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       cancelled = true;
     };
   }, [cdDirPrefix]);
+
+  // /mode argument completion (mirrors the /cd popup, minus the loading): the
+  // four modes are a constant, so candidates derive synchronously — just the
+  // fragment filtering live. permMode (the subscribed store) marks the current
+  // mode, so the popup doubles as a "where am I" readout.
+  const [modeCursor, setModeCursor] = useState(0);
+  const [modeDismissed, setModeDismissed] = useState(false);
+  const modeArg = phase === 'idle' && !busy ? modeArgQuery(input) : null;
+  const modeCandidates = modeArg ? filterModeNames(permMode, modeArg.frag) : [];
+  const modeActive = modeArg !== null && !modeDismissed && modeCandidates.length > 0;
+
+  useEffect(() => {
+    if (modeArg === null) setModeDismissed(false);
+  }, [modeArg === null]);
+  useEffect(() => {
+    setModeCursor(0);
+  }, [modeArg?.frag]);
 
   // Slash-command popup (mirrors the @-mention popup): candidates for the
   // current input, a cursor, and a dismissed flag reset when the query changes.
@@ -2341,6 +2359,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       setDirDismissed(true);
       return;
     }
+    // /mode argument popup: same — Esc dismisses instead of exiting.
+    if (key.escape && modeActive) {
+      setModeDismissed(true);
+      return;
+    }
     // Slash-command popup: same — Esc dismisses instead of exiting.
     if (key.escape && slashCandidates.length > 0) {
       setSlashDismissed(true);
@@ -2812,6 +2835,25 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       }
       if (key.tab || key.return) {
         commitInput(applyDirCompletion(inputRef.current, cdArg?.frag ?? '', dirCandidates[dirCursor]!));
+        return;
+      }
+    }
+
+    // /mode argument popup: ↑↓ navigate, Tab/Enter complete (takes precedence
+    // over history navigation and submission). Completing to a lone exact
+    // match collapses the popup, so the NEXT Enter submits — two presses to
+    // pick, same as the /cd popup.
+    if (phase === 'idle' && modeActive) {
+      if (key.upArrow) {
+        setModeCursor(prev => (prev - 1 + modeCandidates.length) % modeCandidates.length);
+        return;
+      }
+      if (key.downArrow) {
+        setModeCursor(prev => (prev + 1) % modeCandidates.length);
+        return;
+      }
+      if (key.tab || key.return) {
+        commitInput(applyModeCompletion(inputRef.current, modeArg?.frag ?? '', modeCandidates[modeCursor]!.name));
         return;
       }
     }
@@ -3431,6 +3473,20 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
               <Text color={i === dirCursor ? 'cyan' : 'gray'}>
                 {i === dirCursor ? '❯ ' : '  '}
                 {name}
+              </Text>
+            </Box>
+          ))}
+          <Text color="gray" dimColor>↑↓ navigate · tab/enter complete · esc close</Text>
+        </Box>
+      )}
+
+      {phase === 'idle' && !busy && modeActive && (
+        <Box flexDirection="column" marginLeft={2}>
+          {modeCandidates.map((cand, i) => (
+            <Box key={cand.name}>
+              <Text color={i === modeCursor ? 'cyan' : 'gray'}>
+                {i === modeCursor ? '❯ ' : '  '}
+                {cand.name.padEnd(10)} {cand.hint}{cand.current ? ' (current)' : ''}
               </Text>
             </Box>
           ))}
