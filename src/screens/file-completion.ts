@@ -20,11 +20,13 @@ function isSubsequence(query: string, target: string): boolean {
 
 /**
  * Filters file paths by query: case-insensitive substring matches first
- * (path order), then subsequence matches. Empty query returns the first
- * `limit` paths unchanged.
+ * (path order), then subsequence matches. Empty query returns the paths
+ * unchanged. No cap — the @-popup pages through the candidates (see
+ * list-window pagination), and a cap here would strand the rest
+ * unreachable beyond the last page's edge.
  */
-export function filterFiles(files: string[], query: string, limit: number): string[] {
-  if (query === '') return files.slice(0, limit);
+export function filterFiles(files: string[], query: string): string[] {
+  if (query === '') return files;
   const lower = query.toLowerCase();
   const substring: string[] = [];
   const subsequence: string[] = [];
@@ -35,9 +37,8 @@ export function filterFiles(files: string[], query: string, limit: number): stri
     } else if (isSubsequence(lower, fileLower)) {
       subsequence.push(file);
     }
-    if (substring.length >= limit) break;
   }
-  return [...substring, ...subsequence].slice(0, limit);
+  return [...substring, ...subsequence];
 }
 
 /** Replaces the trailing @token with the selected path (plus a space). */

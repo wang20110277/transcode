@@ -27,3 +27,59 @@ export function listWindow(length: number, cursor: number, height: number): List
   const end = start + size;
   return { start, end, before: start, after: length - end };
 }
+
+/** Cursor + page for paged navigation (the /skills picker and the /cd, @ completion popups). */
+export interface PickerState {
+  cursor: number;
+  page: number;
+}
+
+/** Page width of the completion popups (/cd, @): 8 rows — same footprint as the pre-paging hard cap. */
+export const PICKER_PAGE_SIZE = 8;
+
+function pageCount(total: number, pageSize: number): number {
+  return Math.max(1, Math.ceil(total / pageSize));
+}
+
+/** ↑/↓ with cross-page edges: past a page's end flips forward (cursor to the next page's head); before its start flips back (cursor to the previous page's tail); both wrap around the whole list. */
+export function moveCursor(
+  state: PickerState,
+  delta: -1 | 1,
+  total: number,
+  pageSize: number,
+): PickerState {
+  if (total <= 0) return { cursor: 0, page: 0 };
+  const next = state.cursor + delta;
+  if (next < 0) {
+    const lastCursor = total - 1;
+    return { cursor: lastCursor, page: pageCount(total, pageSize) - 1 };
+  }
+  if (next >= total) return { cursor: 0, page: 0 };
+  return { cursor: next, page: Math.floor(next / pageSize) };
+}
+
+/** ←/→ page flips keep the in-page offset, clamped to the target page's tail; wraps around. */
+export function flipPage(
+  state: PickerState,
+  delta: -1 | 1,
+  total: number,
+  pageSize: number,
+): PickerState {
+  if (total <= 0) return { cursor: 0, page: 0 };
+  const pages = pageCount(total, pageSize);
+  const page = ((state.page + delta) % pages + pages) % pages;
+  const offset = state.cursor % pageSize;
+  const pageStart = page * pageSize;
+  const cursor = Math.min(offset, total - pageStart - 1) + pageStart;
+  return { cursor, page };
+}
+
+/** The entries one page shows, keyed by absolute index. */
+export function pageSlice<T>(entries: T[], state: PickerState, pageSize: number): Array<{ item: T; index: number }> {
+  const start = state.page * pageSize;
+  const out: Array<{ item: T; index: number }> = [];
+  for (let i = start; i < Math.min(start + pageSize, entries.length); i++) {
+    out.push({ item: entries[i]!, index: i });
+  }
+  return out;
+}

@@ -303,6 +303,49 @@ describe('/cd', () => {
     expect(process.cwd()).toBe(realpathSync(path.join(target, 'unique-sub')));
   });
 
+  turnTest('路径补全分页:9 个子目录两页,←→ 翻页,Enter 补全页外候选', async () => {
+    const ws = path.join(root, 'ws');
+    mkdirSync(ws);
+    for (let i = 1; i <= 9; i++) mkdirSync(path.join(ws, `d0${i}`));
+    const instance = await mount();
+    // 只打字不回车:输入 `/cd ws/`,9 个子目录 → 页 1 显示前 8 个 + 页码
+    for (const ch of '/cd ws/') instance.stdin.write(ch);
+    await until(() => frame(instance).includes('d01/'));
+    expect(frame(instance)).toContain('d08/');
+    expect(frame(instance)).toContain('(1/2)');
+    expect(frame(instance)).not.toContain('d09/'); // 第 9 个不在页内
+
+    instance.stdin.write('\x1b[C'); // →:翻到第 2 页
+    await settle(200);
+    expect(frame(instance)).toContain('d09/');
+    expect(frame(instance)).toContain('(2/2)');
+    expect(frame(instance)).not.toContain('d01/'); // 页 1 行不渲染
+
+    instance.stdin.write('\r'); // Enter:补全页 2 高亮的 d09
+    await settle(200);
+    expect(frame(instance)).toContain('ws/d09/▎'); // 输入行已补全
+  });
+
+  turnTest('路径补全分页:↑↓ 跨页(页尾 ↓ 进下页页头,页头 ↑ 回上页页尾)', async () => {
+    const ws = path.join(root, 'ws');
+    mkdirSync(ws);
+    for (let i = 1; i <= 9; i++) mkdirSync(path.join(ws, `d0${i}`));
+    const instance = await mount();
+    for (const ch of '/cd ws/') instance.stdin.write(ch);
+    await until(() => frame(instance).includes('d01/'));
+    // ↓ ×8:前 7 次走到页 1 尾,第 8 次越页尾 → 页 2 页头(d09);每键一拍,防同 tick 合帧
+    for (let i = 0; i < 8; i++) {
+      instance.stdin.write('\x1b[B');
+      await settle(60);
+    }
+    expect(frame(instance)).toContain('d09/');
+    expect(frame(instance)).toContain('(2/2)');
+    instance.stdin.write('\x1b[A'); // ↑ 越页头回页 1 尾(d08)
+    await settle(200);
+    expect(frame(instance)).toContain('d08/');
+    expect(frame(instance)).not.toContain('d09/');
+  });
+
   turnTest('退出时记录最后工作目录', async () => {
     const file = path.join(process.env.TRANSCODE_USER_DIR!, 'last-cwd');
     const instance = await mount();

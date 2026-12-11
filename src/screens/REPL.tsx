@@ -19,12 +19,16 @@ import { gcSnapshots, latestTurnNo } from '../snapshots/store.js';
 import {
   canDeleteSkill,
   detailLines,
+  SKILLS_PAGE_SIZE,
+} from './skills-picker.js';
+// Paged navigation (moved to list-window — shared with the /cd, @ popups).
+import {
   flipPage,
   moveCursor,
   pageSlice,
-  SKILLS_PAGE_SIZE,
+  PICKER_PAGE_SIZE,
   type PickerState,
-} from './skills-picker.js';
+} from './list-window.js';
 import {
   backspaceAtCursor,
   deleteForwardAtCursor,
@@ -667,7 +671,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
   // @-mention file completion: lazy file list, active query, dismissed flag.
   const [fileList, setFileList] = useState<string[] | null>(null);
-  const [mentionCursor, setMentionCursor] = useState(0);
+  // Cursor + page (list-window pagination): candidates no longer cap at one
+  // page — flip through with ←/→ (and ↓ past a page's end crosses to the
+  // next page's head, so a single axis reaches the whole list).
+  const [mentionPicker, setMentionPicker] = useState<PickerState>({ cursor: 0, page: 0 });
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const mention = phase === 'idle' && !busy ? mentionQuery(input) : null;
   const mentionActive = mention !== null && !mentionDismissed;
@@ -676,7 +683,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     if (mention === null) setMentionDismissed(false);
   }, [mention]);
   useEffect(() => {
-    setMentionCursor(0);
+    setMentionPicker({ cursor: 0, page: 0 });
   }, [mention]);
   // Snapshot retention (spec ruling): age + depth GC at startup, best-effort.
   useEffect(() => {
@@ -701,27 +708,41 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   }, [mentionActive, fileList]);
 
   const mentionCandidates = useMemo(
-    () => (mentionActive && fileList ? filterFiles(fileList, mention ?? '', 8) : []),
+    () => (mentionActive && fileList ? filterFiles(fileList, mention ?? '') : []),
     [mentionActive, fileList, mention],
   );
+
+  // Hint line: page info only while more than one page exists — a single
+  // page keeps the pre-paging text exactly (no visual churn for short lists).
+  const mentionPages = Math.max(1, Math.ceil(mentionCandidates.length / PICKER_PAGE_SIZE));
+  const mentionHint =
+    mentionPages > 1
+      ? `↑↓ navigate · ←→ page (${mentionPicker.page + 1}/${mentionPages}) · tab/enter insert · esc close`
+      : '↑↓ navigate · tab/enter insert · esc close';
 
   // /cd directory completion (mirrors the @-mention popup): the query comes
   // from the input line, candidates load one readdir level below the typed
   // prefix (re-queried when the prefix changes — the fragment filters live).
-  const [dirCursor, setDirCursor] = useState(0);
+  // Same pagination as the @-mention popup: no cap, flip with ←/→.
+  const [dirPicker, setDirPicker] = useState<PickerState>({ cursor: 0, page: 0 });
   const [dirDismissed, setDirDismissed] = useState(false);
   const [dirList, setDirList] = useState<{ prefix: string; names: string[] } | null>(null);
   const cdArg = phase === 'idle' && !busy ? cdArgQuery(input) : null;
   const cdDirPrefix = cdArg?.dirPrefix ?? null;
   const dirCandidates =
-    cdArg && dirList?.prefix === cdArg.dirPrefix ? filterDirNames(dirList.names, cdArg.frag).slice(0, 8) : [];
+    cdArg && dirList?.prefix === cdArg.dirPrefix ? filterDirNames(dirList.names, cdArg.frag) : [];
   const dirActive = cdArg !== null && !dirDismissed && dirCandidates.length > 0;
+  const dirPages = Math.max(1, Math.ceil(dirCandidates.length / PICKER_PAGE_SIZE));
+  const dirHint =
+    dirPages > 1
+      ? `↑↓ navigate · ←→ page (${dirPicker.page + 1}/${dirPages}) · tab/enter complete · esc close`
+      : '↑↓ navigate · tab/enter complete · esc close';
 
   useEffect(() => {
     if (cdArg === null) setDirDismissed(false);
   }, [cdArg === null]);
   useEffect(() => {
-    setDirCursor(0);
+    setDirPicker({ cursor: 0, page: 0 });
   }, [cdDirPrefix, cdArg?.frag]);
   useEffect(() => {
     if (cdDirPrefix === null) return;
@@ -2806,35 +2827,54 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     }
 
     // @-mention popup navigation and completion (takes precedence over
-    // history navigation, tab completion and submission).
+    // history navigation, tab completion and submission). ↑↓ cross pages;
+    // ←/→ flip pages (list-window pagination — candidates no longer cap
+    // at the first page).
     if (phase === 'idle' && mentionActive && mentionCandidates.length > 0) {
       if (key.upArrow) {
-        setMentionCursor(prev => (prev - 1 + mentionCandidates.length) % mentionCandidates.length);
+        setMentionPicker(prev => moveCursor(prev, -1, mentionCandidates.length, PICKER_PAGE_SIZE));
         return;
       }
       if (key.downArrow) {
-        setMentionCursor(prev => (prev + 1) % mentionCandidates.length);
+        setMentionPicker(prev => moveCursor(prev, 1, mentionCandidates.length, PICKER_PAGE_SIZE));
+        return;
+      }
+      if (key.leftArrow) {
+        setMentionPicker(prev => flipPage(prev, -1, mentionCandidates.length, PICKER_PAGE_SIZE));
+        return;
+      }
+      if (key.rightArrow) {
+        setMentionPicker(prev => flipPage(prev, 1, mentionCandidates.length, PICKER_PAGE_SIZE));
         return;
       }
       if (key.tab || key.return) {
-        commitInput(applyCompletion(inputRef.current, mentionCandidates[mentionCursor]));
+        commitInput(applyCompletion(inputRef.current, mentionCandidates[mentionPicker.cursor]!));
         return;
       }
     }
 
-    // /cd directory popup: ↑↓ navigate, Tab/Enter complete (takes precedence
-    // over history navigation and submission).
+    // /cd directory popup: ↑↓ navigate (cross-page), ←/→ flip pages,
+    // Tab/Enter complete (takes precedence over history navigation and
+    // submission).
     if (phase === 'idle' && dirActive) {
       if (key.upArrow) {
-        setDirCursor(prev => (prev - 1 + dirCandidates.length) % dirCandidates.length);
+        setDirPicker(prev => moveCursor(prev, -1, dirCandidates.length, PICKER_PAGE_SIZE));
         return;
       }
       if (key.downArrow) {
-        setDirCursor(prev => (prev + 1) % dirCandidates.length);
+        setDirPicker(prev => moveCursor(prev, 1, dirCandidates.length, PICKER_PAGE_SIZE));
+        return;
+      }
+      if (key.leftArrow) {
+        setDirPicker(prev => flipPage(prev, -1, dirCandidates.length, PICKER_PAGE_SIZE));
+        return;
+      }
+      if (key.rightArrow) {
+        setDirPicker(prev => flipPage(prev, 1, dirCandidates.length, PICKER_PAGE_SIZE));
         return;
       }
       if (key.tab || key.return) {
-        commitInput(applyDirCompletion(inputRef.current, cdArg?.frag ?? '', dirCandidates[dirCursor]!));
+        commitInput(applyDirCompletion(inputRef.current, cdArg?.frag ?? '', dirCandidates[dirPicker.cursor]!));
         return;
       }
     }
@@ -3452,15 +3492,15 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             <Text color="gray" dimColor>no files match “{mention}”</Text>
           ) : (
             <>
-              {mentionCandidates.map((file, i) => (
-                <Box key={file}>
-                  <Text color={i === mentionCursor ? 'cyan' : 'gray'}>
-                    {i === mentionCursor ? '❯ ' : '  '}
-                    {file}
+              {pageSlice(mentionCandidates, mentionPicker, PICKER_PAGE_SIZE).map(({ item, index }) => (
+                <Box key={item}>
+                  <Text color={index === mentionPicker.cursor ? 'cyan' : 'gray'}>
+                    {index === mentionPicker.cursor ? '❯ ' : '  '}
+                    {item}
                   </Text>
                 </Box>
               ))}
-              <Text color="gray" dimColor>↑↓ navigate · tab/enter insert · esc close</Text>
+              <Text color="gray" dimColor>{mentionHint}</Text>
             </>
           )}
         </Box>
@@ -3468,15 +3508,15 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
       {phase === 'idle' && !busy && dirActive && (
         <Box flexDirection="column" marginLeft={2}>
-          {dirCandidates.map((name, i) => (
-            <Box key={name}>
-              <Text color={i === dirCursor ? 'cyan' : 'gray'}>
-                {i === dirCursor ? '❯ ' : '  '}
-                {name}
+          {pageSlice(dirCandidates, dirPicker, PICKER_PAGE_SIZE).map(({ item, index }) => (
+            <Box key={item}>
+              <Text color={index === dirPicker.cursor ? 'cyan' : 'gray'}>
+                {index === dirPicker.cursor ? '❯ ' : '  '}
+                {item}
               </Text>
             </Box>
           ))}
-          <Text color="gray" dimColor>↑↓ navigate · tab/enter complete · esc close</Text>
+          <Text color="gray" dimColor>{dirHint}</Text>
         </Box>
       )}
 
