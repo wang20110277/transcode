@@ -555,15 +555,10 @@ export function envModelLabel(): string | undefined {
 export function createModel(spec?: string): TransProvider {
   const resolved = resolveModel(spec);
   // Keys entered in the REPL (`models` flow) take precedence over the
-  // environment, so switching models in the session actually works.
-  const apiKey = lookupApiKey(resolved.id);
-
-  if (!apiKey) {
-    throw new Error(
-      `Missing API key for ${resolved.name} (${resolved.id}). ` +
-        `Set ${resolved.envKey} in the environment.`,
-    );
-  }
+  // environment, so switching models in the session actually works. The
+  // key may be empty — local deployments (Ollama/vLLM/LM Studio) have
+  // none; buildChatModel substitutes a client-side placeholder.
+  const apiKey = lookupApiKey(resolved.id) ?? '';
 
   const baseUrl = baseUrlFor(resolved);
   const model = buildChatModel(resolved, apiKey, baseUrl, maxTokens());
@@ -581,19 +576,25 @@ export function createModel(spec?: string): TransProvider {
   };
 }
 
+/** Placeholder fed to client constructors when no key exists: the LangChain
+ * clients reject an empty key at construction, while local no-auth endpoints
+ * ignore the Authorization header it produces. Never persisted or shown. */
+const NO_KEY = 'no-key';
+
 function buildChatModel(
   resolved: ResolvedModel,
   apiKey: string,
   baseUrl: string | undefined,
   tokens: number | undefined,
 ): BaseChatModel {
+  const effectiveKey = apiKey || NO_KEY;
   if (resolved.provider === 'anthropic') {
     // Only use bearer auth when there is no explicit ANTHROPIC_API_KEY, so a
     // real Anthropic endpoint never receives both x-api-key and Authorization.
     const authToken = process.env.ANTHROPIC_API_KEY?.trim() ? '' : anthropicAuthToken();
     return new ChatAnthropic({
       modelName: resolved.model,
-      anthropicApiKey: apiKey,
+      anthropicApiKey: effectiveKey,
       ...(baseUrl ? { anthropicApiUrl: baseUrl } : {}),
       ...(authToken ? { clientOptions: { authToken } } : {}),
       temperature: 0,
@@ -612,7 +613,7 @@ function buildChatModel(
   }
   return new ChatOpenAI({
     modelName: resolved.model,
-    apiKey: apiKey,
+    apiKey: effectiveKey,
     temperature: 0,
     // undefined = 不设上限(思考模型的 reasoning 计入 max_tokens,固定
     // 8192 会在长思考轮把正文截没 → 空响应)。TRANSCODE_MAX_TOKENS 可显式限制。
@@ -654,10 +655,10 @@ export async function verifyModel(
   const resolved = staged
     ? { ...resolveModel(spec), baseUrl: staged.baseUrl, model: staged.model }
     : resolveModel(spec);
-  const apiKey = apiKeyOverride?.trim() || lookupApiKey(resolved.id);
-  if (!apiKey) {
-    return { ok: false, message: `缺少 API key（${resolved.envKey}），请先输入。` };
-  }
+  // An empty key is allowed — local no-auth endpoints verify fine without
+  // one; an endpoint that demands auth answers 401 and the failure path
+  // guides the user back to the key prompt.
+  const apiKey = apiKeyOverride?.trim() || lookupApiKey(resolved.id) || '';
 
   let baseUrl = baseUrlFor(resolved);
   // A custom gateway can be saved with a root address (the

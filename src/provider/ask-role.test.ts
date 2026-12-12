@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { askRole, clearRegisteredApiKeys, setCustomModel, setRouting } from './provider.js';
+import { askRole, clearRegisteredApiKeys, createModel, setCustomModel, setRouting, verifyModel } from './provider.js';
 
 /** askRole against a local stub gateway (same harness shape as the
  * custom-gateway tests): what matters here is the onUsage payload, in
@@ -63,5 +63,20 @@ describe('askRole onUsage 载荷', () => {
     expect(payloads).toHaveLength(1);
     expect(typeof payloads[0]!.ms).toBe('number');
     expect(payloads[0]!.ms).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('无 key 不拦(本地部署)', () => {
+  test('verifyModel:无 key 也能 ping 通不鉴权的本地端点', async () => {
+    delete process.env.TRANSCODE_API_KEY; // 脚手架设的 env key 会遮住"缺 key"路径
+    const root = startGateway();
+    const result = await verifyModel('custom', '', { baseUrl: `${root}/v1`, model: 'qwen3.6-35b-fp8' });
+    expect(result.ok).toBe(true);
+  });
+
+  test('createModel:无 key 不 throw,客户端可构造', () => {
+    delete process.env.TRANSCODE_API_KEY;
+    setCustomModel({ baseUrl: 'http://127.0.0.1:1/v1', model: 'local-model' });
+    expect(() => createModel('custom')).not.toThrow();
   });
 });
