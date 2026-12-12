@@ -375,12 +375,13 @@ export async function compactMessages(
   model: BaseChatModel,
   messages: BaseMessage[],
   systemPrompt: string,
-): Promise<{ messages: BaseMessage[]; usage?: { input?: number; output?: number } }> {
+): Promise<{ messages: BaseMessage[]; usage?: { input?: number; output?: number; ms: number } }> {
   const nonSystem = messages.filter((message) => message.getType() !== 'system');
   const transcript = nonSystem
     .map((message) => `${message.getType()}: ${textFromContent(message.content)}`)
     .join('\n')
     .slice(0, 150_000);
+  const startMs = Date.now();
   const response = await model.invoke(
     'Summarize this agent conversation so work can continue after compaction. ' +
       'Include: the user task, key decisions, files read/modified, current state, next steps. ' +
@@ -393,6 +394,7 @@ export async function compactMessages(
       ? {
           ...(typeof meta.input_tokens === 'number' ? { input: meta.input_tokens } : {}),
           ...(typeof meta.output_tokens === 'number' ? { output: meta.output_tokens } : {}),
+          ms: Date.now() - startMs,
         }
       : undefined;
   const summary = textFromContent((response as { content: unknown }).content);

@@ -965,7 +965,10 @@ describe('compactMessages usage 透出', () => {
     };
     const messages = [new HumanMessage('a'), new AIMessage('b'), new HumanMessage('c'), new AIMessage('d')];
     const out = await compactMessages(withUsage as never, messages, 'sys');
-    expect(out.usage).toEqual({ input: 9, output: 4 });
+    expect(out.usage?.input).toBe(9);
+    expect(out.usage?.output).toBe(4);
+    expect(typeof out.usage?.ms).toBe('number');
+    expect((out.usage?.ms ?? -1)).toBeGreaterThanOrEqual(0);
     const without = { invoke: async () => ({ content: 'summary' }) };
     const out2 = await compactMessages(without as never, messages, 'sys');
     expect(out2.usage).toBeUndefined();
