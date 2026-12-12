@@ -741,6 +741,9 @@ const keyStore = new Map<string, string>(
 
 /** Register an API key for a registry model and persist it to disk. */
 export function registerApiKey(id: string, apiKey: string): void {
+  // Empty = the user chose to run keyless (local deployment): persisting an
+  // empty string would shadow the env-var fallback with a blank key.
+  if (!apiKey.trim()) return;
   keyStore.set(id, apiKey);
   const cfg = loadConfig();
   cfg.apiKeys = { ...(cfg.apiKeys ?? {}), [id]: apiKey };

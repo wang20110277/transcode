@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { askRole, clearRegisteredApiKeys, createModel, setCustomModel, setRouting, verifyModel } from './provider.js';
+import { askRole, clearRegisteredApiKeys, createModel, registerApiKey, setCustomModel, setRouting, verifyModel } from './provider.js';
+import { loadConfig } from '../config.js';
 
 /** askRole against a local stub gateway (same harness shape as the
  * custom-gateway tests): what matters here is the onUsage payload, in
@@ -78,5 +79,10 @@ describe('无 key 不拦(本地部署)', () => {
     delete process.env.TRANSCODE_API_KEY;
     setCustomModel({ baseUrl: 'http://127.0.0.1:1/v1', model: 'local-model' });
     expect(() => createModel('custom')).not.toThrow();
+  });
+
+  test('registerApiKey:空串跳过落盘,不遮蔽 env 回退', () => {
+    registerApiKey('custom', '');
+    expect(loadConfig().apiKeys?.custom).toBeUndefined();
   });
 });
