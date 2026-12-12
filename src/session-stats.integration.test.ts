@@ -161,8 +161,13 @@ describe('session stats at the REPL seam', () => {
     // One round = one runAgentLoop call; /exit runs no loop.
     expect(stats.rounds).toBe(1);
     expect(stats.coverage).toBe('full');
-    // The mock model reports no usage_metadata, so every token counter is 0.
-    expect(stats.tokens).toEqual({ input: 0, output: 0, cacheRead: 0, unknownCalls: 0 });
+    // The mock model reports no usage_metadata, so every token counter is 0;
+    // streamMs is a real measured duration (present but nondeterministic).
+    expect(stats.tokens.input).toBe(0);
+    expect(stats.tokens.output).toBe(0);
+    expect(stats.tokens.cacheRead).toBe(0);
+    expect(stats.tokens.unknownCalls).toBe(0);
+    expect(stats.tokens.streamMs).toBeGreaterThanOrEqual(0);
     expect(stats.models).toEqual({});
     // The mock bash branch's toolCall event; the object is the first two
     // words of the command ("echo mock-tool-ok").

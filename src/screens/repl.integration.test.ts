@@ -453,6 +453,8 @@ describe('generating 心跳(REPL.tsx:2849)', () => {
       // 存根模型无 usage_metadata → 诚实缺数的 Σ ?;耗时与完成时刻必须随行
       // 落地,秒数与分钟两形态都接受(慢机下轮次可能跨过 60s)。
       expect(frame).toMatch(/Σ \? tokens · 耗时 \d+(s|m \d+s) · 完成 \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
+      // Σ ? 行不得出现 tok/s(诚实缺数)
+      expect(frame.includes('tok/s')).toBe(false);
     } finally {
       instance.unmount();
       rmSync('/tmp/transcode-repl-it-elapsed-config.json', { force: true });

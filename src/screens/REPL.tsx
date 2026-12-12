@@ -1414,7 +1414,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
         // Round-tail token line: sum the round's usage events. Calls where the
         // gateway supplied no numbers count as unknown (honest-missing Σ ?).
-        const { input: inSum, output: outSum, unknownCalls: unknown } = usageTotals(result.events);
+        const { input: inSum, output: outSum, unknownCalls: unknown, streamMs } = usageTotals(result.events);
         const usageCount = result.events.filter((e) => e.type === 'usage').length;
         const turnEndedAt = Date.now();
         const line = tokenLine(
@@ -1424,6 +1424,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           usageCount,
           Math.floor((turnEndedAt - turnStartedAt) / 1000),
           turnEndedAt,
+          streamMs,
         );
         if (line) streamAppend(`\n${line}`);
         const conversation = conversationRef.current;
