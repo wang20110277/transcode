@@ -14,7 +14,15 @@ describe('usageTotals', () => {
       ev({ type: 'usage', model: 'm', inputTokens: 10, outputTokens: 2, cacheReadTokens: 5 }),
       ev({ type: 'usage', model: 'm' }),
       ev({ type: 'toolCall', name: 'bash', error: false, durationMs: 1 }),
-    ])).toEqual({ input: 10, output: 2, cacheRead: 5, unknownCalls: 1 });
+    ])).toEqual({ input: 10, output: 2, cacheRead: 5, unknownCalls: 1, streamMs: 0 });
+  });
+
+  test('streamMs 求和,缺省计 0', () => {
+    expect(usageTotals([
+      ev({ type: 'usage', model: 'a', inputTokens: 10, outputTokens: 2, streamMs: 1500 }),
+      ev({ type: 'usage', model: 'a', inputTokens: 5 }),
+      ev({ type: 'usage', model: 'a' }),
+    ])).toEqual({ input: 15, output: 2, cacheRead: 0, unknownCalls: 1, streamMs: 1500 });
   });
 });
 
@@ -128,7 +136,7 @@ describe('executeRun(mock 路径,真落盘)', () => {
       fs.readFileSync(path.join(process.env.TRANSCODE_STATS_DIR!, projectSlugDir(runCwd), `${result.sessionId}.json`), 'utf8'),
     );
     expect(stats.rounds).toBe(1);
-    expect(result.usage).toEqual({ input: 0, output: 0, cacheRead: 0, unknownCalls: 0 });
+    expect(result.usage).toEqual({ input: 0, output: 0, cacheRead: 0, unknownCalls: 0, streamMs: 0 });
   });
 
   test('mock 工具轮(MOCK_TOOL_BASH,echo 属只读,readonly 放行):toolCalls 入账', async () => {

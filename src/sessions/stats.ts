@@ -14,6 +14,10 @@ export type SessionEvent =
       inputTokens?: number;
       outputTokens?: number;
       cacheReadTokens?: number;
+      /** Model-call duration (main stream / compaction / image transcription);
+       * absent on old sessions or untimed calls — the tok/s rate stays
+       * honestly missing rather than guessing. */
+      streamMs?: number;
       ts: number;
     }
   | {
@@ -49,7 +53,7 @@ export interface SessionStats {
   durationMs: number;
   rounds: number;
   coverage: 'full' | 'partial';
-  tokens: { input: number; output: number; cacheRead: number; unknownCalls: number };
+  tokens: { input: number; output: number; cacheRead: number; unknownCalls: number; streamMs?: number };
   /** Per-model call counts AND tokens (v1 files carry counts only — coerceStats upgrades). */
   models: Record<string, { count: number; input: number; output: number; cacheRead: number }>;
   tools: Record<string, { count: number; errors: number; objects: string[] }>;
@@ -158,15 +162,16 @@ export function classifyToolObject(name: string, input: Record<string, unknown>)
 
 /** Usage totals over events; the same accounting foldRecord applies to tokens. */
 export function usageTotals(events: SessionEvent[]): {
-  input: number; output: number; cacheRead: number; unknownCalls: number;
+  input: number; output: number; cacheRead: number; unknownCalls: number; streamMs: number;
 } {
-  const totals = { input: 0, output: 0, cacheRead: 0, unknownCalls: 0 };
+  const totals = { input: 0, output: 0, cacheRead: 0, unknownCalls: 0, streamMs: 0 };
   for (const event of events) {
     if (event.type !== 'usage') continue;
     if (event.inputTokens === undefined && event.outputTokens === undefined) totals.unknownCalls += 1;
     totals.input += event.inputTokens ?? 0;
     totals.output += event.outputTokens ?? 0;
     totals.cacheRead += event.cacheReadTokens ?? 0;
+    totals.streamMs += event.streamMs ?? 0;
   }
   return totals;
 }

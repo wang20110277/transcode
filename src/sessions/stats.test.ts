@@ -60,7 +60,7 @@ describe('foldRecord', () => {
     const stats = foldRecord(record({ events }));
     expect(stats.rounds).toBe(2);
     expect(stats.coverage).toBe('full');
-    expect(stats.tokens).toEqual({ input: 150, output: 15, cacheRead: 30, unknownCalls: 1 });
+    expect(stats.tokens).toEqual({ input: 150, output: 15, cacheRead: 30, unknownCalls: 1, streamMs: 0 });
     expect(stats.models).toEqual({
       glm: { count: 2, input: 150, output: 15, cacheRead: 30 },
       deepseek: { count: 1, input: 0, output: 0, cacheRead: 0 },
