@@ -1152,8 +1152,9 @@ export async function askRole(
   prompt: string,
   images?: Array<{ data: string; mediaType: string }>,
   opts?: {
-    /** Fires with the routed profile spec and the call's usage, when the gateway reported it. */
-    onUsage?: (usage: { model: string; input?: number; output?: number }) => void;
+    /** Fires with the routed profile spec, the call's usage (when the gateway
+     * reported it) and the call's duration ms. */
+    onUsage?: (usage: { model: string; input?: number; output?: number; ms: number }) => void;
   },
 ): Promise<string> {
   const routing = getRouting();
@@ -1174,6 +1175,7 @@ export async function askRole(
       ] as unknown as string)
     : prompt;
 
+  const startMs = Date.now();
   const response = (await Promise.race([
     provider.model.invoke(content),
     new Promise<never>((_, reject) =>
@@ -1182,7 +1184,7 @@ export async function askRole(
   ])) as { content: unknown; usage_metadata?: { input_tokens?: unknown; output_tokens?: unknown } };
 
   const usage = extractUsage(response);
-  if (usage) opts?.onUsage?.({ model: profile, ...usage });
+  if (usage) opts?.onUsage?.({ model: profile, ...usage, ms: Date.now() - startMs });
 
   if (typeof response.content === 'string') return response.content;
   if (Array.isArray(response.content)) {
