@@ -228,10 +228,12 @@ describe('Minor 清账 E 组', () => {
     delete process.env.TRANSCODE_MOCK;
     const { writeFileSync: wf } = await import('node:fs');
     const configPath = path.join(sessionsDir, 'cfg.json');
-    wf(configPath, JSON.stringify({ profiles: { dead: { baseUrl: 'http://127.0.0.1:9/v1', model: 'x' } } }));
+    // 确定性构造期失败:custom 槽未配置任何地址(createModel 直 throw,
+    // 不走网络——缺 key 不再是失败路径,见"apikey 可空")。
+    wf(configPath, '{}');
     process.env.TRANSCODE_CONFIG_PATH = configPath;
     try {
-      const session = new AcpSession(fakeHost, workspace, 'dead');
+      const session = new AcpSession(fakeHost, workspace, 'custom');
       const result = await session.prompt({ sessionId: session.id, prompt: [{ type: 'text', text: 'hi' }] });
       expect(result.stopReason).toBe('refusal');
       expect(existsSync(recordFile(session))).toBe(false);

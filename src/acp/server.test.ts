@@ -363,18 +363,14 @@ describe('审查修复:易用性补丁', () => {
   });
 
   test('prompt 的运行性失败写 error: 行(provider 错误)', async () => {
-    delete process.env.TRANSCODE_MOCK; // 需要 createModel/网络路径真跑
-    // 确定性失败:profile 指向必拒端口,连接即刻 ECONNREFUSED
+    delete process.env.TRANSCODE_MOCK; // 需要 createModel 路径真跑
+    // 确定性构造期失败:custom 槽未配置任何地址,createModel 直 throw
+    // (不走网络与 SDK 退避——缺 key 不再是失败路径,见"apikey 可空")。
     const configPath = path.join(sessionsDir, 'config.json');
-    writeFileSync(
-      configPath,
-      JSON.stringify({
-        profiles: { deadgw: { baseUrl: 'http://127.0.0.1:9/v1', model: 'x' } },
-      }),
-    );
+    writeFileSync(configPath, '{}');
     process.env.TRANSCODE_CONFIG_PATH = configPath;
     const server = makeServer();
-    const created = (await server.call('session/new', { cwd: workspaceA, model: 'deadgw' })).result as {
+    const created = (await server.call('session/new', { cwd: workspaceA, model: 'custom' })).result as {
       sessionId: string;
     };
     const writes: string[] = [];

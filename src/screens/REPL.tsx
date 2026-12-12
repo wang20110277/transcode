@@ -440,7 +440,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   const [customBaseDraft, setCustomBaseDraft] = useState('');
   const [customKeyDraft, setCustomKeyDraft] = useState('');
   // Key typed at the vendor step (first-time setup) before any model pick.
-  const [vendorKeyDraft, setVendorKeyDraft] = useState('');
+  const [vendorKeyDraft, setVendorKeyDraft] = useState<string | null>(null);
 
   const models = getAvailableModels();
   // Bun's scheduler can drop the render flush for updates issued from the
@@ -1600,7 +1600,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       setKeyHint(null);
       setCustomBaseDraft('');
       setCustomKeyDraft('');
-      setVendorKeyDraft('');
+      setVendorKeyDraft(null);
       setVendor(null);
       setPhase('idle');
       dragFlush();
@@ -1680,13 +1680,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   const handleApiKey = useCallback(
     async (value: string) => {
       // Key-first vendor setup: the key unlocks the live model list before
-      // any model is picked (first-time use — no saved key yet).
+      // any model is picked (first-time use — no saved key yet). An empty
+      // answer is allowed: keyless local setups fall back to the static
+      // vendor list (the live fetch just fails without auth).
       if (phase === 'vendor_apikey') {
         const apiKey = value.trim();
-        if (!apiKey) {
-          addHistory({ input: '••••••••', output: 'API key 不能为空。' });
-          return;
-        }
         const vendor = pendingModel!;
         setVendorKeyDraft(apiKey);
         setPhase('model_pick');
@@ -1709,13 +1707,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       }
 
       // Custom-gateway setup: collect the key, then pick the model from the
-      // gateway's live list instead of asking for a blind model name.
+      // gateway's live list instead of asking for a blind model name. An
+      // empty answer is fine — local no-auth gateways list models keyless.
       if (pendingSpec === null && pendingModel === null && customBaseDraft) {
-        const apiKey = value.trim() || lookupApiKey('custom');
-        if (!apiKey) {
-          addHistory({ input: '••••••••', output: 'API key 不能为空。' });
-          return;
-        }
+        const apiKey = value.trim() || lookupApiKey('custom') || '';
         // The address may be typed as the bare gateway root (the
         // ANTHROPIC_BASE_URL convention): resolve the path the gateway serves
         // and keep it — it is what gets saved for this gateway.
@@ -1738,12 +1733,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
       const spec = pendingSpec!;
       const savedKey = lookupApiKey(spec);
-      const apiKey = value.trim() || savedKey;
-
-      if (!apiKey) {
-        addHistory({ input: '••••••••', output: 'API key 不能为空。' });
-        return; // stay on the key prompt
-      }
+      // Empty answer + no saved key = keyless (local deployment): proceed
+      // with an empty key rather than blocking the prompt.
+      const apiKey = value.trim() || savedKey || '';
 
       await finalizeSelection(spec, pendingDisplayName, apiKey);
     },
@@ -2788,9 +2780,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             baseUrl: customBaseDraft,
             model: modelName,
           });
-        } else if (vendorKeyDraft) {
-          // Key-first flow: the key was just typed — verify without
-          // re-asking for it (applyModelSwitch persists it on success).
+        } else if (vendorKeyDraft !== null) {
+          // Key-first flow: the key was just answered (possibly empty —
+          // keyless local setups) — verify without re-asking for it
+          // (applyModelSwitch persists it on success).
           void finalizeSelection(
             vendorModelSpec(pendingModel!, modelName),
             `${pendingModel}/${modelName}`,
@@ -3109,9 +3102,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         : phase === 'custom_baseurl'
           ? 'baseurl> '
           : phase === 'model_apikey'
-            ? keyHint ? `apikey (回车沿用 ${keyHint})> ` : 'apikey> '
+            ? keyHint ? `apikey (回车沿用 ${keyHint})> ` : 'apikey (可留空)> '
             : phase === 'vendor_apikey'
-              ? 'apikey> '
+              ? 'apikey (可留空)> '
             : phase === 'model_context_custom'
               ? 'context tokens> '
             : phase === 'search_apikey'

@@ -190,6 +190,27 @@ describe('custom gateways in /models', () => {
     expect(resolveModel('qwen3.6-35b-fp8').baseUrl).toBe(`${root}/v1`);
   });
 
+  test('本地无鉴权网关:apikey 留空也能列出模型并保存切换', async () => {
+    const root = startGateway();
+    const instance = mount();
+    await settle();
+
+    await openCustomGateways(instance);
+    await press(instance, '\r'); // 新建
+    await submit(instance, root); // baseurl
+    await submit(instance, ''); // apikey 留空
+    await settle();
+
+    const frame = plain(instance.lastFrame() ?? '');
+    expect(frame).toContain('qwen3.6-35b-fp8'); // live 列表无 key 照常
+    expect(frame).not.toContain('API key 不能为空');
+
+    await press(instance, '\r'); // 选中 → 连通检查 → 预算
+    await settle();
+    await press(instance, '\r'); // 默认预算 → 切换生效
+    expect(resolveModel('qwen3.6-35b-fp8').baseUrl).toBe(`${root}/v1`);
+  });
+
   test('a saved gateway is listed with its address instead of jumping straight to the key prompt', async () => {
     setCustomModel({ baseUrl: 'http://10.162.5.19:3000/v1', model: 'qwen3.6-35b-fp8' }); // saved by an older version
     const instance = mount();

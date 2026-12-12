@@ -16,6 +16,12 @@ describe('resolveSubmitInput', () => {
     expect(resolveSubmitInput('model_pick', '')).toBeNull();
   });
 
+  test('vendor_apikey 空提交放行(留空=无 key 继续)', () => {
+    // 本地部署无 key:厂商 key 步的空回车必须到达 handler,而不是 no-op。
+    expect(resolveSubmitInput('vendor_apikey', '')).toBe('');
+    expect(resolveSubmitInput('vendor_apikey', '  ')).toBe('');
+  });
+
   test('non-empty input is trimmed and passed through', () => {
     expect(resolveSubmitInput('model_apikey', '  sk-abc  ')).toBe('sk-abc');
     expect(resolveSubmitInput('idle', 'hello')).toBe('hello');
