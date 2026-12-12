@@ -517,6 +517,7 @@ async function runAgentLoopInner(
             model: options.modelSpec ?? modelIdOf(options.model),
             ...(compacted.usage.input !== undefined ? { inputTokens: compacted.usage.input } : {}),
             ...(compacted.usage.output !== undefined ? { outputTokens: compacted.usage.output } : {}),
+            streamMs: compacted.usage.ms,
             ts: Date.now(),
           });
         }
@@ -541,6 +542,10 @@ async function runAgentLoopInner(
       partials.clear();
       finalChunk = undefined;
       text = '';
+      // Per-attempt timer (reset every retry): only the consumed attempt's
+      // duration reaches the usage event — a dead attempt's time is discarded
+      // together with its tokens, keeping the tok/s basis symmetric.
+      const attemptStartMs = Date.now();
       try {
         const stream = await runnable.stream(messages, {
           signal: options.signal,
@@ -571,6 +576,7 @@ async function runAgentLoopInner(
           ...(usage && typeof usage.input_token_details?.cache_read === 'number'
             ? { cacheReadTokens: usage.input_token_details.cache_read }
             : {}),
+          streamMs: Date.now() - attemptStartMs,
           ts: Date.now(),
         });
         // onEvent carries live progress (ping): only emit when the gateway
@@ -806,6 +812,7 @@ async function runAgentLoopInner(
                         model: usage.model,
                         ...(usage.input !== undefined ? { inputTokens: usage.input } : {}),
                         ...(usage.output !== undefined ? { outputTokens: usage.output } : {}),
+                        streamMs: usage.ms,
                         ts: Date.now(),
                       });
                     },

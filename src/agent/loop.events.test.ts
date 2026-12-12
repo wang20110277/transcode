@@ -55,18 +55,22 @@ describe('runAgentLoop events', () => {
       { content: '', usage_metadata: { input_tokens: 11, output_tokens: 3, total_tokens: 14 } },
     ]);
     expect(result.stopReason).toBe('end_turn');
-    const usage = result.events.find((e) => e.type === 'usage') as { model: string; inputTokens?: number };
+    const usage = result.events.find((e) => e.type === 'usage') as { model: string; inputTokens?: number; streamMs?: number };
     expect(usage.model).toBe('glm-test');
     expect(usage.inputTokens).toBe(11);
+    expect(typeof usage.streamMs).toBe('number');
+    expect(usage.streamMs!).toBeGreaterThanOrEqual(0);
     expect(result.events.filter((e) => e.type === 'roundEnd')).toHaveLength(1);
     expect(result.events.some((e) => e.type === 'toolCall')).toBe(false);
   });
 
   it('网关没给 usage_metadata:usage 事件仍在,token 字段缺省(unknown)', async () => {
     const result = await run([{ content: 'hi' }]);
-    const usage = result.events.find((e) => e.type === 'usage') as { inputTokens?: number };
+    const usage = result.events.find((e) => e.type === 'usage') as { inputTokens?: number; streamMs?: number };
     expect(usage).toBeDefined();
     expect(usage.inputTokens).toBeUndefined();
+    // 事件仍须带计时(unknown 只关乎 token 字段)
+    expect(usage.streamMs!).toBeGreaterThanOrEqual(0);
   });
 
   it('工具回合:toolCall 事件带归类对象与 error 标记', async () => {
