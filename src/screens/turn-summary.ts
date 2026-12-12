@@ -38,6 +38,11 @@ export function formatTokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 }
 
+/** tok/s 显示:≥10 取整,<10 留一位小数。 */
+function formatRate(tokensPerSecond: number): string {
+  return tokensPerSecond >= 10 ? String(Math.round(tokensPerSecond)) : tokensPerSecond.toFixed(1);
+}
+
 /**
  * Local clock stamp for the round tail: 完成 YYYY-MM-DD HH:mm:ss. Local
  * time (the human reading the transcript thinks in local time); full date
@@ -58,6 +63,9 @@ export function formatClock(epochMs: number): string {
  * elapsedSeconds the turn's wall clock rides along (耗时, carried into
  * minutes/hours/days by formatElapsed — same format as the live heartbeat);
  * completedAt stamps when the turn landed (完成 YYYY-MM-DD HH:mm:ss).
+ * streamMs is the round's model-stream time (out ÷ streamMs → tok/s, the
+ * generation speed tools/permission waits don't dilute); absent when no
+ * call was timed or output is zero — honest-missing, like Σ ?.
  */
 export function tokenLine(
   inputTokens: number,
@@ -66,13 +74,18 @@ export function tokenLine(
   totalUsageCalls: number,
   elapsedSeconds?: number,
   completedAt?: number,
+  streamMs?: number,
 ): string {
   if (totalUsageCalls === 0) return '';
+  const rate =
+    outputTokens > 0 && streamMs !== undefined && streamMs > 0
+      ? ` · ${formatRate(outputTokens / (streamMs / 1000))} tok/s`
+      : '';
   const tail =
     (elapsedSeconds === undefined ? '' : ` · 耗时 ${formatElapsed(elapsedSeconds)}`) +
     (completedAt === undefined ? '' : ` · 完成 ${formatClock(completedAt)}`);
   if (inputTokens === 0 && outputTokens === 0 && unknownCalls > 0) return `Σ ? tokens${tail}`;
-  return `Σ in ${formatTokens(inputTokens)} · out ${formatTokens(outputTokens)} tokens${tail}`;
+  return `Σ in ${formatTokens(inputTokens)} · out ${formatTokens(outputTokens)} tokens${rate}${tail}`;
 }
 
 /**

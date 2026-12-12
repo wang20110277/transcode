@@ -87,6 +87,25 @@ describe('token usage line', () => {
     );
     expect(tokenLine(0, 0, 2, 2, undefined, at)).toBe('Σ ? tokens · 完成 2026-12-08 14:32:05');
   });
+
+  test('tokenLine: streamMs 有值 → tokens 后插 tok/s 段,再接耗时/完成', () => {
+    expect(tokenLine(12000, 456, 0, 3, 45, undefined, 8000))
+      .toBe('Σ in 12.0k · out 456 tokens · 57 tok/s · 耗时 45s');
+    // 完成时刻断言用时区无关的形状(本地时区不定)
+    const withStamp = tokenLine(12000, 456, 0, 3, 184, 1700000000000, 8000);
+    expect(withStamp).toContain('Σ in 12.0k · out 456 tokens · 57 tok/s · 耗时 3m 4s · 完成 ');
+    expect(withStamp).toMatch(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    // <10 tok/s 留一位小数(45/12=3.75 → 3.8)
+    expect(tokenLine(500, 45, 0, 2, 12, undefined, 12000))
+      .toBe('Σ in 500 · out 45 tokens · 3.8 tok/s · 耗时 12s');
+  });
+
+  test('tokenLine: tok/s 诚实缺数 — streamMs 缺省/为 0/out 为 0/Σ ? 行', () => {
+    expect(tokenLine(12000, 456, 0, 3, 45)).toBe('Σ in 12.0k · out 456 tokens · 耗时 45s');
+    expect(tokenLine(12000, 456, 0, 3, 45, undefined, 0)).toBe('Σ in 12.0k · out 456 tokens · 耗时 45s');
+    expect(tokenLine(500, 0, 1, 2, 45, undefined, 8000)).toBe('Σ in 500 · out 0 tokens · 耗时 45s');
+    expect(tokenLine(0, 0, 2, 2, 45, undefined, 8000)).toBe('Σ ? tokens · 耗时 45s');
+  });
 });
 
 
