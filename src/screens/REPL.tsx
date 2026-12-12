@@ -1651,6 +1651,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         input: '••••••••',
         output: `✗ 连通失败：${result.message}\n请重新输入 key（Esc 返回模型列表）`,
       });
+      // The re-key prompt reads pendingSpec/pendingDisplayName — restore
+      // them for flows that reach finalizeSelection without beginKeyStep
+      // (vendor key-first/keyless picks), or the prompt crashes on null.
+      setPendingSpec(spec);
+      setPendingDisplayName(displayName);
       setPhase('model_apikey');
       commitInput('');
       dragFlush();
@@ -2560,7 +2565,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         setPickOptions(vendorModels(selected.id));
         setPickCursor(0);
         setPickLive(false);
-        setVendorKeyDraft('');
+        // null = not answered yet (an empty string would read as "answered
+        // keyless" and skip the key prompt for saved-key vendors).
+        setVendorKeyDraft(null);
         // Key-first: without a saved key the live /models call would 401,
         // so ask for the key up front and fetch the real list with it.
         if (!lookupApiKey(selected.id)) {

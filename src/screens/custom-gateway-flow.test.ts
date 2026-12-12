@@ -166,6 +166,14 @@ async function openCustomGateways(instance: Instance): Promise<void> {
   await press(instance, '\r');
 }
 
+/** /models → navigate Down to a registry vendor row → Enter (key-first/model flow). */
+async function pickVendor(instance: Instance, id: string): Promise<void> {
+  const { getAvailableModels } = await import('../provider/provider.js');
+  const idx = getAvailableModels().findIndex((m) => m.id === id);
+  for (let i = 0; i < idx; i++) await press(instance, '\x1b[B');
+  await press(instance, '\r');
+}
+
 describe('custom gateways in /models', () => {
   test('a gateway typed with a root address lists its live models and is saved with the versioned path', async () => {
     const root = startGateway();
@@ -210,6 +218,44 @@ describe('custom gateways in /models', () => {
     await press(instance, '\r'); // 默认预算 → 切换生效
     expect(resolveModel('qwen3.6-35b-fp8').baseUrl).toBe(`${root}/v1`);
   });
+
+  test('厂商已存 key:选模型后仍走 key 提示(回车沿用,不被空草稿毒化)', async () => {
+    registerApiKey('gpt', 'sk-saved-123456');
+    process.env.OPENAI_BASE_URL = 'http://127.0.0.1:1/v1'; // 死端口:verify 必败且快
+    const instance = mount();
+    await settle();
+
+    await submit(instance, '/models');
+    await pickVendor(instance, 'gpt'); // 已存 key → 直进模型选择
+    await settle(300);
+    await press(instance, '\r'); // 选第一个模型 → 应进 key 提示(beginKeyStep)
+
+    await settle(6000); // 毒化路径下 verify 需数秒才败;正确路径提示即刻
+    const frame = plain(instance.lastFrame() ?? '');
+    expect(frame).toContain('回车沿用'); // 已存 key 的沿用提示必须可见
+  }, 20_000);
+
+  test('厂商留空无 key:verify 失败后重输 key 不崩,重试照常', async () => {
+    process.env.OPENAI_BASE_URL = 'http://127.0.0.1:1/v1'; // 死端口:两轮 verify 都必败
+    const instance = mount();
+    await settle();
+
+    await submit(instance, '/models');
+    await pickVendor(instance, 'gpt'); // 无存 key → 先问 key
+    await settle(300);
+    await submit(instance, ''); // 留空 = 无 key 继续
+    await settle(500);
+    await press(instance, '\r'); // 选第一个模型 → finalize('') → verify 必败
+
+    await settle(6000);
+    const failed = plain(instance.lastFrame() ?? '');
+    expect(failed).toContain('请重新输入 key'); // 失败引导可见(而非崩溃/冻结)
+
+    await submit(instance, 'sk-second-attempt'); // 重输 key → 应再次走 verify
+    await settle(6000);
+    const frame = plain(instance.lastFrame() ?? '');
+    expect((frame.match(/连通失败/g) ?? []).length).toBeGreaterThanOrEqual(2); // 第二次 verify 真跑了
+  }, 20_000);
 
   test('a saved gateway is listed with its address instead of jumping straight to the key prompt', async () => {
     setCustomModel({ baseUrl: 'http://10.162.5.19:3000/v1', model: 'qwen3.6-35b-fp8' }); // saved by an older version
