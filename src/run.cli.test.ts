@@ -149,3 +149,21 @@ describe('清账 #85:run catch 路径错误铃', () => {
     expect(proc.stdout).not.toContain('[mock]');        // catch 路径不产正文
   }, 30000);
 });
+
+describe('清账 #99(审查 Important):run 小结辅助调用 best-effort', () => {
+  test('voice 开 + --model custom 未配置:小结 createModel 抛不得改判成功 run', () => {
+    // 触发面:executeRun 在 mock/注入模型路径下不自建 provider,而成功路
+    // 的语音小结块调 createModel(result.model);--model custom 且未配置
+    // 网关时它抛错。全局约束:播报 best-effort,绝不影响 run 主流程——
+    // 已成功的 run 不得被追溯改判(不补失败铃、exit 不翻 1、JSON 不双行)。
+    const proc = spawnRun(['run', '你好', '--format', 'json', '--model', 'custom'], {
+      notifications: { minSeconds: 0, voice: { enabled: true } },
+    });
+    expect(proc.status).toBe(0);
+    expect(proc.stderr).not.toContain('run 失败');      // 不补第二次(错误)铃
+    expect(proc.stderr).not.toContain('error:');        // 不落 catch 的 error: 行
+    const parsed = JSON.parse(proc.stdout) as { ok: boolean; reply: string };
+    expect(parsed.ok).toBe(true);                        // 单一 JSON 行,可解析
+    expect(parsed.reply).toBe('[mock] 你好');
+  }, 30000);
+});

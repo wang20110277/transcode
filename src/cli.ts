@@ -175,11 +175,18 @@ export async function runCli(argv: string[]): Promise<void> {
       if (voiceSummary) {
         // Aux model call (generateTitle pattern) for the ≤50-char spoken
         // summary; awaited only when voice is on — costs the walking-away
-        // human 1-2s of process lifetime, never output latency.
-        const { generateTurnSummary } = await import('./sessions/store.js');
-        const { createModel } = await import('./provider/provider.js');
-        const { summary } = await generateTurnSummary(createModel(result.model).model, prompt, result.reply);
-        speakTurnDone(summary, notifications);
+        // human 1-2s of process lifetime, never output latency. Best-effort
+        // in its own right: a throw here (e.g. createModel on an unconfigured
+        // gateway) must never retroactively fail the run that already
+        // succeeded — no error bell, no exit flip, no second JSON line.
+        try {
+          const { generateTurnSummary } = await import('./sessions/store.js');
+          const { createModel } = await import('./provider/provider.js');
+          const { summary } = await generateTurnSummary(createModel(result.model).model, prompt, result.reply);
+          speakTurnDone(summary, notifications);
+        } catch {
+          // summary failed → stay silent, the run stands
+        }
       }
       process.exitCode = result.exitCode;
     } catch (error) {
