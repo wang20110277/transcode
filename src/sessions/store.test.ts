@@ -5,7 +5,7 @@ import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from '@langchain/core/messages';
 import type { SessionEvent } from './stats.js';
-import { generateTitle,
+import { generateTitle, generateTurnSummary,
   buildSessionRecord,
   getSession,
   listSessions,
@@ -281,6 +281,42 @@ describe('generateTitle usage 透出', () => {
     const r = await generateTitle(failing as never, '问题文本开头', '答');
     expect(r.title.length).toBeGreaterThan(0);
     expect(r.usage).toBeUndefined();
+  });
+});
+
+describe('generateTurnSummary', () => {
+  test('模型成功:剥引号、按码点截 50、usage 透传', async () => {
+    const model = {
+      invoke: async () => ({
+        content: '"修好了"登录超时的问题', // 引号剥掉
+        usage_metadata: { input_tokens: 7, output_tokens: 3 },
+      }),
+    };
+    const r = await generateTurnSummary(model as never, '修一下登录', '修好了');
+    expect(r.summary).toBe('修好了登录超时的问题');
+    expect(r.usage).toEqual({ input: 7, output: 3 });
+    const long = { invoke: async () => ({ content: '字'.repeat(80) }) };
+    expect((await generateTurnSummary(long as never, 'a', 'b')).summary).toHaveLength(50);
+  });
+  test('模型失败 → 退回复复首条非空行(剥 markdown 行首标记)', async () => {
+    const failing = { invoke: async () => { throw new Error('boom'); } };
+    const assistant = '\n\n## 修复了登录超时\n第二步也做了';
+    const r = await generateTurnSummary(failing as never, 'q', assistant);
+    expect(r.summary).toBe('修复了登录超时');
+    expect(r.usage).toBeUndefined();
+  });
+  test('退路首行超长截 50;`>`/`-`/`*`/反引号行首标记同样剥', async () => {
+    const failing = { invoke: async () => { throw new Error('boom'); } };
+    expect((await generateTurnSummary(failing as never, 'q', '> ' + '长'.repeat(60))).summary)
+      .toBe('长'.repeat(50));
+    expect((await generateTurnSummary(failing as never, 'q', '- 要点一\n- 要点二')).summary).toBe('要点一');
+    expect((await generateTurnSummary(failing as never, 'q', '* 重点')).summary).toBe('重点');
+    expect((await generateTurnSummary(failing as never, 'q', '`code` 说明')).summary).toBe('code` 说明');
+  });
+  test('assistantText 为空/全空白 → summary 空串(调用方只念「任务完成」)', async () => {
+    const failing = { invoke: async () => { throw new Error('boom'); } };
+    expect((await generateTurnSummary(failing as never, 'q', '')).summary).toBe('');
+    expect((await generateTurnSummary(failing as never, 'q', '  \n \n')).summary).toBe('');
   });
 });
 
