@@ -47,6 +47,8 @@ Subcommands:
   autoCompact.keepTurns          >=1 整数(压缩时保留的完整轮数)
   notifications.enabled          true | false(回合完成/权限等待终端铃)
   notifications.minSeconds       >=0 整数(短于此秒数的轮不响铃;0 = 每轮响)
+  notifications.voice.enabled    true | false(语音播报:权限等待/回合结束出声;默认 false)
+  notifications.voice.speaker    TTS 嗓音名 1-64 字符(macOS 如 Tingting,Windows 如 Huihui;缺省系统默认)
 
 说明:
   其余字段各有专属入口,不走本命令:model / custom / profiles / apiKeys 在
@@ -72,10 +74,12 @@ const ok = (output: string): ConfigCliResult => ({ output, exitCode: 0 });
 
 // --- settable whitelist ------------------------------------------------------
 
-type ValueType = 'boolean' | 'target' | 'registry' | 'nonnegInt' | 'posInt';
+type ValueType = 'boolean' | 'target' | 'registry' | 'nonnegInt' | 'posInt' | 'string';
 
 interface SettableField {
   section: 'autoUpdate' | 'autoCompact' | 'notifications';
+  /** Nested sub-object inside the section (one level); leaves live there. */
+  sub?: 'voice';
   leaf: string;
   type: ValueType;
 }
@@ -89,6 +93,8 @@ const SETTABLE: Record<string, SettableField> = {
   'autoCompact.keepTurns': { section: 'autoCompact', leaf: 'keepTurns', type: 'posInt' },
   'notifications.enabled': { section: 'notifications', leaf: 'enabled', type: 'boolean' },
   'notifications.minSeconds': { section: 'notifications', leaf: 'minSeconds', type: 'nonnegInt' },
+  'notifications.voice.enabled': { section: 'notifications', sub: 'voice', leaf: 'enabled', type: 'boolean' },
+  'notifications.voice.speaker': { section: 'notifications', sub: 'voice', leaf: 'speaker', type: 'string' },
 };
 
 /** Fields that have a dedicated command: set/unset refuses them with a pointer. */
@@ -146,6 +152,13 @@ function parseValue(
       if (n < min) return { ok: false, error: `需要 >=${min} 的整数` };
       return { ok: true, value: n };
     }
+    case 'string': {
+      const trimmed = raw.trim();
+      if (trimmed.length < 1 || trimmed.length > 64 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+        return { ok: false, error: '只接受 1-64 个字符的可读文本' };
+      }
+      return { ok: true, value: trimmed };
+    }
   }
 }
 
@@ -161,21 +174,30 @@ function sectionObject(
   return {};
 }
 
-/** True when the leaf is explicitly present on disk (not a normalized default). */
+/** True when the leaf is explicitly present on disk (not a normalized default).
+ * `sub` first looks one level into that named sub-object (e.g. voice). */
 function leafExplicitlySet(
   raw: boolean | AutoUpdateConfig | AutoCompactConfig | NotificationsConfig | undefined,
   leaf: string,
+  sub?: string,
 ): boolean {
-  if (raw === false) return leaf === 'enabled';
-  if (raw && typeof raw === 'object') return Object.hasOwn(raw, leaf);
+  if (raw === false) return leaf === 'enabled' && sub === undefined;
+  if (raw && typeof raw === 'object') {
+    const holder = sub === undefined ? raw : (raw as Record<string, unknown>)[sub];
+    return holder !== null && typeof holder === 'object' && Object.hasOwn(holder as object, leaf);
+  }
   return false;
 }
 
 function readLeaf(
   raw: boolean | AutoUpdateConfig | AutoCompactConfig | NotificationsConfig | undefined,
   leaf: string,
+  sub?: string,
 ): unknown {
-  if (raw && typeof raw === 'object') return (raw as Record<string, unknown>)[leaf];
+  if (raw && typeof raw === 'object') {
+    const holder = sub === undefined ? raw : (raw as Record<string, unknown>)[sub];
+    if (holder !== null && typeof holder === 'object') return (holder as Record<string, unknown>)[leaf];
+  }
   return undefined;
 }
 
@@ -223,6 +245,12 @@ function notificationsLines(raw: TranscodeRaw): string[] {
   return [
     line('notifications.enabled', String(n.enabled), !leafExplicitlySet(raw.notifications, 'enabled')),
     line('notifications.minSeconds', String(n.minSeconds), !leafExplicitlySet(raw.notifications, 'minSeconds')),
+    line('notifications.voice.enabled', String(n.voice.enabled), !leafExplicitlySet(raw.notifications, 'enabled', 'voice')),
+    line(
+      'notifications.voice.speaker',
+      n.voice.speaker ?? '(未设置,用系统默认)',
+      !leafExplicitlySet(raw.notifications, 'speaker', 'voice'),
+    ),
   ];
 }
 
@@ -315,8 +343,18 @@ function cmdGet(rest: string[]): ConfigCliResult {
     const index = ['autoCompact.enabled', 'autoCompact.contextTokens', 'autoCompact.keepTurns'].indexOf(key);
     return ok(autoCompactLines(raw)[index]!.trim());
   }
-  if (key === 'notifications.enabled' || key === 'notifications.minSeconds') {
-    const index = ['notifications.enabled', 'notifications.minSeconds'].indexOf(key);
+  if (
+    key === 'notifications.enabled' ||
+    key === 'notifications.minSeconds' ||
+    key === 'notifications.voice.enabled' ||
+    key === 'notifications.voice.speaker'
+  ) {
+    const index = [
+      'notifications.enabled',
+      'notifications.minSeconds',
+      'notifications.voice.enabled',
+      'notifications.voice.speaker',
+    ].indexOf(key);
     return ok(notificationsLines(raw)[index]!.trim());
   }
   if (key === 'autoUpdate' || key === 'autoCompact' || key === 'notifications') {
@@ -343,7 +381,15 @@ function cmdSet(rest: string[]): ConfigCliResult {
   if (!parsed.ok) return fail(`${key}:${parsed.error}(收到:${JSON.stringify(value)})`);
   const config = loadConfig();
   const section = sectionObject(config[field.section]);
-  section[field.leaf] = parsed.value;
+  if (field.sub) {
+    // Nested leaf: shallow-copy the sub-object too — sectionObject only
+    // copies one level, a shared `voice` reference would mutate history.
+    const sub = sectionObject(section[field.sub] as NotificationsConfig | undefined);
+    sub[field.leaf] = parsed.value;
+    section[field.sub] = sub;
+  } else {
+    section[field.leaf] = parsed.value;
+  }
   (config as Record<string, unknown>)[field.section] = section;
   try {
     saveConfig(config);
@@ -360,10 +406,22 @@ function cmdUnset(rest: string[]): ConfigCliResult {
   if (!field) return refuseSettable(key);
   const config = loadConfig();
   const section = sectionObject(config[field.section]);
-  if (!Object.hasOwn(section, field.leaf)) {
-    return ok(`${key} 已是默认值,未改动。`);
+  if (field.sub) {
+    const sub = sectionObject(section[field.sub] as NotificationsConfig | undefined);
+    if (!Object.hasOwn(sub, field.leaf)) {
+      return ok(`${key} 已是默认值,未改动。`);
+    }
+    delete sub[field.leaf];
+    // An emptied sub-object drops its key entirely (unlike the section level,
+    // where the convention keeps `{notifications:{}}`).
+    if (Object.keys(sub).length > 0) section[field.sub] = sub;
+    else delete section[field.sub];
+  } else {
+    if (!Object.hasOwn(section, field.leaf)) {
+      return ok(`${key} 已是默认值,未改动。`);
+    }
+    delete section[field.leaf];
   }
-  delete section[field.leaf];
   (config as Record<string, unknown>)[field.section] = section;
   try {
     saveConfig(config);

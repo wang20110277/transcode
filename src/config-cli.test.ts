@@ -334,3 +334,65 @@ describe('config notifications 字段', () => {
     expect(got.output).toContain('notifications.enabled = true(默认)');
   });
 });
+
+describe('config notifications.voice 嵌套字段', () => {
+  test('set notifications.voice.enabled true:嵌套落盘,同 section 既有键保留', async () => {
+    writeUserConfig({ notifications: { enabled: true, minSeconds: 30 } });
+    const result = await runConfigCommand(['set', 'notifications.voice.enabled', 'true']);
+    expect(result.exitCode).toBe(0);
+    expect(userConfig().notifications).toEqual({
+      enabled: true,
+      minSeconds: 30,
+      voice: { enabled: true },
+    });
+    const got = await runConfigCommand(['get', 'notifications.voice.enabled']);
+    expect(got.output).toContain('notifications.voice.enabled = true');
+  });
+
+  test('unset notifications.voice.enabled:删叶,子对象空则连 voice 键删', async () => {
+    await runConfigCommand(['set', 'notifications.voice.enabled', 'true']);
+    const undone = await runConfigCommand(['unset', 'notifications.voice.enabled']);
+    expect(undone.exitCode).toBe(0);
+    expect(userConfig()).toEqual({ notifications: {} });
+    const got = await runConfigCommand(['get', 'notifications.voice.enabled']);
+    expect(got.output).toContain('notifications.voice.enabled = false(默认)');
+  });
+
+  test('unset 时 voice 还有别的叶:只删指定叶', async () => {
+    await runConfigCommand(['set', 'notifications.voice.speaker', 'Tingting']);
+    await runConfigCommand(['set', 'notifications.voice.enabled', 'true']);
+    const undone = await runConfigCommand(['unset', 'notifications.voice.enabled']);
+    expect(undone.exitCode).toBe(0);
+    expect(userConfig().notifications).toEqual({ voice: { speaker: 'Tingting' } });
+  });
+
+  test('set notifications.voice.speaker "OK-voice.1":落盘;get 如实', async () => {
+    const result = await runConfigCommand(['set', 'notifications.voice.speaker', 'OK-voice.1']);
+    expect(result.exitCode).toBe(0);
+    expect(userConfig().notifications).toEqual({ voice: { speaker: 'OK-voice.1' } });
+    const got = await runConfigCommand(['get', 'notifications.voice.speaker']);
+    expect(got.output).toContain('notifications.voice.speaker = OK-voice.1');
+  });
+
+  test('speaker 非法值拒绝:空值/超 64 字符/含控制字符', async () => {
+    const too = 'x'.repeat(65);
+    for (const bad of ['', too, 'bad\x00voice']) {
+      const result = await runConfigCommand(['set', 'notifications.voice.speaker', bad]);
+      expect(result.exitCode).toBe(1);
+    }
+    expect(userConfig()).toEqual({});
+  });
+
+  test('voice.enabled 非布尔拒绝;文件不动', async () => {
+    const result = await runConfigCommand(['set', 'notifications.voice.enabled', 'yes']);
+    expect(result.exitCode).toBe(1);
+    expect(userConfig()).toEqual({});
+  });
+
+  test('未设置时 list 含 voice 两行且带(默认)标', async () => {
+    const result = await runConfigCommand(['list']);
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('notifications.voice.enabled = false(默认)');
+    expect(result.output).toContain('notifications.voice.speaker =');
+  });
+});
