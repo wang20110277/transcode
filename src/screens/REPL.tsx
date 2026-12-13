@@ -68,6 +68,7 @@ import {
 } from '../provider/provider.js';
 import { CONTEXT_BUDGET_CHOICES, loadConfig, normalizeAutoCompact, normalizeNotifications, writeContextTokens } from '../config.js';
 import { notifyPermissionWait, notifyTurnEnd, runStopKind } from '../notify.js';
+import { speakPermissionWait, speakTurnDone, speakTurnError } from '../speech.js';
 import {
   checkWebSearch,
   normalizeWebSearchConfig,
@@ -87,6 +88,7 @@ import { invalidRulesWarning, loadPermissionRules, rememberAlways } from '../age
 import {
   buildSessionRecord,
   generateTitle,
+  generateTurnSummary,
   listSessions,
   newSessionId,
   saveSession,
@@ -1127,8 +1129,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         pendingPermissionRef.current = { request, resolve: settle };
         // The question is now actually up (auto/readonly returned above
         // without waiting): ring immediately, exempt from the turn-end
-        // threshold — "we need you" is not "we finished".
-        notifyPermissionWait(request.title, normalizeNotifications(loadConfig().notifications));
+        // threshold — "we need you" is not "we finished". Voice follows the
+        // same gates as the bell (enabled + voice channel on).
+        const permissionNotifications = normalizeNotifications(loadConfig().notifications);
+        notifyPermissionWait(request.title, permissionNotifications);
+        speakPermissionWait(request.title, permissionNotifications);
         setPhase('permission');
       });
     },
@@ -1246,6 +1251,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       // instead of throwing them — captured here so the finally-side bell
       // can tell a failed-but-returned turn from a clean end_turn.
       let turnStopReason: string | undefined;
+      // Same finally-visibility reason as above: the voice summary in the
+      // finally needs the turn's assistant text and provider (undefined in
+      // TRANSCODE_MOCK mode — the summary is skipped there).
+      let turnAssistantText = '';
+      let turnProvider: ReturnType<typeof createModel> | undefined;
       try {
         // Mint the conversation BEFORE the loop runs: this turn's snapshot
         // is addressed by sessionId/<turnNo> (mint-at-submit ruling).
@@ -1280,6 +1290,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           process.env.TRANSCODE_MOCK === '1'
             ? undefined
             : createModel(ctx.modelId);
+        turnProvider = provider;
 
         const projectContext = await loadProjectContext(process.cwd());
         const basePrompt = buildSystemPrompt(
@@ -1298,7 +1309,6 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         messagesRef.current.push(new HumanMessage(modelText));
 
         let lastWasTool = false;
-        let turnAssistantText = '';
         const stats = createTurnStats();
         const titlesById = new Map<string, string>();
         const bufferedLines: string[] = [];
@@ -1515,11 +1525,39 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             ? runStopKind(turnStopReason ?? 'end_turn')
             : 'error';
         if (bellKind !== 'skip') {
-          notifyTurnEnd(
+          const notifications = normalizeNotifications(loadConfig().notifications);
+          const rang = notifyTurnEnd(
             bellKind,
             Math.floor((Date.now() - turnStartedAt) / 1000),
-            normalizeNotifications(loadConfig().notifications),
+            notifications,
           );
+          // Voice rides the bell: it only sounds when the bell rang (same
+          // enabled + minSeconds gates). The done-summary is an aux model
+          // call (generateTitle pattern): best-effort, its usage folded by
+          // the next flush; skipped in TRANSCODE_MOCK (no provider).
+          if (rang && notifications.voice.enabled) {
+            if (bellKind === 'error') {
+              speakTurnError(notifications);
+            } else if (turnProvider) {
+              void (async () => {
+                const { summary, usage } = await generateTurnSummary(
+                  turnProvider.model,
+                  text,
+                  turnAssistantText,
+                );
+                speakTurnDone(summary, notifications);
+                if (usage) {
+                  eventsRef.current.push({
+                    type: 'usage',
+                    model: ctx.modelId,
+                    ...(usage.input !== undefined ? { inputTokens: usage.input } : {}),
+                    ...(usage.output !== undefined ? { outputTokens: usage.output } : {}),
+                    ts: Date.now(),
+                  });
+                }
+              })();
+            }
+          }
         }
         // Queue continuation: only a naturally-ended turn auto-submits the
         // next queued prompt; cancel and error freeze it (Enter resumes).
