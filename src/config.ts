@@ -146,23 +146,37 @@ export interface NotificationsConfig {
   enabled?: boolean;
   /** Turns shorter than this (seconds) ring no bell; 0 = every turn. */
   minSeconds?: number;
+  /** Speech announcement (src/speech.ts); off by default — speaking is more
+   * intrusive than ringing, so it never turns itself on. */
+  voice?: VoiceConfig;
+}
+
+/** Raw shape of the voice sub-block. */
+export interface VoiceConfig {
+  enabled?: boolean;
+  /** TTS voice name: macOS maps to `say -v`, Windows to SelectVoice. */
+  speaker?: string;
 }
 
 /** Normalized form used by the bell emitters (src/notify.ts). */
 export interface NormalizedNotifications {
   enabled: boolean;
   minSeconds: number;
+  voice: { enabled: boolean; speaker?: string };
 }
 
 const DEFAULT_NOTIFICATIONS: NormalizedNotifications = {
   enabled: true,
   minSeconds: 10,
+  voice: { enabled: false },
 };
 
 /**
  * Normalizes the raw notifications config value. Anything unrecognizable
  * falls back to the enabled default rather than throwing — same contract
- * as normalizeAutoUpdate.
+ * as normalizeAutoUpdate. The voice sub-block follows the same lenient
+ * per-field normalization; speaker survives only as a trimmed 1..64-char
+ * string (garbage drops the key, never the block).
  */
 export function normalizeNotifications(raw: unknown): NormalizedNotifications {
   if (raw === false) return { ...DEFAULT_NOTIFICATIONS, enabled: false };
@@ -176,6 +190,24 @@ export function normalizeNotifications(raw: unknown): NormalizedNotifications {
       typeof obj.minSeconds === 'number' && Number.isFinite(obj.minSeconds) && obj.minSeconds >= 0
         ? obj.minSeconds
         : DEFAULT_NOTIFICATIONS.minSeconds,
+    voice: normalizeVoice(obj.voice),
+  };
+}
+
+/** Voice sub-block normalization: non-object → default-off; speaker trimmed
+ * to 1..64 chars or omitted. */
+function normalizeVoice(raw: unknown): { enabled: boolean; speaker?: string } {
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { enabled: false };
+  }
+  const obj = raw as VoiceConfig;
+  const speaker =
+    typeof obj.speaker === 'string' && obj.speaker.trim().length >= 1 && obj.speaker.trim().length <= 64
+      ? obj.speaker.trim()
+      : undefined;
+  return {
+    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : false,
+    ...(speaker !== undefined ? { speaker } : {}),
   };
 }
 

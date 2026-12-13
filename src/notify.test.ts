@@ -2,8 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { emitBell, notifyPermissionWait, notifyTurnEnd, runStopKind } from './notify.js';
 import type { NormalizedNotifications } from './config.js';
 
-const ON = (minSeconds: number): NormalizedNotifications => ({ enabled: true, minSeconds });
-const OFF: NormalizedNotifications = { enabled: false, minSeconds: 10 };
+const ON = (minSeconds: number): NormalizedNotifications => ({ enabled: true, minSeconds, voice: { enabled: false } });
+const OFF: NormalizedNotifications = { enabled: false, minSeconds: 10, voice: { enabled: false } };
 const cap = (): { cap: string[]; w: (s: string) => void } => {
   const out: string[] = [];
   return { cap: out, w: (s: string) => { out.push(s); } };

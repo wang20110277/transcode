@@ -192,26 +192,48 @@ describe('loadConfig 损坏保护(#8)', () => {
 });
 
 describe('normalizeNotifications', () => {
-  test('缺省 → 默认开、10s', () => {
-    expect(normalizeNotifications(undefined)).toEqual({ enabled: true, minSeconds: 10 });
+  test('缺省 → 默认开、10s,voice 默认关', () => {
+    expect(normalizeNotifications(undefined))
+      .toEqual({ enabled: true, minSeconds: 10, voice: { enabled: false } });
   });
-  test('false 简写 → 关、minSeconds 仍默认', () => {
-    expect(normalizeNotifications(false)).toEqual({ enabled: false, minSeconds: 10 });
+  test('false 简写 → 关、minSeconds 仍默认,voice 默认关', () => {
+    expect(normalizeNotifications(false))
+      .toEqual({ enabled: false, minSeconds: 10, voice: { enabled: false } });
   });
   test('合法对象透传(含 minSeconds: 0)', () => {
     expect(normalizeNotifications({ enabled: false, minSeconds: 0 }))
-      .toEqual({ enabled: false, minSeconds: 0 });
+      .toEqual({ enabled: false, minSeconds: 0, voice: { enabled: false } });
   });
   test('坏值逐字段回默认:非布尔、负数、NaN、Infinity、字符串', () => {
     expect(normalizeNotifications({ enabled: 'yes', minSeconds: -1 }))
-      .toEqual({ enabled: true, minSeconds: 10 });
-    expect(normalizeNotifications({ minSeconds: Number.NaN })).toEqual({ enabled: true, minSeconds: 10 });
-    expect(normalizeNotifications({ minSeconds: Number.POSITIVE_INFINITY })).toEqual({ enabled: true, minSeconds: 10 });
-    expect(normalizeNotifications({ minSeconds: '10' })).toEqual({ enabled: true, minSeconds: 10 });
+      .toEqual({ enabled: true, minSeconds: 10, voice: { enabled: false } });
+    expect(normalizeNotifications({ minSeconds: Number.NaN }))
+      .toEqual({ enabled: true, minSeconds: 10, voice: { enabled: false } });
+    expect(normalizeNotifications({ minSeconds: Number.POSITIVE_INFINITY }))
+      .toEqual({ enabled: true, minSeconds: 10, voice: { enabled: false } });
+    expect(normalizeNotifications({ minSeconds: '10' }))
+      .toEqual({ enabled: true, minSeconds: 10, voice: { enabled: false } });
   });
   test('垃圾形态(null/数组/字符串)整体回默认', () => {
-    expect(normalizeNotifications(null)).toEqual({ enabled: true, minSeconds: 10 });
-    expect(normalizeNotifications([1])).toEqual({ enabled: true, minSeconds: 10 });
-    expect(normalizeNotifications('on')).toEqual({ enabled: true, minSeconds: 10 });
+    expect(normalizeNotifications(null)).toEqual({ enabled: true, minSeconds: 10, voice: { enabled: false } });
+    expect(normalizeNotifications([1])).toEqual({ enabled: true, minSeconds: 10, voice: { enabled: false } });
+    expect(normalizeNotifications('on')).toEqual({ enabled: true, minSeconds: 10, voice: { enabled: false } });
+  });
+  test('voice.enabled 显式 true 保留;speaker 合法值保留(trim)', () => {
+    expect(normalizeNotifications({ voice: { enabled: true, speaker: 'Tingting' } }).voice)
+      .toEqual({ enabled: true, speaker: 'Tingting' });
+    expect(normalizeNotifications({ voice: { enabled: true, speaker: '  Huihui  ' } }).voice)
+      .toEqual({ enabled: true, speaker: 'Huihui' });
+  });
+  test('speaker 空串/纯空白/超 64 字符/非字符串 → 省略该键', () => {
+    expect(normalizeNotifications({ voice: { enabled: true, speaker: '' } }).voice).toEqual({ enabled: true });
+    expect(normalizeNotifications({ voice: { enabled: true, speaker: '   ' } }).voice).toEqual({ enabled: true });
+    expect(normalizeNotifications({ voice: { enabled: true, speaker: 'x'.repeat(65) } }).voice).toEqual({ enabled: true });
+    expect(normalizeNotifications({ voice: { enabled: true, speaker: 42 } }).voice).toEqual({ enabled: true });
+  });
+  test('voice 非对象/坏 enabled → 整体默认关', () => {
+    expect(normalizeNotifications({ voice: 'yes' }).voice).toEqual({ enabled: false });
+    expect(normalizeNotifications({ voice: { enabled: 'true' } }).voice).toEqual({ enabled: false });
+    expect(normalizeNotifications({ voice: null }).voice).toEqual({ enabled: false });
   });
 });
