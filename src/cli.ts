@@ -141,6 +141,7 @@ export async function runCli(argv: string[]): Promise<void> {
     const { executeRun, renderRunText, renderRunJson } = await import('./run.js');
     const { normalizeNotifications } = await import('./config.js');
     const { notifyTurnEnd, runStopKind } = await import('./notify.js');
+    const { speakTurnDone, speakTurnError } = await import('./speech.js');
     const runStartedAt = Date.now();
     const notifications = normalizeNotifications(loadConfig().notifications);
     try {
@@ -148,13 +149,20 @@ export async function runCli(argv: string[]): Promise<void> {
       // Completion bell before the printed output: cancelled/refusal mean a
       // human/host interruption (runStopKind skip) — no ring for those.
       const bellKind = runStopKind(result.stopReason);
+      let voiceSummary = false;
       if (bellKind !== 'skip') {
-        notifyTurnEnd(
+        const rang = notifyTurnEnd(
           bellKind,
           Math.floor((Date.now() - runStartedAt) / 1000),
           notifications,
           'run',
         );
+        // Voice rides the bell (same gates). The done-summary waits until
+        // after the output is printed so it never delays stdout.
+        if (rang && notifications.voice.enabled) {
+          if (bellKind === 'error') speakTurnError(notifications);
+          else voiceSummary = true;
+        }
       }
       for (const call of result.toolCalls)
         process.stderr.write(`⚙ ${call.name}${call.object ? ` ${call.object}` : ''} ${call.error ? '✗' : '✓'}\n`);
@@ -164,18 +172,28 @@ export async function runCli(argv: string[]): Promise<void> {
         process.stdout.write(renderRunText(result));
         if (!renderRunText(result).endsWith('\n')) process.stdout.write('\n');
       }
+      if (voiceSummary) {
+        // Aux model call (generateTitle pattern) for the ≤50-char spoken
+        // summary; awaited only when voice is on — costs the walking-away
+        // human 1-2s of process lifetime, never output latency.
+        const { generateTurnSummary } = await import('./sessions/store.js');
+        const { createModel } = await import('./provider/provider.js');
+        const { summary } = await generateTurnSummary(createModel(result.model).model, prompt, result.reply);
+        speakTurnDone(summary, notifications);
+      }
       process.exitCode = result.exitCode;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       // Mirror the success-path bell for a late failure (e.g. saveSession
       // throwing after the round finished): the human who walked away still
       // gets the run 失败 ring, gated the same way (enabled + minSeconds).
-      notifyTurnEnd(
+      const rang = notifyTurnEnd(
         'error',
         Math.floor((Date.now() - runStartedAt) / 1000),
         notifications,
         'run',
       );
+      if (rang && notifications.voice.enabled) speakTurnError(notifications);
       process.stderr.write(`error: ${message}\n`);
       if (format === 'json') process.stdout.write(`${JSON.stringify({ ok: false, stopReason: 'refusal', error: message })}\n`);
       process.exitCode = 1;
