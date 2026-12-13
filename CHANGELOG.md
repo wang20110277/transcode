@@ -2,6 +2,12 @@
 
 从 0.18.0 起记录每个用户可见的变更,更早版本见 git log。遵循语义化版本;行为变化以 **变更** 标注。
 
+## [0.33.0] - 2026-12-13
+
+### 新增
+
+- **语音播报**:权限确认与回合/run 结束时,除终端铃外可用系统 TTS 出声——权限等待念「需要您确认一下,{工具}」,跑完念「任务完成」加**不超过 50 字的小结**(小模型对整轮生成一句话中文总结,失败退回复复首行),出错念「任务出错」。三平台引擎均为系统自带、零安装:macOS `say`、Windows PowerShell System.Speech、Linux `spd-say`→`espeak` 候选链。与铃声同门控且**默认关**:`transcode config set notifications.voice.enabled true` 开启(`notifications.enabled`/`minSeconds`/取消静默规则照旧生效),`notifications.voice.speaker` 可指定嗓音名(macOS 如 `Tingting`、Windows 如 `Huihui`);`transcode run` 的小结在输出打印完之后才念,小结失败不影响运行结果与退出码。ACP 不接语音(宿主经 `stopReason` 自建 UX 的口径不变)。
+
 ## [0.32.0] - 2026-12-11
 
 ### 新增
