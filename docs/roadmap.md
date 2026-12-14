@@ -1,6 +1,6 @@
 # transcode 迭代路线
 
-日期:2026-12-11 · 状态:近期开发项全部交付,仅余 Windows 手测;权限模式默认 auto(0.30.0)、/mode 弹窗补全(0.31.0)、/cd 与 @ 弹窗分页(0.32.0)已发 · 基线:transcode 0.32.0
+日期:2026-12-14 · 状态:语音播报(0.33.0)、权限模式默认 auto(0.30.0)、/mode 弹窗补全(0.31.0)、/cd 与 @ 弹窗分页(0.32.0)已发;Windows 手测一轮大部分过验(弹窗分页、蓝底配色不换、/undo),conhost 粘贴逐行提交已修(0.33.1) · 基线:transcode 0.33.1
 
 ## 定位与排序原则(2026-12-01 务虚会)
 
@@ -76,7 +76,7 @@ transcode 的身份是**基建和产品并重**,资源按两个身份的交集�
 
 ### 手测(可与开发并行)
 
-6. **Windows 真机一轮**:0.22.3–0.23.1 的输入侧大改(行内光标、行编辑、bracketed paste、粘贴 token 化)从未上过真机,按 `docs/windows-checklist.md` 过一遍;顺带核 PowerShell 蓝底配色 friction 项,定换色方案。
+6. **Windows 真机一轮**:按 `docs/windows-checklist.md` 过一遍。2026-12-11 已过验:弹窗分页(/cd、@、/mode)、蓝底配色核验(均可读,不换色,friction 已闭)、/undo 全节;conhost 粘贴逐行提交已修(0.33.1 裸粘贴启发式)。余:banner、bash 双 shell、会话/skills、升级、ACP 各节。
 
 贯穿:friction 清单继续记,daily driver 照常。
 
