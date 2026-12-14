@@ -150,3 +150,55 @@ describe('ChunkParser — bracketed paste', () => {
     expect(p.feed('b\x1b[201~')).toEqual([{ type: 'paste', text: '\nb' }]);
   });
 });
+
+describe('ChunkParser — 无标记粘贴启发式(不支持 2004 的终端,如 Windows conhost)', () => {
+  test('多行粘贴(逐行 \\r)整体一个 paste 事件,不再逐行成 Enter 多次提交', () => {
+    const p = new ChunkParser();
+    expect(p.feed('第一行\r第二行\r第三行')).toEqual([
+      { type: 'paste', text: '第一行\n第二行\n第三行' },
+    ]);
+  });
+
+  test('CRLF 形式的多行粘贴同样整体成 paste', () => {
+    const p = new ChunkParser();
+    expect(p.feed('line1\r\nline2')).toEqual([{ type: 'paste', text: 'line1\nline2' }]);
+  });
+
+  test('以空行开头的粘贴(换行后有正文)也是 paste', () => {
+    const p = new ChunkParser();
+    expect(p.feed('\r\n第二行')).toEqual([{ type: 'paste', text: '\n第二行' }]);
+  });
+
+  test('打字合并块以 Enter 收尾(\\r 后无正文)不判粘贴,Enter 照常成键', () => {
+    const p = new ChunkParser();
+    expect(p.feed('hi\r')).toEqual([{ type: 'keys', keys: ['h', 'i', '\r'] }]);
+    expect(p.feed('word\r')).toEqual([
+      { type: 'keys', keys: ['w', 'o', 'r', 'd', '\r'] },
+    ]);
+  });
+
+  test('连续 Enter 合并(全换行,无正文)不判粘贴', () => {
+    const p = new ChunkParser();
+    expect(p.feed('\r\r')).toEqual([{ type: 'keys', keys: ['\r', '\r'] }]);
+    expect(p.feed('a\r\r')).toEqual([{ type: 'keys', keys: ['a', '\r', '\r'] }]);
+  });
+
+  test('词⏎词 的快速连打合并块会被判为粘贴(已接受的取舍:该 Enter 变换行)', () => {
+    const p = new ChunkParser();
+    expect(p.feed('run it\rok')).toEqual([{ type: 'paste', text: 'run it\nok' }]);
+  });
+
+  test('同一 chunk 里按键后紧跟完整标记仍走标记路径,启发式不插手', () => {
+    const p = new ChunkParser();
+    expect(p.feed('ab\r\x1b[200~payload\x1b[201~')).toEqual([
+      { type: 'keys', keys: ['a', 'b', '\r'] },
+      { type: 'paste', text: 'payload' },
+    ]);
+  });
+
+  test('标记前缀跨 chunk 时不被启发式吞掉:Enter+半截标记保持键流+持有', () => {
+    const p = new ChunkParser();
+    expect(p.feed('ab\r\x1b[20')).toEqual([{ type: 'keys', keys: ['a', 'b', '\r'] }]);
+    expect(p.feed('0~xy\x1b[201~')).toEqual([{ type: 'paste', text: 'xy' }]);
+  });
+});

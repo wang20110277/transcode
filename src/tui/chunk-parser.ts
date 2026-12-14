@@ -20,9 +20,13 @@
  *    (streamed fragments) — consumers must concatenate, not treat each
  *    event as a complete paste (#56: dedup/accounting per event is wrong).
  *
- * A terminal without bracketed-paste support sends no markers: the parser
- * then emits only key events and behavior is identical to the pre-paste
- * era (degraded, never broken).
+ * A terminal without bracketed-paste support (Windows conhost — the
+ * classic PowerShell 5 console) sends no markers: a multi-line paste
+ * arrives as keystrokes with one \r per line. The bare-paste heuristic
+ * (looksLikeBarePaste) rescues that — a chunk whose CR/LF is followed by
+ * more content is treated as one paste payload. Only chunks with no
+ * internal newline ('hi\r', '\r\r') stay keystrokes, so typing and
+ * Enter-submits are unaffected.
  */
 
 /** One parsed stdin event: discrete keys, or one bracketed-paste FRAGMENT
@@ -106,6 +110,16 @@ function normalizeNewlines(text: string): string {
   return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
 
+/**
+ * Bare-paste heuristic (terminals without DECSET 2004): true iff the chunk
+ * contains a CR/LF with content after it — i.e. after stripping the
+ * trailing newline run, a newline remains somewhere. 'hi\r' (typed Enter
+ * glued to a word) and '\r\r' (double-Enter merged) both stay keystrokes.
+ */
+function looksLikeBarePaste(body: string): boolean {
+  return /[\r\n]/.test(body.replace(/[\r\n]+$/, ''));
+}
+
 export class ChunkParser {
   /** Held tail from the previous chunk: an unfinished marker prefix. */
   private hold = '';
@@ -125,10 +139,26 @@ export class ChunkParser {
           continue;
         }
         // Only prefixes from '\x1b[' on are held: a lone trailing \x1b is
-        // the Escape key and must go out immediately.
+        // the Escape key and must go out immediately. The hold is computed
+        // BEFORE the bare-paste heuristic so a split start-marker prefix
+        // ('ab\r' + '\x1b[20') keeps its keys-and-hold routing — the
+        // heuristic must never swallow a marker half.
         const held = heldSuffixLen(buf, START_MARKER, 2);
+        const body = buf.slice(0, buf.length - held);
         this.hold = held ? buf.slice(buf.length - held) : '';
-        this.emitKeys(events, buf.slice(0, buf.length - held));
+        // Bare-paste heuristic: a terminal without DECSET 2004 (Windows
+        // conhost, the classic PowerShell 5 console) sends a multi-line
+        // paste as keystrokes with one \r per line — every line then fired
+        // its own Enter, i.e. its own submitted prompt. A CR/LF followed
+        // by more content in the SAME chunk cannot be typing: a human
+        // cannot type past an Enter inside one coalesced read. Cost
+        // (accepted): a stall-coalesced "word⏎word" burst is misread as
+        // paste — that Enter becomes a newline instead of a submit;
+        // recoverable, and rarer than the bug it fixes. Trailing newlines
+        // alone never trigger ('hi\r' stays keys — Enter must submit), and
+        // all-newline chunks ('\r\r' double-Enter) stay keys too.
+        if (looksLikeBarePaste(body)) this.emitPaste(events, body);
+        else this.emitKeys(events, body);
         buf = '';
       } else {
         const end = buf.indexOf(END_MARKER);

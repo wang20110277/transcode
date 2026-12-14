@@ -58,7 +58,7 @@ describe('KeyedStdin — bracketed paste 事件', () => {
     expect(keys).toEqual(['h', 'i', '\r']);
   });
 
-  test('不支持 bracketed paste 的终端(无标记)行为不变', () => {
+  test('不支持 bracketed paste 的终端(无标记)单行输入行为不变', () => {
     const stdin = fakeStdin();
     const ks = new KeyedStdin(stdin as never);
     const pastes: string[] = [];
@@ -70,6 +70,20 @@ describe('KeyedStdin — bracketed paste 事件', () => {
     stdin.emitData('hi\r');
     expect(pastes).toEqual([]);
     expect(keys).toEqual(['h', 'i', '\r']);
+  });
+
+  test('无标记终端的多行粘贴(conhost)经启发式发 paste 事件,不逐行成 Enter', () => {
+    const stdin = fakeStdin();
+    const ks = new KeyedStdin(stdin as never);
+    const pastes: string[] = [];
+    const keys: string[] = [];
+    ks.on('paste', (text: string) => pastes.push(text));
+    ks.on('readable', () => {
+      for (let k = ks.read(); k !== null; k = ks.read()) keys.push(k);
+    });
+    stdin.emitData('第一行\r第二行\r第三行');
+    expect(pastes).toEqual(['第一行\n第二行\n第三行']);
+    expect(keys).toEqual([]);
   });
 });
 

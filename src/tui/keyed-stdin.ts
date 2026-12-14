@@ -41,8 +41,9 @@ export class KeyedStdin extends EventEmitter {
       for (const event of this.parser.feed(chunk)) this.dispatch(event);
     });
     // Ask the terminal for bracketed-paste markers (DECSET 2004). A
-    // terminal that ignores it sends plain keystrokes and everything
-    // still works — pastes just degrade to the old per-line behavior.
+    // terminal that ignores it (Windows conhost) sends plain keystrokes;
+    // multi-line pastes there are rescued by ChunkParser's bare-paste
+    // heuristic instead.
     if (process.stdout.isTTY) {
       process.stdout.write('\x1b[?2004h');
       this.pasteMarkersOn = true;

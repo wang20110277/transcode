@@ -3080,8 +3080,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // instead of one conversation turn per line. A paste larger than one
   // chunk arrives as SEVERAL sequential fragments (see chunk-parser.ts
   // #56): each inserts in arrival order, concatenated they are the payload.
-  // Terminals without paste markers never emit this event; typing is
-  // unaffected. A paste over the paste-token threshold inserts only a
+  // Terminals without paste markers (Windows conhost) emit the same event
+  // via ChunkParser's bare-paste heuristic; typing is unaffected. A paste
+  // over the paste-token threshold inserts only a
   // compact token; the full text goes to the content map and is expanded at
   // submit (see paste-token.ts).
   const { stdin } = useStdin();
