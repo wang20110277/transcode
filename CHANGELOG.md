@@ -2,6 +2,12 @@
 
 从 0.18.0 起记录每个用户可见的变更,更早版本见 git log。遵循语义化版本;行为变化以 **变更** 标注。
 
+## [0.34.1] - 2026-12-17
+
+### 优化
+
+- 依赖范围内更新:@langchain/anthropic 1.6.10、@langchain/core 1.5.6、@langchain/openai 1.9.0、@types/node 22.20.8、@types/react 18.3.33——大版本(ink 8 / react 19 / typescript 7)不动。开发仓库顺带删除残留的 package-lock.json(内容停在 LangChain 1.x 迁移前,bun.lock 为唯一锁文件),不影响发布包内容。
+
 ## [0.34.0] - 2026-12-17
 
 ### 新增
