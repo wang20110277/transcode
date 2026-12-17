@@ -285,7 +285,7 @@ describe('generateTitle usage 透出', () => {
 });
 
 describe('generateTurnSummary', () => {
-  test('模型成功:剥引号、按码点截 50、usage 透传', async () => {
+  test('模型成功:剥引号、超长兜底截 200、usage 透传', async () => {
     const model = {
       invoke: async () => ({
         content: '"修好了"登录超时的问题', // 引号剥掉
@@ -295,8 +295,20 @@ describe('generateTurnSummary', () => {
     const r = await generateTurnSummary(model as never, '修一下登录', '修好了');
     expect(r.summary).toBe('修好了登录超时的问题');
     expect(r.usage).toEqual({ input: 7, output: 3 });
-    const long = { invoke: async () => ({ content: '字'.repeat(80) }) };
-    expect((await generateTurnSummary(long as never, 'a', 'b')).summary).toHaveLength(50);
+    const long = { invoke: async () => ({ content: '字'.repeat(300) }) };
+    expect((await generateTurnSummary(long as never, 'a', 'b')).summary).toHaveLength(200);
+  });
+  test('提示词要求简短扼要,不再写死 50 字上限', async () => {
+    const inputs: string[] = [];
+    const model = {
+      invoke: async (input: string) => {
+        inputs.push(input);
+        return { content: '修好了' };
+      },
+    };
+    await generateTurnSummary(model as never, 'q', 'a');
+    expect(inputs[0]).toContain('简短');
+    expect(inputs[0]).not.toContain('50');
   });
   test('模型失败 → 退回复复首条非空行(剥 markdown 行首标记)', async () => {
     const failing = { invoke: async () => { throw new Error('boom'); } };
@@ -305,10 +317,10 @@ describe('generateTurnSummary', () => {
     expect(r.summary).toBe('修复了登录超时');
     expect(r.usage).toBeUndefined();
   });
-  test('退路首行超长截 50;`>`/`-`/`*`/反引号行首标记同样剥', async () => {
+  test('退路首行超长兜底截 200;`>`/`-`/`*`/反引号行首标记同样剥', async () => {
     const failing = { invoke: async () => { throw new Error('boom'); } };
-    expect((await generateTurnSummary(failing as never, 'q', '> ' + '长'.repeat(60))).summary)
-      .toBe('长'.repeat(50));
+    expect((await generateTurnSummary(failing as never, 'q', '> ' + '长'.repeat(300))).summary)
+      .toBe('长'.repeat(200));
     expect((await generateTurnSummary(failing as never, 'q', '- 要点一\n- 要点二')).summary).toBe('要点一');
     expect((await generateTurnSummary(failing as never, 'q', '* 重点')).summary).toBe('重点');
     expect((await generateTurnSummary(failing as never, 'q', '`code` 说明')).summary).toBe('code` 说明');

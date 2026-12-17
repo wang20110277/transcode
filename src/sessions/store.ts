@@ -273,12 +273,13 @@ export async function generateTitle(
 }
 
 /**
- * Model-generated turn summary (≤50 code points) for the voice announcement
- * (src/speech.ts). Mirrors generateTitle: best-effort aux call, usage folded
- * by the next flush. Fallback chain on failure: first non-empty line of the
- * assistant reply with leading markdown markers (# > * - backticks) stripped,
- * '' when there is nothing worth reading (the caller then speaks 任务完成
- * alone).
+ * Model-generated turn summary for the voice announcement (src/speech.ts).
+ * Mirrors generateTitle: best-effort aux call, usage folded by the next
+ * flush. Brevity is asked for in the prompt (一句简短扼要), not enforced by
+ * a tight clamp — clampSpeech's 200 default is only the safety net. Fallback
+ * chain on failure: first non-empty line of the assistant reply with leading
+ * markdown markers (# > * - backticks) stripped, '' when there is nothing
+ * worth reading (the caller then speaks 任务完成 alone).
  */
 export async function generateTurnSummary(
   model: { invoke: (input: string) => Promise<{ content: unknown; usage_metadata?: { input_tokens?: number; output_tokens?: number } }> },
@@ -288,7 +289,7 @@ export async function generateTurnSummary(
   const fallback = firstSpeechLine(assistantText);
   try {
     const response = await model.invoke(
-      '用不超过 50 个字的一句话中文总结这轮助手完成了什么,只输出总结本身。\n' +
+      '用一句简短扼要的中文总结这轮助手完成了什么,只输出总结本身。\n' +
         `用户:${userText.slice(0, 300)}\n助手:${assistantText.slice(0, 1000)}`,
     );
     const usage =
@@ -307,7 +308,6 @@ export async function generateTurnSummary(
     const text = clampSpeech(
       (typeof response.content === 'string' ? response.content : JSON.stringify(response.content))
         .replace(/["“”'‘’]/g, ''),
-      50,
     );
     return text ? { summary: text, ...(usage ? { usage } : {}) } : { summary: fallback };
   } catch {
@@ -316,11 +316,11 @@ export async function generateTurnSummary(
 }
 
 /** First non-empty line of the reply, leading markdown markers stripped,
- * clamped to speech length. '' when the reply has nothing readable. */
+ * clamped by the speech safety net. '' when the reply has nothing readable. */
 function firstSpeechLine(assistantText: string): string {
   const line = assistantText
     .split('\n')
     .map((l) => l.replace(/^[#>*`-]+\s*/, '').trim())
     .find((l) => l.length > 0);
-  return line === undefined ? '' : clampSpeech(line, 50);
+  return line === undefined ? '' : clampSpeech(line);
 }

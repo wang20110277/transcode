@@ -42,13 +42,13 @@ describe('clampSpeech', () => {
     expect(clampSpeech('  a\n\tb  ')).toBe('a b');
     expect(clampSpeech('\r\nx\r\n')).toBe('x');
   });
-  test('BMP 按字符截 50(默认上限)', () => {
-    expect(clampSpeech('字'.repeat(60))).toHaveLength(50);
-    expect(clampSpeech('字'.repeat(30))).toBe('字'.repeat(30));
+  test('默认上限 200:常规长度不截,超长兜底截 200', () => {
+    expect(clampSpeech('字'.repeat(60))).toBe('字'.repeat(60)); // 60 字不再是限制
+    expect(clampSpeech('字'.repeat(300))).toHaveLength(200); // 兜底安全网
   });
   test('按码点截断:emoji 不劈半(UTF-16 双计)', () => {
-    expect([...clampSpeech('😀'.repeat(60))]).toHaveLength(50); // 超限截到 50 码点
-    expect([...clampSpeech('😀'.repeat(40))]).toHaveLength(40); // 未超限全保留
+    expect([...clampSpeech('😀'.repeat(60))]).toHaveLength(60); // 未超限全保留
+    expect([...clampSpeech('😀'.repeat(300))]).toHaveLength(200); // 超限截到 200 码点,不劈半
   });
   test('max 参数覆盖默认', () => {
     expect(clampSpeech('abcdefgh', 3)).toBe('abc');
@@ -101,8 +101,8 @@ describe('speakText', () => {
     const { calls, spawn } = fakeSpawn();
     speakText('  a\n b  ', undefined, 'darwin', spawn);
     expect(calls[0]!.args).toEqual(['--', 'a b']);
-    speakText('字'.repeat(60), undefined, 'darwin', spawn);
-    expect(calls[1]!.args).toEqual(['--', '字'.repeat(50)]);
+    speakText('字'.repeat(300), undefined, 'darwin', spawn);
+    expect(calls[1]!.args).toEqual(['--', '字'.repeat(200)]);
   });
   test('spawn error(ENOENT)推进下一候选(linux 链),候选链尽则静默不抛', async () => {
     // fake:spd-say 触发 async error,espeak 正常 → 链推进到第二候选
@@ -156,9 +156,9 @@ describe('speak* 门禁与文案', () => {
     speakTurnError(settings(true, true, 'Tingting'), a.spawn);
     expect(a.calls[0]!.args).toEqual(['-v', 'Tingting', '--', '任务出错']);
   });
-  test('权限长标题整句截 50', () => {
+  test('权限长标题超长兜底截 200', () => {
     const a = fakeSpawn();
-    speakPermissionWait(`${'权'.repeat(60)}`, settings(true, true), a.spawn);
-    expect(a.calls[0]!.args[1]).toHaveLength(50);
+    speakPermissionWait(`${'权'.repeat(300)}`, settings(true, true), a.spawn);
+    expect(a.calls[0]!.args[1]).toHaveLength(200);
   });
 });

@@ -173,8 +173,8 @@ export async function runCli(argv: string[]): Promise<void> {
         if (!renderRunText(result).endsWith('\n')) process.stdout.write('\n');
       }
       if (voiceSummary) {
-        // Aux model call (generateTitle pattern) for the ≤50-char spoken
-        // summary; awaited only when voice is on — costs the walking-away
+        // Aux model call (generateTitle pattern) for the spoken summary
+        // (prompt keeps it short); awaited only when voice is on — costs the walking-away
         // human 1-2s of process lifetime, never output latency. Best-effort
         // in its own right: a throw here (e.g. createModel on an unconfigured
         // gateway) must never retroactively fail the run that already

@@ -38,8 +38,10 @@ export type SpeechSpawn = (
 
 /** Clamp spoken text: collapse all whitespace runs to one space, trim, and
  * cut at `max` CODE POINTS (Array.from — a naive slice would split surrogate
- * pairs and hand the engine half an emoji). */
-export function clampSpeech(text: string, max = 50): string {
+ * pairs and hand the engine half an emoji). The 200 default is a safety net
+ * for pathological input (fallback first-line, a rambling model), NOT the
+ * brevity mechanism — that lives in the summary prompt (sessions/store.ts). */
+export function clampSpeech(text: string, max = 200): string {
   return Array.from(text.replace(/\s+/g, ' ').trim()).slice(0, max).join('');
 }
 
@@ -71,7 +73,8 @@ export function buildSpeakCommands(platform: NodeJS.Platform, text: string, spea
   ];
 }
 
-/** Speak `text` (clamped to 50 code points) and return immediately. A spawn
+/** Speak `text` (whitespace-collapsed, clamped to the 200-code-point safety
+ * net) and return immediately. A spawn
  * error — most commonly ENOENT, delivered as an async 'error' event — moves
  * to the next candidate; an exhausted chain is silence, never a throw. */
 export function speakText(
@@ -110,7 +113,8 @@ export function speakPermissionWait(title: string, settings: NormalizedNotificat
   return true;
 }
 
-/** Turn-end success announcement: fixed prefix + the ≤50-char summary. */
+/** Turn-end success announcement: fixed prefix + the (prompt-kept-short)
+ * summary. */
 export function speakTurnDone(summary: string, settings: NormalizedNotifications, spawnImpl?: SpeechSpawn): boolean {
   if (!voiceOn(settings)) return false;
   speak(summary ? `任务完成。${summary}` : '任务完成', settings, spawnImpl);
