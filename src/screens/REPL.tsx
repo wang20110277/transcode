@@ -777,7 +777,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
   // Slash-command popup (mirrors the @-mention popup): candidates for the
   // current input, a cursor, and a dismissed flag reset when the query changes.
-  const [slashCursor, setSlashCursor] = useState(0);
+  // Cursor + page (list-window pagination — the third popup on the shared
+  // viewport, after @ and /cd): commands+skills can run dozens of rows, so
+  // the list pages instead of rendering whole.
+  const [slashPicker, setSlashPicker] = useState<PickerState>({ cursor: 0, page: 0 });
   const [slashDismissed, setSlashDismissed] = useState(false);
   // ctrl+o panel: the folded turn whose detail is shown above the input
   // box, NOTHING_FOLDED while it says there is none, null while it is closed.
@@ -788,14 +791,18 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     if (busy) setExpansion(null);
   }, [busy]);
   const slashPrefix = phase === 'idle' && !busy ? slashQuery(input) : null;
-  // Skill names join the slash popup (argument-hint as the description
-  // line); discovered once per session — skills rarely change mid-session.
+  // Skills are NOT popup candidates (dozens of them drowned the commands —
+  // the list is /skills' job); they are still discovered per session so the
+  // dispatch path can flag a builtin shadowed by a same-named skill, and a
+  // typed /skill-name still resolves on submit.
   const [skillCmds, setSkillCmds] = useState<SlashCommand[]>([]);
-  // Custom commands join the popup the same way (discovered per popup open;
-  // no compat hub sync — commands have no install story).
+  // Custom commands join the popup (argument-hint as the description line;
+  // discovered per popup open; no compat hub sync — commands have no install
+  // story).
   const [customCmds, setCustomCmds] = useState<SlashCommand[]>([]);
   // Refresh on every popup OPEN (null → non-null transition), not just at
-  // mount: skills installed or deleted mid-session must appear/vanish here.
+  // mount: skills/custom commands installed or deleted mid-session must
+  // appear (custom) or be flagged (shadow notice) with fresh data here.
   // The trailing closure guard keeps a stale async write from clobbering.
   // Compat hub sync at mount: ~/.claude//.codex skills become symlinks
   // in ~/.agents/skills (originals untouched; deletes remove only links).
@@ -849,14 +856,22 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   const slashCandidates = useMemo(
     () =>
       slashPrefix !== null && !slashDismissed
-        ? filterSlashCommands(input, [...getCommands(), ...customCmds, ...skillCmds])
+        ? filterSlashCommands(input, [...getCommands(), ...customCmds])
         : [],
-    [slashPrefix, slashDismissed, input, customCmds, skillCmds],
+    [slashPrefix, slashDismissed, input, customCmds],
   );
   useEffect(() => {
-    setSlashCursor(0);
+    setSlashPicker({ cursor: 0, page: 0 });
     if (slashPrefix === null) setSlashDismissed(false);
   }, [slashPrefix]);
+
+  // Hint line mirrors the @/cd popups: page info only while more than one
+  // page exists — a single page keeps the pre-paging text exactly.
+  const slashPages = Math.max(1, Math.ceil(slashCandidates.length / PICKER_PAGE_SIZE));
+  const slashHint =
+    slashPages > 1
+      ? `↑↓ navigate · ←→ page (${slashPicker.page + 1}/${slashPages}) · tab/enter complete · esc close`
+      : '↑↓ navigate · tab/enter complete · esc close';
 
   // Model picker search: what is typed in the picker narrows the list
   // (gateways list 300+ models).
@@ -2937,19 +2952,37 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       }
     }
 
-    // Slash-command popup: ↑↓ navigate, Tab/Enter complete (takes precedence
-    // over history navigation and submission).
+    // Slash-command popup: ↑↓ navigate (cross-page), ←/→ flip pages, Tab/Enter
+    // complete (takes precedence over history navigation and submission).
+    // Same list-window pagination as the @ and /cd popups. The state updates
+    // run inside setTimeout(0): from the stdin event path Bun can drop the
+    // update whole (probes showed the updater eager-run with the old prev and
+    // the result never landing — dragFlush's timer nudge cannot recover an
+    // update that was never enqueued), while timer-path updates flush
+    // reliably (see dragFlush above).
+    const deferPicker = (update: (prev: PickerState) => PickerState): void => {
+      setTimeout(() => setSlashPicker(update), 0);
+    };
     if (phase === 'idle' && slashCandidates.length > 0) {
       if (key.upArrow) {
-        setSlashCursor(prev => (prev - 1 + slashCandidates.length) % slashCandidates.length);
+        deferPicker(prev => moveCursor(prev, -1, slashCandidates.length, PICKER_PAGE_SIZE));
         return;
       }
       if (key.downArrow) {
-        setSlashCursor(prev => (prev + 1) % slashCandidates.length);
+        deferPicker(prev => moveCursor(prev, 1, slashCandidates.length, PICKER_PAGE_SIZE));
+        return;
+      }
+      if (key.leftArrow) {
+        deferPicker(prev => flipPage(prev, -1, slashCandidates.length, PICKER_PAGE_SIZE));
+        return;
+      }
+      if (key.rightArrow) {
+        deferPicker(prev => flipPage(prev, 1, slashCandidates.length, PICKER_PAGE_SIZE));
         return;
       }
       if (key.tab || key.return) {
-        commitInput(applySlashCompletion(inputRef.current, slashCandidates[slashCursor]!.name));
+        const picked = slashCandidates[slashPicker.cursor]!.name;
+        setTimeout(() => commitInput(applySlashCompletion(inputRef.current, picked)), 0);
         return;
       }
     }
@@ -3507,20 +3540,20 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
       {phase === 'idle' && slashCandidates.length > 0 && (
         <Box flexDirection="column" marginLeft={2}>
-          {slashCandidates.map((cmd, i) => (
+          {pageSlice(slashCandidates, slashPicker, PICKER_PAGE_SIZE).map(({ item, index }) => (
             // Keyed by name#position, not bare name (#65): a custom command
             // or skill shadowing a builtin puts TWO rows of the same name in
             // the list — bare-name keys collide (React duplicate-key warning
             // + a latent list-diffing hazard). Position is the real identity
-            // here: slashCursor indexes this same array.
-            <Box key={`${cmd.name}#${i}`}>
-              <Text color={i === slashCursor ? 'cyan' : 'gray'}>
-                {i === slashCursor ? '❯ ' : '  '}
-                /{cmd.name.padEnd(10)} {cmd.description}
+            // here: slashPicker.cursor indexes this same array.
+            <Box key={`${item.name}#${index}`}>
+              <Text color={index === slashPicker.cursor ? 'cyan' : 'gray'}>
+                {index === slashPicker.cursor ? '❯ ' : '  '}
+                /{item.name.padEnd(10)} {item.description}
               </Text>
             </Box>
           ))}
-          <Text color="gray" dimColor>↑↓ navigate · tab/enter complete · esc close</Text>
+          <Text color="gray" dimColor>{slashHint}</Text>
         </Box>
       )}
 
