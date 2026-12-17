@@ -832,7 +832,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             .filter((entry) => entry.userInvocable && !entry.shadowedBy)
             .map((entry) => ({
               name: entry.name,
-              // Popup rows are one line: descriptions cap hard, hints win.
+              // Skills left the popup candidates (0.34.0): this list now
+              // feeds only the same-name shadow notice and /name direct
+              // dispatch — no row ever renders from it. The description
+              // stays sliced for shape parity with customCmds below.
               description: (entry.argumentHint ?? entry.description).slice(0, 60),
             })),
         );
@@ -2955,11 +2958,15 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     // Slash-command popup: ↑↓ navigate (cross-page), ←/→ flip pages, Tab/Enter
     // complete (takes precedence over history navigation and submission).
     // Same list-window pagination as the @ and /cd popups. The state updates
-    // run inside setTimeout(0): from the stdin event path Bun can drop the
-    // update whole (probes showed the updater eager-run with the old prev and
-    // the result never landing — dragFlush's timer nudge cannot recover an
+    // run inside setTimeout(0): probes on THIS popup showed Bun dropping the
+    // stdin-path update whole (the updater eager-ran with the old prev and
+    // the result never landed — dragFlush's timer nudge cannot recover an
     // update that was never enqueued), while timer-path updates flush
-    // reliably (see dragFlush above).
+    // reliably (see dragFlush above). The @, /cd and /mode popups above share
+    // this stdin event path yet stay synchronous: they passed real-Windows
+    // verification (0.32.0) and no drop has reproduced there — unifying them
+    // onto the timer path is deferred to a dedicated round (backlog #105),
+    // not done piecemeal against verified behavior.
     const deferPicker = (update: (prev: PickerState) => PickerState): void => {
       setTimeout(() => setSlashPicker(update), 0);
     };
@@ -2981,7 +2988,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         return;
       }
       if (key.tab || key.return) {
-        const picked = slashCandidates[slashPicker.cursor]!.name;
+        // Sub-ms race: a deferred nav timer can land after the per-keystroke
+        // picker reset, leaving cursor past a since-shrunken candidate list.
+        // Guard instead of crash — the next navigation key re-heals the
+        // cursor (moveCursor wraps out-of-range cursors back into range).
+        const picked = slashCandidates[slashPicker.cursor]?.name;
+        if (picked === undefined) return;
         setTimeout(() => commitInput(applySlashCompletion(inputRef.current, picked)), 0);
         return;
       }
@@ -3542,8 +3554,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         <Box flexDirection="column" marginLeft={2}>
           {pageSlice(slashCandidates, slashPicker, PICKER_PAGE_SIZE).map(({ item, index }) => (
             // Keyed by name#position, not bare name (#65): a custom command
-            // or skill shadowing a builtin puts TWO rows of the same name in
-            // the list — bare-name keys collide (React duplicate-key warning
+            // shadowing a builtin puts TWO rows of the same name in the
+            // list — bare-name keys collide (React duplicate-key warning
             // + a latent list-diffing hazard). Position is the real identity
             // here: slashPicker.cursor indexes this same array.
             <Box key={`${item.name}#${index}`}>

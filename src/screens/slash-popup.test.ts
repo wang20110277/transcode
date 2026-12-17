@@ -27,14 +27,22 @@ const FAKE_COMMANDS = [
 ];
 
 let real: typeof import('../commands.js');
+let realProvider: typeof import('../provider/provider.js');
 
 beforeAll(async () => {
   real = { ...(await import('../commands.js')) };
   mock.module('../commands.js', () => ({ ...real, getCommands: () => FAKE_COMMANDS }));
+  // Mocked ONCE here and restored in afterAll (cd-command.test.ts pattern):
+  // mock.module is process-wide and survives the file boundary — a mock left
+  // standing leaks createModel into every later test file (the acp suite's
+  // "real createModel throws" cases depend on the real one).
+  realProvider = { ...(await import('../provider/provider.js')) };
+  mock.module('../provider/provider.js', () => ({ ...realProvider, createModel: () => scriptedModel }));
 });
 
 afterAll(() => {
   mock.module('../commands.js', () => real);
+  mock.module('../provider/provider.js', () => realProvider);
 });
 
 const scriptedModel = {
@@ -93,8 +101,6 @@ beforeEach(async () => {
   delete process.env.TRANSCODE_SKIP_MODEL_CHECK;
   realCwd = process.cwd();
   process.chdir(root);
-  const provider = await import('../provider/provider.js');
-  mock.module('../provider/provider.js', () => ({ ...provider, createModel: () => scriptedModel }));
 });
 
 afterEach(async () => {
