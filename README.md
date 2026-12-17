@@ -163,7 +163,7 @@ REPL 启动时会在后台顺带检查一次更新（默认每次启动都查，
 - `"autoUpdate": { "target": "0.12.9" }` 钉住该版本，启动时发现版本不一致就装回它；`target` 缺省是 `"latest"`
 - `"autoUpdate": { "registry": "http://nexus.example:8081/repository/npm-group" }` 显式指定更新源（内网 Nexus 等），检查与安装全部改走该源；也可用环境变量 `TRANSCODE_NPM_REGISTRY` 覆盖。配置即替换——不会再落回官方源，源的同步与正确性由你负责；装到的版本与目标不符会如实报失败、下次启动重试，不会被“升级”成旧版。
 - `"notifications": { "enabled": true, "minSeconds": 10 }` 回合完成/出错与权限等待时的终端铃通知（OSC 9 系统通知 + BEL 兜底，写 stderr，不污染 `run --format json` 的 stdout）。短于 `minSeconds` 秒的轮不响，`0` 每轮响；Esc 取消与用户中断不响。`"notifications": false` 一键关。ACP 不发铃——宿主经 `stopReason` 自建通知。
-- `"notifications": { "voice": { "enabled": true } }` 同样时机追加**语音播报**（macOS `say` / Windows 系统语音 / Linux `spd-say`→`espeak`，均为系统自带、无需安装）：权限等待念「需要您确认一下，…」，回合结束念「任务完成」加不超过 50 字的小结（小模型生成，失败退回复复首行），出错念「任务出错」。语音与铃同门控、**默认关**——只在铃响时发声，短轮与取消照旧静默；`"speaker": "Tingting"` 可指定嗓音名（Windows 如 `Huihui`，缺省用系统默认）。
+- `"notifications": { "voice": { "enabled": true } }` 同样时机追加**语音播报**（macOS `say` / Windows 系统语音 / Linux `spd-say`→`espeak`，均为系统自带、无需安装）：权限等待念「需要您确认一下，…」，回合结束念「任务完成」加一句简短的小结（小模型生成，失败退回复复首行；简短由提示词约束，仅失控超长才在 200 字符处兜底截断），出错念「任务出错」。语音与铃同门控、**默认关**——只在铃响时发声，短轮与取消照旧静默；`"speaker": "Tingting"` 可指定嗓音名（Windows 如 `Huihui`，缺省用系统默认）。
 
 这几个字段也可以用命令改（免手改 JSON）：
 
@@ -190,7 +190,7 @@ transcode run "提示词" [--format text|json] [--mode readonly|auto|plan] [--mo
 
 - **默认 readonly**：只读与搜索照常，变更类操作（写/改文件、执行命令）被拒；任务因此无果而终时 stderr 提示加 `--mode auto` 放开，退出码 1。`plan` 同 REPL 的 plan 模式。非交互没有问人通道，`ask` 判定（权限模式默认问询或配置的 `ask` 规则）一律按拒绝处理
 - **stdout 保持纯净**：text 模式只输出最终回复全文；`--format json` 输出单个 JSON 对象（`ok`、`stopReason`、`reply`、`sessionId`、`usage`、`toolCalls`、`model`、`mode`、`cwd`，失败时另有 `error` 给出 stderr 引导/错误原文）。`ok` 是脚本判断成败的字段（等价于退出码 0/1）。每个工具调用一行 `⚙ <工具> <对象> ✓/✗`、引导与报错都走 stderr，重定向不会混入诊断
-- **结束铃**：跑完（或跑挂）时终端响一声（同 REPL 的回合完成通知，stderr）——挂计划任务夜里跑、人在旁边干别的，结束了会被叫回来；被中断的运行不响。阈值与开关同 `notifications` 配置；开启 `notifications.voice` 后，run 结束还会用系统语音念一句 ≤50 字的小结（输出打印完再念，不挡 stdout，小结失败不影响运行结果）
+- **结束铃**：跑完（或跑挂）时终端响一声（同 REPL 的回合完成通知，stderr）——挂计划任务夜里跑、人在旁边干别的，结束了会被叫回来；被中断的运行不响。阈值与开关同 `notifications` 配置；开启 `notifications.voice` 后，run 结束还会用系统语音念一句简短的小结（输出打印完再念，不挡 stdout，小结失败不影响运行结果）
 - **退出码**：0 = 正常结束（含模型答复“做不到”——那是回复，不是失败）；1 = 用法错误 / 运行错误（模型连接失败重试耗尽、轮次停滞或达到上限、被中断）/ 权限拦截无果而终，CI 直接据此判成败
 - **会话与统计照常落盘**：`--model` 缺省取配置里保存的模型，同 REPL（否则 `opus`），工作目录取当前目录；json 里的 `sessionId` 可在 REPL 里 `/resume <id>` 接着聊
 - v1 的 run 不接 MCP：配置了 MCP 服务器时忽略，stderr 提示一行
@@ -477,7 +477,7 @@ transcode mcp list
 - **`/` 命令补全**：弹出前缀匹配的命令，↑↓ 选择，Tab / Enter 补全，Esc 关闭
 - **↑ / ↓**：翻出之前输入过的内容
 - **Esc**：先关掉打开的弹窗或选择器；生成中则取消当前回合；队列非空则清空队列；都没有时退出程序
-- **回合完成通知**：长任务跑完、出错、或权限确认在等你时，终端收到一声铃（OSC 9 系统通知 + BEL 兜底，写 stderr）——切走窗口也会被叫回来。默认 10 秒内短轮不响，Esc 取消不响；`~/.transcode.json` 的 `notifications` 段可调（见「升级与自动更新」节的配置说明）。开启 `notifications.voice` 后这些时机同时**语音播报**——权限等待念确认提示、跑完念 ≤50 字小结、出错念任务出错，三平台用系统自带 TTS
+- **回合完成通知**：长任务跑完、出错、或权限确认在等你时，终端收到一声铃（OSC 9 系统通知 + BEL 兜底，写 stderr）——切走窗口也会被叫回来。默认 10 秒内短轮不响，Esc 取消不响；`~/.transcode.json` 的 `notifications` 段可调（见「升级与自动更新」节的配置说明）。开启 `notifications.voice` 后这些时机同时**语音播报**——权限等待念确认提示、跑完念简短小结、出错念任务出错，三平台用系统自带 TTS
 - **授权提示**：`y` 或回车允许这一次，`a` 本会话总是允许同类调用（提示里写明将记住的规则），`n` 拒绝。详见「权限规则」
 
 ## 联网工具
