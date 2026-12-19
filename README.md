@@ -117,6 +117,7 @@ bun run test:acp:real        # 完整 ACP + 工具调用（会创建临时 works
 | `TRANSCODE_COMPACT_TOKENS` | 自动压缩的上下文预算（token），低于 `autoCompact.byModel`、高于全局配置；旧变量 `TRANSCODE_COMPACT_CHARS` 按 `/4` 折算 |
 | `TRANSCODE_CONFIG_PATH` | 配置文件路径，默认 `~/.transcode.json` |
 | `TRANSCODE_USER_DIR` | 用户目录，默认 `~/.transcode`（全局指令 `TRANS.md` 与 `memory/`） |
+| `TRANSCODE_PROJECTS_DIR` | 项目级状态根目录，默认 `~/.transcode/projects`（各项目的 `memory/` 按规范化路径分目录存放） |
 | `TRANSCODE_SESSIONS_DIR` | 会话保存目录，默认 `~/.transcode/sessions` |
 | `TRANSCODE_STATS_DIR` | 会话统计目录，默认 `~/.transcode/stats`（`transcode stats` 报表的数据源） |
 | `TRANSCODE_SKIP_UPDATE` | 设为 `1` 关闭启动时的自动更新 |
@@ -231,9 +232,9 @@ transcode stats [--days N]
 | `/sessions [关键词]` | 列出或搜索历史对话（见「会话」） |
 | `/resume [序号\|id\|标题片段] [N]` | 恢复历史对话（见「会话」） |
 | `/init` | 让 Agent 分析项目并生成 `TRANS.md` |
-| `/memory` | 查看用户记忆（全局指令 + 记忆索引） |
-| `/remember <text>` | 手动保存一条记忆 |
-| `/forget <name>` | 删除一条记忆 |
+| `/memory` | 查看用户与项目两级记忆（全局指令 + 两份记忆索引） |
+| `/remember <text>` | 手动保存一条全局记忆 |
+| `/forget <name>` | 删除一条记忆（先用户级、后项目级） |
 | `/search` | 配置联网搜索商与 key |
 | `/mcp` | 列出 MCP 服务器的来源、状态、工具数与错误(见「MCP 服务器」) |
 | `/skills` | 列出可用技能(名称/来源/描述;`/<技能名>` 直接调用);`/skills install <src> [--project]` 安装外部技能(见「技能」) |
@@ -317,8 +318,8 @@ ACP 默认权限模式是 `auto`（与 REPL 一致）：变更类操作直接执
 | `dispatch_agent` | 派发子 Agent：独立模型 + 工具白名单 + 自己的回合循环，只回传最终报告 | 是 |
 | `web_fetch` | 抓取 URL 返回可读文本（见「联网工具」） | 否 |
 | `web_search` | 联网搜索，配置了搜索商之后才对模型可见（见「联网工具」） | 否 |
-| `memory_save` | 保存或更新一条用户记忆：一次一条，跨会话生效（见「用户记忆」） | 是 |
-| `memory_delete` | 按名称删除一条用户记忆 | 是 |
+| `memory_save` | 保存或更新一条记忆：一次一条，跨会话生效；带 `scope` 选用户级/项目级，同名保存即整条重写（见「用户记忆」） | 是 |
+| `memory_delete` | 按名称删除一条记忆，先用户级后项目级，可限定 `scope` | 是 |
 
 **bash 免确认规则**：`ls`/`cat`/`grep`/`git status` 等只读命令（含管道、`2>/dev/null` 等无害重定向）自动放行并在结果行标注 `(read-only)`；写入重定向、命令替换、危险参数（`find -delete`、`sed -i`…）照常逐次确认。连续重复调用（含 A-B-A-B 振荡）会被熔断并引导换路子。
 
@@ -442,12 +443,15 @@ transcode mcp list
 
 ## 用户记忆
 
-跨会话、跨项目记住你的偏好与对 Agent 的纠正，存放在 `~/.transcode/`：
+跨会话记住你的偏好、对 Agent 的纠正与各项目的持久事实，分两级存放在 `~/.transcode/`：
 
 - **全局指令** `~/.transcode/TRANS.md`——手写一次、所有项目生效（"所有项目用 bun"、"commit 用中文"）
-- **自动记忆** `~/.transcode/memory/`——一条事实一个文件，`MEMORY.md` 是索引。Agent 有 `memory_save` / `memory_delete` 工具：你纠正它的行为或表达持久偏好时，它会自己记下来（`ask` 模式下每次写入或删除都会先问你）；也可以直接 `/remember <text>` 手动存、`/forget <name>` 删、`/memory` 查看
+- **用户级记忆** `~/.transcode/memory/`——跨项目通用的偏好与习惯，一条事实一个文件，`MEMORY.md` 是索引
+- **项目级记忆** `~/.transcode/projects/<项目路径>/memory/`——只随本工作区生效的项目事实与仓库惯例（测试、发布流程、踩过的坑），与用户级各自独立一份索引
 
-注入预算 12k 字符，超预算整条省略最低优先级（user > feedback > project > reference）并在提示中注明。记忆目录文件是事实源，`MEMORY.md` 删除后会自动重建。测试与隔离用环境变量 `TRANSCODE_USER_DIR` 覆盖根目录。
+Agent 有 `memory_save` / `memory_delete` 工具（`ask` 模式下每次写入或删除都会先问你）：`memory_save` 带 `scope` 参数选作用域，不传时按类型路由（`project` 类条目默认落项目级，其余默认用户级）。无需提醒也会自动沉淀：你确认过的习惯、对它的纠正、以及上一个会话里踩过又出现的坑，都会主动记下；动手保存前会先查重，更新既有条目而不是新建重复。**更新语义**：同名保存即删除加重写（不留历史），回复会带出旧内容首行；每条记忆带 `modified` 时间戳，注入时标注日期，提示 Agent"记忆是时点快照，依赖前先验证现状"。也可以直接 `/remember <text>` 手动存（用户级）、`/forget <name>` 删（先用户级后项目级）、`/memory` 查看两级索引。
+
+两级各 12k 字符注入预算，超预算整条省略最低优先级（user > feedback > project > reference）并在提示中注明。记忆目录文件是事实源，`MEMORY.md` 删除后会自动重建。测试与隔离用环境变量 `TRANSCODE_USER_DIR` / `TRANSCODE_PROJECTS_DIR` 覆盖根目录。
 
 ## 会话
 

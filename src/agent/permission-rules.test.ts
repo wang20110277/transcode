@@ -321,6 +321,16 @@ describe('other tools', () => {
     expect(ruleMatches(rule('todo_write', 'ask'), call('todo_write', {}))).toBe(true);
   });
 
+  test('memory_save/delete with scope: name-keyed rules still match on name, scope cannot bypass', () => {
+    const scopedSave = call('memory_save', { name: 'repo-habit', type: 'feedback', content: 'x', scope: 'project' });
+    expect(ruleMatches(rule('memory_save(repo-habit)'), scopedSave)).toBe(true);
+    expect(ruleMatches(rule('memory_save(other)'), scopedSave)).toBe(false);
+
+    const scopedDelete = call('memory_delete', { name: 'repo-habit', scope: 'project' });
+    expect(ruleMatches(rule('memory_delete(repo-habit)'), scopedDelete)).toBe(true);
+    expect(ruleMatches(rule('memory_delete(other)'), scopedDelete)).toBe(false);
+  });
+
   test('a rule never matches a call of another tool', () => {
     expect(ruleMatches(rule('read_file(.env*)', 'deny'), bashCall('cat .env'))).toBe(false);
     expect(ruleMatches(rule('grep(.env*)', 'deny'), fileCall('read_file', '.env'))).toBe(false);
