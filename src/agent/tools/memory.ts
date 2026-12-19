@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import type { AgentTool } from './types.js';
-import { deleteMemory, saveMemory, type MemoryType } from '../memory.js';
+import { deleteMemory, saveMemory, type MemoryScope, type MemoryType } from '../memory.js';
+
+const SCOPE_DOC =
+  'user=global (all projects); project=this workspace only. ' +
+  'Default: type project → project, others → user.';
 
 export const memorySaveTool: AgentTool = {
   name: 'memory_save',
@@ -8,8 +12,12 @@ export const memorySaveTool: AgentTool = {
     'Save or update a user memory — a durable fact that should outlive this conversation: ' +
     'who the user is and their preferences (user), a correction to your own behavior (feedback), ' +
     'a lasting project constraint (project), or a pointer to an external resource (reference). ' +
-    'One fact per call. Do NOT save: code structure (read the code instead), git history ' +
-    '(git log answers it), temporary task state (use todo_write), or anything TRANS.md already covers.',
+    'One fact per call. Saving with an existing name REPLACES that memory (delete + rewrite, no ' +
+    'history kept): read the loaded entry first and carry its context into the rewrite. Record ' +
+    'without being asked when the user confirms a habit, corrects you, or a problem you hit in an ' +
+    'earlier session shows up again — and update the existing entry instead of saving a near-duplicate. ' +
+    'Do NOT save: code structure (read the code instead), git history (git log answers it), ' +
+    'temporary task state (use todo_write), or anything the global instructions already covers.',
   kind: 'edit',
   isMutating: true,
   schema: z.object({
@@ -26,17 +34,21 @@ export const memorySaveTool: AgentTool = {
       .nullable()
       .optional()
       .describe('One-line hook for the index; defaults to the first line of content'),
+    scope: z.enum(['user', 'project']).nullable().optional().describe(SCOPE_DOC),
   }),
   title: (input) => `memory_save ${input.name}`,
   async execute(input) {
     try {
-      const { entry } = await saveMemory({
+      const { entry, scope, created, previousFirstLine } = await saveMemory({
         name: String(input.name),
         type: input.type as MemoryType,
         content: String(input.content),
         description: input.description ? String(input.description) : undefined,
+        scope: (input.scope ?? undefined) as MemoryScope | undefined,
       });
-      return `Saved memory ${entry.name} (type=${entry.type}).`;
+      return created
+        ? `Saved memory ${entry.name} (${scope} scope).`
+        : `Updated memory ${entry.name} (was: ${previousFirstLine}).`;
     } catch (error) {
       return `Error: ${error instanceof Error ? error.message : String(error)}`;
     }
@@ -47,16 +59,18 @@ export const memoryDeleteTool: AgentTool = {
   name: 'memory_delete',
   description:
     'Delete a saved user memory by name — use when the user asks to forget something ' +
-    'or a memory turned out to be wrong.',
+    'or a memory turned out to be wrong. Without a scope both levels are searched ' +
+    '(user first, then project); the reply names the side it deleted from.',
   kind: 'delete',
   isMutating: true,
   schema: z.object({
     name: z.string().min(1).describe('Name of the memory to delete'),
+    scope: z.enum(['user', 'project']).nullable().optional().describe(SCOPE_DOC),
   }),
   title: (input) => `memory_delete ${input.name}`,
   async execute(input) {
     const name = String(input.name);
-    const removed = await deleteMemory(name);
-    return removed ? `Deleted memory ${name}.` : `not found: no memory named '${name}'`;
+    const removed = await deleteMemory(name, (input.scope ?? undefined) as MemoryScope | undefined);
+    return removed ? `Deleted memory ${name} (${removed} scope).` : `not found: no memory named '${name}'`;
   },
 };

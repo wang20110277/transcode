@@ -39,7 +39,7 @@ describe('memory tools', () => {
       );
 
       expect(out).toContain('commit-style-zh');
-      expect(out).toContain('feedback');
+      expect(out).toContain('user scope');
 
       const loaded = await loadUserMemory();
       expect(loaded.entries).toHaveLength(1);
@@ -83,6 +83,54 @@ describe('memory tools', () => {
 
       const del = await memoryDeleteTool.execute({ name: '..' }, ctx(session));
       expect(del).toContain('not found');
+    });
+  });
+
+  test('memory_save 带 scope 落项目目录;同名更新返回 Updated + 旧首行', async () => {
+    await withRoot(async (session) => {
+      const first = await memorySaveTool.execute(
+        { name: 'h', type: 'feedback', content: '旧。', scope: 'project' },
+        ctx(session),
+      );
+      expect(first).toContain('Saved memory h (project scope)');
+
+      const second = await memorySaveTool.execute(
+        { name: 'h', type: 'feedback', content: '新。', scope: 'project' },
+        ctx(session),
+      );
+      expect(second).toContain('Updated memory h');
+      expect(second).toContain('旧。');
+
+      const third = await memorySaveTool.execute(
+        { name: 'h', type: 'feedback', content: '再新。', scope: 'project' },
+        ctx(session),
+      );
+      expect(third).toContain('Updated memory h');
+      expect(third).toContain('新。');
+    });
+  });
+
+  test('memory_delete 默认双作用域,文案带作用域', async () => {
+    await withRoot(async (session) => {
+      await memorySaveTool.execute({ name: 'both', type: 'user', content: 'u' }, ctx(session));
+      await memorySaveTool.execute({ name: 'both', type: 'project', content: 'p' }, ctx(session));
+
+      const a = await memoryDeleteTool.execute({ name: 'both' }, ctx(session));
+      expect(a).toContain('Deleted memory both (user scope)');
+      const b = await memoryDeleteTool.execute({ name: 'both' }, ctx(session));
+      expect(b).toContain('Deleted memory both (project scope)');
+      const c = await memoryDeleteTool.execute({ name: 'both' }, ctx(session));
+      expect(c).toContain('not found');
+    });
+  });
+
+  test('未带 scope 走 type 默认路由:type=project 落项目侧', async () => {
+    await withRoot(async (session) => {
+      const out = await memorySaveTool.execute(
+        { name: 'no-scope', type: 'project', content: 'x' },
+        ctx(session),
+      );
+      expect(out).toContain('Saved memory no-scope (project scope)');
     });
   });
 });
