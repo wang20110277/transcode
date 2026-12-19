@@ -274,21 +274,39 @@ export async function saveMemory(input: {
   return { entry, scope, created, ...(previousFirstLine === undefined ? {} : { previousFirstLine }) };
 }
 
-export async function deleteMemory(name: string): Promise<boolean> {
+/**
+ * Single-scope delete. Loose legacy names (lenient-sanitize era, #10) only
+ * ever existed in the user directory, so the loose lookup path stays
+ * user-side only; path separators stay forbidden everywhere.
+ */
+function deleteFrom(dir: string, name: string, allowLoose: boolean): boolean {
   let safe = sanitizeMemoryName(name);
   if (!safe) {
-    // Legacy files created under the lenient sanitize (internal
-    // whitespace) still load — they must stay deletable (#10): allow the
-    // looser name for lookup only; path separators stay forbidden.
+    if (!allowLoose) return false;
     const loose = name.trim();
     if (!loose || loose === '.' || loose === '..' || loose.includes('/') || loose.includes('\\')) {
       return false;
     }
     safe = loose;
   }
-  const target = path.join(memoryDir(), `${safe}.md`);
+  const target = path.join(dir, `${safe}.md`);
   if (!fs.existsSync(target)) return false;
   fs.rmSync(target);
-  rewriteIndex(memoryDir());
+  rewriteIndex(dir);
   return true;
+}
+
+/**
+ * Delete a memory by name. No scope: user first, then project; the return
+ * says which side actually held it (null = not found). An explicit scope
+ * looks only on that side.
+ */
+export async function deleteMemory(name: string, scope?: MemoryScope): Promise<MemoryScope | null> {
+  if (scope === undefined) {
+    if (deleteFrom(memoryDir(), name, true)) return 'user';
+    if (deleteFrom(projectMemoryDir(process.cwd()), name, false)) return 'project';
+    return null;
+  }
+  const dir = scope === 'user' ? memoryDir() : projectMemoryDir(process.cwd());
+  return deleteFrom(dir, name, scope === 'user') ? scope : null;
 }

@@ -125,9 +125,9 @@ describe('memory store', () => {
       await expect(saveMemory({ name: 'a/b', type: 'user', content: 'x' })).rejects.toThrow();
       await expect(saveMemory({ name: '..', type: 'user', content: 'x' })).rejects.toThrow();
 
-      expect(await deleteMemory('a/b')).toBe(false);
-      expect(await deleteMemory('..')).toBe(false);
-      expect(await deleteMemory('')).toBe(false);
+      expect(await deleteMemory('a/b')).toBeNull();
+      expect(await deleteMemory('..')).toBeNull();
+      expect(await deleteMemory('')).toBeNull();
     });
   });
 
@@ -144,14 +144,14 @@ describe('memory store', () => {
       await saveMemory({ name: 'keep-me', type: 'user', content: '留', description: 'k' });
       await saveMemory({ name: 'drop-me', type: 'user', content: '删', description: 'd' });
 
-      expect(await deleteMemory('drop-me')).toBe(true);
+      expect(await deleteMemory('drop-me')).toBe('user');
       expect(existsSync(path.join(memoryDir(), 'drop-me.md'))).toBe(false);
       const index = await fs.readFile(path.join(memoryDir(), 'MEMORY.md'), 'utf8');
       expect(index).toContain('keep-me');
       expect(index).not.toContain('drop-me');
       expect(await loadUserMemory()).toMatchObject({ entries: [expect.objectContaining({ name: 'keep-me' })] });
 
-      expect(await deleteMemory('drop-me')).toBe(false);
+      expect(await deleteMemory('drop-me')).toBeNull();
     });
   });
 
@@ -226,6 +226,27 @@ describe('memory store', () => {
       utimesSync(file, stamp, stamp);
       const loaded = await loadUserMemory();
       expect(loaded.entries[0]?.modified).toBe(stamp.toISOString());
+    });
+  });
+
+  test('默认先 user 后 project,返回删了哪个作用域', async () => {
+    await withRoot(async () => {
+      await saveMemory({ name: 'gone', type: 'project', content: 'x' });
+      expect(await deleteMemory('gone')).toBe('project');
+      await saveMemory({ name: 'gone', type: 'user', content: 'x' });
+      await saveMemory({ name: 'gone', type: 'project', content: 'x' });
+      expect(await deleteMemory('gone')).toBe('user'); // user 优先
+      expect(existsSync(path.join(projectMemoryDir(process.cwd()), 'gone.md'))).toBe(true);
+      expect(await deleteMemory('gone')).toBe('project');
+      expect(await deleteMemory('gone')).toBeNull();
+    });
+  });
+
+  test('显式 scope 只查该侧', async () => {
+    await withRoot(async () => {
+      await saveMemory({ name: 'only-p', type: 'project', content: 'x' });
+      expect(await deleteMemory('only-p', 'user')).toBeNull(); // user 侧没有
+      expect(await deleteMemory('only-p', 'project')).toBe('project');
     });
   });
 });
