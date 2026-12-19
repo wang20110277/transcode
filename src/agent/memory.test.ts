@@ -6,6 +6,7 @@ import {
   USER_MEMORY_BUDGET_CHARS,
   deleteMemory,
   globalInstructionsPath,
+  loadProjectMemory,
   loadUserMemory,
   memoryDir,
   projectMemoryDir,
@@ -247,6 +248,16 @@ describe('memory store', () => {
       await saveMemory({ name: 'only-p', type: 'project', content: 'x' });
       expect(await deleteMemory('only-p', 'user')).toBeNull(); // user 侧没有
       expect(await deleteMemory('only-p', 'project')).toBe('project');
+    });
+  });
+
+  test('loadProjectMemory 独立预算与 omitted', async () => {
+    await withRoot(async () => {
+      await saveMemory({ name: 'p1', type: 'project', content: 'a'.repeat(USER_MEMORY_BUDGET_CHARS / 2) });
+      await saveMemory({ name: 'p2', type: 'reference', content: 'b'.repeat(USER_MEMORY_BUDGET_CHARS), scope: 'project' });
+      const m = await loadProjectMemory(process.cwd());
+      expect(m.entries.map((e) => e.name)).toEqual(['p1']);
+      expect(m.omitted).toEqual(['p2']);
     });
   });
 });

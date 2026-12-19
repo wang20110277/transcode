@@ -1,5 +1,12 @@
 import { getRouting } from '../provider/provider.js';
-import { loadUserMemory, renderMemoryIndex, type UserMemory } from './memory.js';
+import {
+  loadProjectMemory,
+  loadUserMemory,
+  renderMemoryIndex,
+  type MemoryEntry,
+  type ScopedMemory,
+  type UserMemory,
+} from './memory.js';
 import { loadConfig } from '../config.js';
 import { normalizeWebSearchConfig } from '../provider/web-search.js';
 import { loadHierarchyContext } from './context-files.js';
@@ -25,6 +32,8 @@ export interface ProjectContext {
   projectFiles: { path: string; content: string }[];
   /** User-level memory (global instructions + memories); loaded alongside project files. */
   userMemory?: UserMemory;
+  /** Project-scope memories (this workspace); loaded alongside user-level memory. */
+  projectMemory?: ScopedMemory;
   /** Discoverable skills; only winners (no shadowedBy) list in the prompt. */
   skills?: Array<{
     name: string;
@@ -152,16 +161,22 @@ async function gitBranch(cwd: string): Promise<string | undefined> {
 }
 
 export async function loadProjectContext(cwd: string): Promise<ProjectContext> {
-  // Parallel (#13): the hierarchy walk, the git branch probe and user
-  // memory are independent — ACP rebuilds this every prompt.
-  const [projectFiles, branch, userMemory, skills, subagents] = await Promise.all([
+  // Parallel (#13): the hierarchy walk, the git branch probe and both
+  // memory scopes are independent — ACP rebuilds this every prompt.
+  const [projectFiles, branch, userMemory, projectMemory, skills, subagents] = await Promise.all([
     loadHierarchyContext(cwd),
     gitBranch(cwd),
     loadUserMemory(),
+    loadProjectMemory(cwd),
     discoverSkills(cwd),
     discoverAgentFiles(cwd),
   ]);
-  return { cwd, gitBranch: branch, projectFiles, userMemory, skills, subagents };
+  return { cwd, gitBranch: branch, projectFiles, userMemory, projectMemory, skills, subagents };
+}
+
+/** Entry title with the last-write date (staleness signal) when known. */
+function entryHeader(entry: MemoryEntry): string {
+  return entry.modified === undefined ? entry.name : `${entry.name} (${entry.modified.slice(0, 10)})`;
 }
 
 export function buildSystemPrompt(
@@ -207,24 +222,42 @@ export function buildSystemPrompt(
     '- Never claim a command succeeded unless you actually ran it and saw the result.',
     '- When the task is complete, reply with a short summary of what changed and any verification performed.',
     '- If a tool fails, read the error and adapt instead of repeating the same call.',
-    '- When the user corrects your behavior or states a lasting preference, save it with ' +
-      'memory_save; before relying on a possibly stale memory, verify it still holds.',
+    '- Auto-record durable facts with memory_save — pick the scope: user = global, project = ' +
+      'this workspace. Record without being asked when the user corrects you, confirms a habit, ' +
+      'or a problem you hit in an earlier session shows up again; check the loaded memories first ' +
+      'and update the existing entry (same name = full rewrite, no history kept) instead of ' +
+      'saving a near-duplicate.',
+    '- Memories are point-in-time snapshots: before relying on a possibly stale memory, verify it ' +
+      'still holds; when one conflicts with reality, update or delete it in the same turn.',
   ];
 
   const memory = context.userMemory;
-  if (memory && (memory.globalInstructions || memory.entries.length > 0 || memory.omitted.length > 0)) {
+  const projectMemory = context.projectMemory;
+  const userHas =
+    !!memory && (!!memory.globalInstructions || memory.entries.length > 0 || memory.omitted.length > 0);
+  const projectHas = !!projectMemory && (projectMemory.entries.length > 0 || projectMemory.omitted.length > 0);
+  if (userHas || projectHas) {
     sections.push('', '## User memory');
-    if (memory.globalInstructions) {
+    if (memory?.globalInstructions) {
       sections.push('', '### Global instructions', memory.globalInstructions);
     }
-    if (memory.entries.length > 0) {
-      sections.push('', '### Memory', renderMemoryIndex(memory.entries).trim());
+    if (memory && memory.entries.length > 0) {
+      sections.push('', '### Global memory', renderMemoryIndex(memory.entries).trim());
       for (const entry of memory.entries) {
-        sections.push('', `#### ${entry.name}`, entry.content);
+        sections.push('', `#### ${entryHeader(entry)}`, entry.content);
       }
     }
-    if (memory.omitted.length > 0) {
+    if (memory && memory.omitted.length > 0) {
       sections.push('', `(omitted: ${memory.omitted.join(', ')})`);
+    }
+    if (projectMemory && projectMemory.entries.length > 0) {
+      sections.push('', '### Project memory (this workspace)', renderMemoryIndex(projectMemory.entries).trim());
+      for (const entry of projectMemory.entries) {
+        sections.push('', `#### ${entryHeader(entry)}`, entry.content);
+      }
+    }
+    if (projectMemory && projectMemory.omitted.length > 0) {
+      sections.push('', `(project memory omitted: ${projectMemory.omitted.join(', ')})`);
     }
   }
 

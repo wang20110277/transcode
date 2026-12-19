@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, promises as fs, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { INIT_PROMPT, buildSystemPrompt, loadProjectContext } from './system-prompt.js';
+import { projectSlugDir } from '../sessions/store.js';
 import { setRouting } from '../provider/provider.js';
 
 describe('buildSystemPrompt', () => {
@@ -162,6 +163,92 @@ describe('user memory injection', () => {
       expect(context.userMemory?.globalInstructions).toBe('Global rule: bun only.');
       expect(context.userMemory?.entries[0]?.name).toBe('pref-editor');
       expect(context.userMemory?.omitted).toEqual([]);
+    } finally {
+      delete process.env.TRANSCODE_USER_DIR;
+      rmSync(userRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('dual-scope memory injection', () => {
+  test('双作用域渲染:### Global memory 与 ### Project memory 分节,条目带日期', () => {
+    const prompt = buildSystemPrompt({
+      cwd: '/tmp',
+      projectFiles: [],
+      userMemory: {
+        globalInstructions: 'R.',
+        entries: [
+          {
+            name: 'u1',
+            type: 'user' as const,
+            description: 'd',
+            content: 'c',
+            modified: '2026-12-19T00:00:00Z',
+          },
+        ],
+        omitted: [],
+      },
+      projectMemory: {
+        entries: [
+          {
+            name: 'p1',
+            type: 'project' as const,
+            description: 'd',
+            content: 'c',
+            modified: '2026-12-01T00:00:00Z',
+          },
+        ],
+        omitted: ['dropped-p'],
+      },
+    });
+    expect(prompt).toContain('### Global memory');
+    expect(prompt).toContain('### Project memory (this workspace)');
+    expect(prompt).toContain('#### u1 (2026-12-19)');
+    expect(prompt).toContain('#### p1 (2026-12-01)');
+    expect(prompt).toContain('(project memory omitted: dropped-p)');
+    expect(prompt.indexOf('### Global memory')).toBeLessThan(
+      prompt.indexOf('### Project memory (this workspace)'),
+    );
+  });
+
+  test('仅 projectMemory 非空也渲染;两者皆空不渲染;指引含自动沉淀', () => {
+    const onlyProject = buildSystemPrompt({
+      cwd: '/tmp',
+      projectFiles: [],
+      userMemory: { globalInstructions: null, entries: [], omitted: [] },
+      projectMemory: {
+        entries: [{ name: 'p1', type: 'project' as const, description: 'd', content: 'c' }],
+        omitted: [],
+      },
+    });
+    expect(onlyProject).toContain('### Project memory (this workspace)');
+
+    const neither = buildSystemPrompt({
+      cwd: '/tmp',
+      projectFiles: [],
+      userMemory: { globalInstructions: null, entries: [], omitted: [] },
+      projectMemory: { entries: [], omitted: [] },
+    });
+    expect(neither).not.toContain('## User memory');
+    expect(neither).toContain('memory_save');
+    expect(neither).toContain('Record without being asked');
+  });
+
+  test('loadProjectContext 集成:projects/<slug>/memory 条目 → context.projectMemory 装载', async () => {
+    const dir = workspace();
+    const userRoot = mkdtempSync(path.join(tmpdir(), 'transcode-proj-memory-'));
+    process.env.TRANSCODE_USER_DIR = userRoot;
+    try {
+      const projDir = path.join(userRoot, 'projects', projectSlugDir(dir), 'memory');
+      mkdirSync(projDir, { recursive: true });
+      writeFileSync(
+        path.join(projDir, 'repo-habit.md'),
+        '---\nname: repo-habit\ntype: feedback\ndescription: 琐碎改动直连 main\n---\n本仓库琐碎改动直连 main。\n',
+      );
+
+      const context = await loadProjectContext(dir);
+      expect(context.projectMemory?.entries[0]?.name).toBe('repo-habit');
+      expect(context.projectMemory?.omitted).toEqual([]);
     } finally {
       delete process.env.TRANSCODE_USER_DIR;
       rmSync(userRoot, { recursive: true, force: true });

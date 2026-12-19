@@ -31,6 +31,12 @@ export interface UserMemory {
   omitted: string[];
 }
 
+/** One memory scope's load: entries that fit the budget, plus what was dropped. */
+export interface ScopedMemory {
+  entries: MemoryEntry[];
+  omitted: string[];
+}
+
 export const USER_MEMORY_BUDGET_CHARS = 12_000;
 
 /** Over-budget drop priority: user facts survive longest, pointers go first. */
@@ -201,6 +207,26 @@ function deriveDescription(content: string): string {
   return first.length > DESCRIPTION_MAX_CHARS ? first.slice(0, DESCRIPTION_MAX_CHARS) : first;
 }
 
+/**
+ * One scope's entries under a char budget: drop whole entries (never clip
+ * mid-fact), lowest priority first, ties resolved to the last in
+ * alphabetical display order.
+ */
+function loadScope(dir: string, remaining: number): ScopedMemory {
+  const kept = scanEntries(dir);
+  const omitted: string[] = [];
+  const totalCost = () => kept.reduce((sum, e) => sum + renderMemoryFile(e).length, 0);
+  while (totalCost() > remaining && kept.length > 0) {
+    let victim = 0;
+    for (let i = 1; i < kept.length; i++) {
+      if (PRIORITY[kept[i].type] <= PRIORITY[kept[victim].type]) victim = i;
+    }
+    omitted.push(kept[victim].name);
+    kept.splice(victim, 1);
+  }
+  return { entries: kept, omitted };
+}
+
 export async function loadUserMemory(): Promise<UserMemory> {
   let globalInstructions: string | null = null;
   let remaining = USER_MEMORY_BUDGET_CHARS;
@@ -217,21 +243,13 @@ export async function loadUserMemory(): Promise<UserMemory> {
     // No global instructions file yet.
   }
 
-  // Over budget: drop whole entries (never clip mid-fact), lowest priority
-  // first, ties resolved to the last in alphabetical display order.
-  const kept = scanEntries(memoryDir());
-  const omitted: string[] = [];
-  const totalCost = () => kept.reduce((sum, e) => sum + renderMemoryFile(e).length, 0);
-  while (totalCost() > remaining && kept.length > 0) {
-    let victim = 0;
-    for (let i = 1; i < kept.length; i++) {
-      if (PRIORITY[kept[i].type] <= PRIORITY[kept[victim].type]) victim = i;
-    }
-    omitted.push(kept[victim].name);
-    kept.splice(victim, 1);
-  }
+  const { entries, omitted } = loadScope(memoryDir(), remaining);
+  return { globalInstructions, entries, omitted };
+}
 
-  return { globalInstructions, entries: kept, omitted };
+/** Project-scope memory for the workspace at cwd; its own independent budget. */
+export async function loadProjectMemory(cwd: string): Promise<ScopedMemory> {
+  return loadScope(projectMemoryDir(cwd), USER_MEMORY_BUDGET_CHARS);
 }
 
 export async function saveMemory(input: {
