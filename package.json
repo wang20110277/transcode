@@ -3,7 +3,7 @@
   "version": "0.34.1",
   "description": "AI-powered multi-model coding CLI",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "engines": {
     "node": ">=22"
   },
@@ -17,7 +17,8 @@
     "dist",
     "docs",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "bin": {
     "transcode": "./dist/cli.js"
