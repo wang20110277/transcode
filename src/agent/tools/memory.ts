@@ -1,10 +1,15 @@
 import { z } from 'zod';
-import type { AgentTool } from './types.js';
+import type { AgentTool, ToolContext } from './types.js';
 import { deleteMemory, saveMemory, type MemoryScope, type MemoryType } from '../memory.js';
 
 const SCOPE_DOC =
   'user=global (all projects); project=this workspace only. ' +
   'Default: type project → project, others → user.';
+
+/** The workspace a project-scope call resolves to: the session's root, not the process cwd. */
+function workspaceRoot(ctx: ToolContext | undefined): string {
+  return ctx?.session?.rootCwd ?? ctx?.cwd ?? process.cwd();
+}
 
 export const memorySaveTool: AgentTool = {
   name: 'memory_save',
@@ -37,18 +42,27 @@ export const memorySaveTool: AgentTool = {
     scope: z.enum(['user', 'project']).nullable().optional().describe(SCOPE_DOC),
   }),
   title: (input) => `memory_save ${input.name}`,
-  async execute(input) {
+  async execute(input, ctx) {
     try {
-      const { entry, scope, created, previousFirstLine } = await saveMemory({
+      const { entry, scope, created, previousFirstLine, crossScopeName } = await saveMemory({
         name: String(input.name),
         type: input.type as MemoryType,
         content: String(input.content),
         description: input.description ? String(input.description) : undefined,
         scope: (input.scope ?? undefined) as MemoryScope | undefined,
+        cwd: workspaceRoot(ctx),
       });
-      return created
+      const base = created
         ? `Saved memory ${entry.name} (${scope} scope).`
         : `Updated memory ${entry.name} (was: ${previousFirstLine}).`;
+      // A fresh save that forks a same-name memory in the other scope (e.g.
+      // a legacy global project-type entry) says so — the stale copy keeps
+      // injecting otherwise.
+      const forkNote =
+        crossScopeName === undefined
+          ? ''
+          : ` note: a ${crossScopeName}-scope memory with this name also exists — pass scope:'${crossScopeName}' to update it, or memory_delete it first.`;
+      return `${base}${forkNote}`;
     } catch (error) {
       return `Error: ${error instanceof Error ? error.message : String(error)}`;
     }
@@ -68,9 +82,13 @@ export const memoryDeleteTool: AgentTool = {
     scope: z.enum(['user', 'project']).nullable().optional().describe(SCOPE_DOC),
   }),
   title: (input) => `memory_delete ${input.name}`,
-  async execute(input) {
+  async execute(input, ctx) {
     const name = String(input.name);
-    const removed = await deleteMemory(name, (input.scope ?? undefined) as MemoryScope | undefined);
+    const removed = await deleteMemory(
+      name,
+      (input.scope ?? undefined) as MemoryScope | undefined,
+      workspaceRoot(ctx),
+    );
     return removed ? `Deleted memory ${name} (${removed} scope).` : `not found: no memory named '${name}'`;
   },
 };

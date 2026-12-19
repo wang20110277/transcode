@@ -81,6 +81,12 @@ export interface SaveMemoryResult {
   created: boolean;
   /** First non-empty line of the replaced memory's content; undefined for a fresh save. */
   previousFirstLine?: string;
+  /**
+   * A fresh save whose name already exists in the OTHER scope (typical:
+   * legacy global project-type entries) — surfaced so callers can warn
+   * about the fork instead of silently shadowing the stale copy.
+   */
+  crossScopeName?: MemoryScope;
 }
 
 /**
@@ -286,10 +292,31 @@ export async function saveMemory(input: {
   } catch {
     // No existing memory under this name: a fresh save.
   }
+  // A fresh save that forks a same-name memory in the other scope (typical:
+  // legacy global project-type entries) reports the fork instead of
+  // silently shadowing the stale copy.
+  let crossScopeName: MemoryScope | undefined;
+  if (created) {
+    const otherScope: MemoryScope = scope === 'user' ? 'project' : 'user';
+    try {
+      const other = parseMemoryFile(
+        fs.readFileSync(path.join(dirFor(otherScope, input.cwd), `${name}.md`), 'utf8'),
+      );
+      if (other) crossScopeName = otherScope;
+    } catch {
+      // No same-name memory in the other scope.
+    }
+  }
   fs.mkdirSync(dir, { recursive: true });
   writeAtomic(path.join(dir, `${name}.md`), renderMemoryFile(entry));
   rewriteIndex(dir);
-  return { entry, scope, created, ...(previousFirstLine === undefined ? {} : { previousFirstLine }) };
+  return {
+    entry,
+    scope,
+    created,
+    ...(previousFirstLine === undefined ? {} : { previousFirstLine }),
+    ...(crossScopeName === undefined ? {} : { crossScopeName }),
+  };
 }
 
 /**
@@ -317,14 +344,19 @@ function deleteFrom(dir: string, name: string, allowLoose: boolean): boolean {
 /**
  * Delete a memory by name. No scope: user first, then project; the return
  * says which side actually held it (null = not found). An explicit scope
- * looks only on that side.
+ * looks only on that side. cwd is the caller's workspace (default
+ * process.cwd()) — tools pass the session workspace so project-scope
+ * deletes land where the saves did.
  */
-export async function deleteMemory(name: string, scope?: MemoryScope): Promise<MemoryScope | null> {
+export async function deleteMemory(
+  name: string,
+  scope?: MemoryScope,
+  cwd?: string,
+): Promise<MemoryScope | null> {
   if (scope === undefined) {
     if (deleteFrom(memoryDir(), name, true)) return 'user';
-    if (deleteFrom(projectMemoryDir(process.cwd()), name, false)) return 'project';
+    if (deleteFrom(dirFor('project', cwd), name, false)) return 'project';
     return null;
   }
-  const dir = scope === 'user' ? memoryDir() : projectMemoryDir(process.cwd());
-  return deleteFrom(dir, name, scope === 'user') ? scope : null;
+  return deleteFrom(dirFor(scope, cwd), name, scope === 'user') ? scope : null;
 }

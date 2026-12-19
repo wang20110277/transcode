@@ -260,6 +260,41 @@ describe('memory store', () => {
       expect(m.omitted).toEqual(['p2']);
     });
   });
+
+  test('deleteMemory 可指定 cwd,与保存侧对齐', async () => {
+    await withRoot(async () => {
+      const ws = path.join(root, 'ws-a');
+      await saveMemory({ name: 'p-del', type: 'project', content: 'x', cwd: ws });
+      expect(await deleteMemory('p-del', 'project', ws)).toBe('project');
+      expect(await deleteMemory('p-del', 'project', ws)).toBeNull();
+    });
+  });
+
+  test('新建撞上另一作用域同名 → crossScopeName 提示分叉', async () => {
+    await withRoot(async () => {
+      await writeEntryFile(
+        'legacy-map',
+        '---\nname: legacy-map\ntype: project\ndescription: 旧全局\n---\n旧全局内容。\n',
+      );
+      const r = await saveMemory({ name: 'legacy-map', type: 'project', content: '新项目侧内容。' });
+      expect(r.scope).toBe('project');
+      expect(r.created).toBe(true);
+      expect(r.crossScopeName).toBe('user');
+      const plain = await saveMemory({ name: 'fresh-no-cross', type: 'project', content: 'x' });
+      expect(plain.crossScopeName).toBeUndefined();
+    });
+  });
+
+  test('lenient 时代松散名仍可删(仅 user 侧)', async () => {
+    await withRoot(async () => {
+      await writeEntryFile(
+        'my memory',
+        '---\nname: my memory\ntype: user\ndescription: 松散\n---\n旧内容。\n',
+      );
+      expect(await deleteMemory('my memory')).toBe('user');
+      expect(existsSync(path.join(memoryDir(), 'my memory.md'))).toBe(false);
+    });
+  });
 });
 
 describe('scanEntries robustness', () => {

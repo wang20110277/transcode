@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, promises as fs, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, promises as fs, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createToolSession, type ToolSession } from './session.js';
 import type { ToolContext } from './types.js';
 import { memoryDeleteTool, memorySaveTool } from './memory.js';
-import { loadUserMemory } from '../memory.js';
+import { loadUserMemory, projectMemoryDir } from '../memory.js';
 
 let root: string;
 
@@ -131,6 +131,38 @@ describe('memory tools', () => {
         ctx(session),
       );
       expect(out).toContain('Saved memory no-scope (project scope)');
+    });
+  });
+
+  test('项目作用域按会话工作区(rootCwd)落盘与删除,不随进程 cwd(ACP 对齐)', async () => {
+    await withRoot(async () => {
+      const ws = mkdtempSync(path.join(tmpdir(), 'transcode-acp-ws-'));
+      try {
+        const wsSession = createToolSession(ws);
+        const drifted: ToolContext = { cwd: '/elsewhere-live-cwd', session: wsSession };
+
+        await memorySaveTool.execute({ name: 'acp-fact', type: 'project', content: 'x' }, drifted);
+        expect(existsSync(path.join(projectMemoryDir(ws), 'acp-fact.md'))).toBe(true);
+        expect(existsSync(path.join(projectMemoryDir(process.cwd()), 'acp-fact.md'))).toBe(false);
+
+        const del = await memoryDeleteTool.execute({ name: 'acp-fact' }, drifted);
+        expect(del).toContain('Deleted memory acp-fact (project scope)');
+        expect(existsSync(path.join(projectMemoryDir(ws), 'acp-fact.md'))).toBe(false);
+      } finally {
+        rmSync(ws, { recursive: true, force: true });
+      }
+    });
+  });
+
+  test('新建撞另一作用域同名 → 回复带分叉提示', async () => {
+    await withRoot(async (session) => {
+      await memorySaveTool.execute({ name: 'dup-note', type: 'user', content: '全局。' }, ctx(session));
+      const out = await memorySaveTool.execute(
+        { name: 'dup-note', type: 'project', content: '项目。' },
+        ctx(session),
+      );
+      expect(out).toContain('Saved memory dup-note (project scope)');
+      expect(out).toContain('a user-scope memory with this name also exists');
     });
   });
 });
