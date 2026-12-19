@@ -143,6 +143,37 @@ describe('memory commands', () => {
     });
   });
 
+  test('/memory 列两作用域与各自 root', async () => {
+    await withMemoryRoot(async () => {
+      const { saveMemory, projectMemoryDir } = await import('./agent/memory.js');
+      await saveMemory({ name: 'global-fact', type: 'user', content: 'u', description: '全局事实' });
+      await saveMemory({ name: 'repo-fact', type: 'project', content: 'p', description: '项目事实' });
+
+      const memory = findCommand('memory')!;
+      const result = await memory.execute([], ctx);
+      expect(result.output).toContain('global-fact');
+      expect(result.output).toContain('repo-fact');
+      expect(result.output).toContain(projectMemoryDir(process.cwd()));
+      expect(result.output).toContain('Project memories');
+    });
+  });
+
+  test('/forget 默认先删 user 侧并报作用域;两侧同名先删 user', async () => {
+    await withMemoryRoot(async () => {
+      const { saveMemory } = await import('./agent/memory.js');
+      await saveMemory({ name: 'both-sides', type: 'user', content: 'u', description: 'd' });
+      await saveMemory({ name: 'both-sides', type: 'project', content: 'p', description: 'd' });
+
+      const forget = findCommand('forget')!;
+      const a = await forget.execute(['both-sides'], ctx);
+      expect(a.output).toContain('Forgot both-sides (user scope)');
+      const b = await forget.execute(['both-sides'], ctx);
+      expect(b.output).toContain('Forgot both-sides (project scope)');
+      const c = await forget.execute(['both-sides'], ctx);
+      expect(c.output).toContain('No memory named');
+    });
+  });
+
   test('/forget 命中 → "Forgot <name>.";未命中 → "No memory named"', async () => {
     await withMemoryRoot(async () => {
       const { saveMemory } = await import('./agent/memory.js');
@@ -150,7 +181,7 @@ describe('memory commands', () => {
 
       const forget = findCommand('forget')!;
       const hit = await forget.execute(['drop-me'], ctx);
-      expect(hit.output).toContain('Forgot drop-me.');
+      expect(hit.output).toContain('Forgot drop-me (user scope)');
 
       const miss = await forget.execute(['no-such'], ctx);
       expect(miss.output).toContain('No memory named');

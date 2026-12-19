@@ -14,8 +14,10 @@ import { getRouting, resolveRole, setRouting } from './provider/provider.js';
 import {
   deleteMemory,
   globalInstructionsPath,
+  loadProjectMemory,
   loadUserMemory,
   memoryDir,
+  projectMemoryDir,
   renderMemoryIndex,
   saveMemory,
   userMemoryRoot,
@@ -90,24 +92,43 @@ const commands: Command[] = [
   },
   {
     name: 'memory',
-    description: 'Show user memories (global instructions + memory index)',
+    description: 'Show user and project memories (global instructions + both indexes)',
     execute: async () => {
-      const memory = await loadUserMemory();
-      const lines: string[] = [`Memory root: ${userMemoryRoot()}`];
+      const [memory, projectMemory] = await Promise.all([
+        loadUserMemory(),
+        loadProjectMemory(process.cwd()),
+      ]);
+      const lines: string[] = [
+        `Memory root: ${userMemoryRoot()}`,
+        `Project memory root: ${projectMemoryDir(process.cwd())}`,
+      ];
       lines.push(
         memory.globalInstructions
           ? `Global instructions: ${globalInstructionsPath()} (${memory.globalInstructions.split('\n').length} lines)`
           : `Global instructions: none yet — create ${globalInstructionsPath()}`,
       );
       if (memory.entries.length > 0) {
-        lines.push('Memories:', ...renderMemoryIndex(memory.entries).trim().split('\n'));
+        lines.push('Global memories:', ...renderMemoryIndex(memory.entries).trim().split('\n'));
       } else {
         lines.push('No memories yet. Use /remember <text> to save one.');
+      }
+      if (projectMemory.entries.length > 0) {
+        lines.push(
+          'Project memories (this workspace):',
+          ...renderMemoryIndex(projectMemory.entries).trim().split('\n'),
+        );
+      } else {
+        lines.push('No project memories in this workspace yet.');
       }
       if (memory.omitted.length > 0) {
         lines.push(`(over budget, omitted: ${memory.omitted.join(', ')})`);
       }
-      lines.push('Usage: /remember <text> — save a memory; /forget <name> — delete one.');
+      if (projectMemory.omitted.length > 0) {
+        lines.push(`(project over budget, omitted: ${projectMemory.omitted.join(', ')})`);
+      }
+      lines.push(
+        'Usage: /remember <text> — save a global memory; /forget <name> — delete one (user scope first, then project).',
+      );
       return { output: lines.join('\n') };
     },
   },
@@ -253,7 +274,7 @@ const commands: Command[] = [
       if (!name) return { output: 'Usage: /forget <name>' };
       const removed = await deleteMemory(name);
       return removed
-        ? { output: `Forgot ${name}.` }
+        ? { output: `Forgot ${name} (${removed} scope).` }
         : { output: `No memory named '${name}'.` };
     },
   },
