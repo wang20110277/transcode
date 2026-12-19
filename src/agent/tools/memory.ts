@@ -30,7 +30,7 @@ export const memorySaveTool: AgentTool = {
   title: (input) => `memory_save ${input.name}`,
   async execute(input) {
     try {
-      const entry = await saveMemory({
+      const { entry } = await saveMemory({
         name: String(input.name),
         type: input.type as MemoryType,
         content: String(input.content),

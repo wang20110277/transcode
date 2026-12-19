@@ -8,6 +8,7 @@ import {
   globalInstructionsPath,
   loadUserMemory,
   memoryDir,
+  projectMemoryDir,
   saveMemory,
 } from './memory.js';
 
@@ -32,7 +33,7 @@ async function writeEntryFile(name: string, raw: string): Promise<void> {
 describe('memory store', () => {
   test('save→load 往返:文件 + 索引 + frontmatter 三键', async () => {
     await withRoot(async () => {
-      const entry = await saveMemory({
+      const { entry } = await saveMemory({
         name: 'bun-not-node',
         type: 'feedback',
         content: '所有项目用 bun 跑脚本。',
@@ -133,7 +134,7 @@ describe('memory store', () => {
   test('description 缺省取 content 首个非空行截 60 字符', async () => {
     await withRoot(async () => {
       const long = 'a'.repeat(80);
-      const entry = await saveMemory({ name: 'derived', type: 'user', content: `\n\n${long}` });
+      const { entry } = await saveMemory({ name: 'derived', type: 'user', content: `\n\n${long}` });
       expect(entry.description).toBe('a'.repeat(60));
     });
   });
@@ -151,6 +152,59 @@ describe('memory store', () => {
       expect(await loadUserMemory()).toMatchObject({ entries: [expect.objectContaining({ name: 'keep-me' })] });
 
       expect(await deleteMemory('drop-me')).toBe(false);
+    });
+  });
+
+  test('路由:type=project 默认落项目目录,其余默认全局', async () => {
+    await withRoot(async () => {
+      const r = await saveMemory({ name: 'use-pnpm', type: 'project', content: '本项目用 pnpm。' });
+      expect(r.scope).toBe('project');
+      expect(existsSync(path.join(projectMemoryDir(process.cwd()), 'use-pnpm.md'))).toBe(true);
+      expect(existsSync(path.join(memoryDir(), 'use-pnpm.md'))).toBe(false);
+      const g = await saveMemory({ name: 'bun-first', type: 'feedback', content: '全局习惯。' });
+      expect(g.scope).toBe('user');
+      expect(existsSync(path.join(memoryDir(), 'bun-first.md'))).toBe(true);
+    });
+  });
+
+  test('显式 scope 覆盖默认路由 + TRANSCODE_PROJECTS_DIR 隔离', async () => {
+    await withRoot(async () => {
+      process.env.TRANSCODE_PROJECTS_DIR = path.join(root, 'proj-override');
+      try {
+        const r = await saveMemory({
+          name: 'repo-habit',
+          type: 'feedback',
+          content: '本仓库琐碎改动直连 main。',
+          scope: 'project',
+        });
+        expect(r.scope).toBe('project');
+        expect(existsSync(path.join(projectMemoryDir(process.cwd()), 'repo-habit.md'))).toBe(true);
+      } finally {
+        delete process.env.TRANSCODE_PROJECTS_DIR;
+      }
+    });
+  });
+
+  test('同名保存→created=false 带旧首行;新名→created=true', async () => {
+    await withRoot(async () => {
+      await saveMemory({ name: 'fact', type: 'user', content: '旧内容首行。' });
+      const r = await saveMemory({ name: 'fact', type: 'user', content: '新内容。' });
+      expect(r.created).toBe(false);
+      expect(r.previousFirstLine).toBe('旧内容首行。');
+      const n = await saveMemory({ name: 'fresh', type: 'user', content: 'x' });
+      expect(n.created).toBe(true);
+      expect(n.previousFirstLine).toBeUndefined();
+    });
+  });
+
+  test('跨作用域同名不串扰 + cwd 不存在也能存', async () => {
+    await withRoot(async () => {
+      await saveMemory({ name: 'dup', type: 'project', content: '项目侧。' });
+      const g = await saveMemory({ name: 'dup', type: 'user', content: '用户侧。' });
+      expect(g.created).toBe(true); // user 侧新建,不碰项目条目
+      const ghost = path.join(root, 'no-such-dir');
+      await saveMemory({ name: 'ghost', type: 'project', content: 'x', cwd: ghost });
+      expect(existsSync(path.join(projectMemoryDir(ghost), 'ghost.md'))).toBe(true);
     });
   });
 });

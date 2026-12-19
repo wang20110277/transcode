@@ -1,13 +1,18 @@
 import fs from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { projectSlugDir } from '../sessions/store.js';
 
 /**
- * User-level memory: global instructions (~/.transcode/TRANS.md) plus a
- * directory of one-fact-per-file memories. Directory files are the source
- * of truth; MEMORY.md is a write-through index regenerated on every
- * save/delete, never read back.
+ * Persistent memory in two scopes: user-level (global instructions
+ * ~/.transcode/TRANS.md plus ~/.transcode/memory/) and project-level
+ * (~/.transcode/projects/<slug>/memory/, keyed by the session store's
+ * canonical project slug). Directory files are the source of truth;
+ * MEMORY.md is a write-through index regenerated on every save/delete,
+ * never read back.
  */
+
+export type MemoryScope = 'user' | 'project';
 
 export type MemoryType = 'user' | 'feedback' | 'project' | 'reference';
 
@@ -43,6 +48,31 @@ export function globalInstructionsPath(): string {
 
 export function memoryDir(): string {
   return path.join(userMemoryRoot(), 'memory');
+}
+
+/** Root of per-project state; TRANSCODE_PROJECTS_DIR mirrors TRANSCODE_SESSIONS_DIR. */
+export function projectMemoryRoot(): string {
+  return process.env.TRANSCODE_PROJECTS_DIR ?? path.join(userMemoryRoot(), 'projects');
+}
+
+/** Memory directory of the project at cwd (canonical realpath'd slug). */
+export function projectMemoryDir(cwd: string): string {
+  return path.join(projectMemoryRoot(), projectSlugDir(cwd), 'memory');
+}
+
+/** Directory backing one scope; project scope resolves from cwd (default: process.cwd()). */
+function dirFor(scope: MemoryScope, cwd?: string): string {
+  return scope === 'user' ? memoryDir() : projectMemoryDir(cwd ?? process.cwd());
+}
+
+/** What saveMemory reports back: where the fact landed, and what a same-name save replaced. */
+export interface SaveMemoryResult {
+  entry: MemoryEntry;
+  scope: MemoryScope;
+  /** false = same-name save replaced an existing memory (delete + rewrite, no history kept). */
+  created: boolean;
+  /** First non-empty line of the replaced memory's content; undefined for a fresh save. */
+  previousFirstLine?: string;
 }
 
 /**
@@ -115,17 +145,17 @@ export function renderMemoryIndex(entries: MemoryEntry[]): string {
 }
 
 /** Memory files in display (alphabetical) order; malformed files are skipped. */
-function scanEntries(): MemoryEntry[] {
+function scanEntries(dir: string): MemoryEntry[] {
   let files: string[];
   try {
-    files = fs.readdirSync(memoryDir());
+    files = fs.readdirSync(dir);
   } catch {
     return [];
   }
   const entries: MemoryEntry[] = [];
   for (const file of files.filter((n) => n.endsWith('.md') && n !== 'MEMORY.md').sort()) {
     try {
-      const parsed = parseMemoryFile(fs.readFileSync(path.join(memoryDir(), file), 'utf8'));
+      const parsed = parseMemoryFile(fs.readFileSync(path.join(dir, file), 'utf8'));
       if (parsed) entries.push(parsed);
     } catch {
       // Unreadable item (permissions, a directory, …): skip, like malformed files.
@@ -150,8 +180,8 @@ function writeAtomic(target: string, data: string): void {
   }
 }
 
-function rewriteIndex(): void {
-  writeAtomic(path.join(memoryDir(), 'MEMORY.md'), renderMemoryIndex(scanEntries()));
+function rewriteIndex(dir: string): void {
+  writeAtomic(path.join(dir, 'MEMORY.md'), renderMemoryIndex(scanEntries(dir)));
 }
 
 function deriveDescription(content: string): string {
@@ -177,7 +207,7 @@ export async function loadUserMemory(): Promise<UserMemory> {
 
   // Over budget: drop whole entries (never clip mid-fact), lowest priority
   // first, ties resolved to the last in alphabetical display order.
-  const kept = scanEntries();
+  const kept = scanEntries(memoryDir());
   const omitted: string[] = [];
   const totalCost = () => kept.reduce((sum, e) => sum + renderMemoryFile(e).length, 0);
   while (totalCost() > remaining && kept.length > 0) {
@@ -197,19 +227,38 @@ export async function saveMemory(input: {
   type: MemoryType;
   content: string;
   description?: string;
-}): Promise<MemoryEntry> {
+  /** Where the memory lives; default: type=project → project, others → user. */
+  scope?: MemoryScope;
+  /** Workspace of a project-scope memory; default: process.cwd(). */
+  cwd?: string;
+}): Promise<SaveMemoryResult> {
   const name = sanitizeMemoryName(input.name);
   if (!name) throw new Error(`invalid memory name: ${JSON.stringify(input.name)}`);
+  const scope: MemoryScope = input.scope ?? (input.type === 'project' ? 'project' : 'user');
+  const dir = dirFor(scope, input.cwd);
   const entry: MemoryEntry = {
     name,
     type: input.type,
     description: input.description?.trim() || deriveDescription(input.content),
     content: input.content.trim(),
   };
-  fs.mkdirSync(memoryDir(), { recursive: true });
-  writeAtomic(path.join(memoryDir(), `${name}.md`), renderMemoryFile(entry));
-  rewriteIndex();
-  return entry;
+  // Same-name save = explicit update (delete + rewrite, no history): read the
+  // replaced memory first so the caller learns what it overwrote.
+  let created = true;
+  let previousFirstLine: string | undefined;
+  try {
+    const previous = parseMemoryFile(fs.readFileSync(path.join(dir, `${name}.md`), 'utf8'));
+    if (previous) {
+      created = false;
+      previousFirstLine = previous.content.split('\n').find((l) => l.trim().length > 0)?.trim() ?? '';
+    }
+  } catch {
+    // No existing memory under this name: a fresh save.
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  writeAtomic(path.join(dir, `${name}.md`), renderMemoryFile(entry));
+  rewriteIndex(dir);
+  return { entry, scope, created, ...(previousFirstLine === undefined ? {} : { previousFirstLine }) };
 }
 
 export async function deleteMemory(name: string): Promise<boolean> {
@@ -227,6 +276,6 @@ export async function deleteMemory(name: string): Promise<boolean> {
   const target = path.join(memoryDir(), `${safe}.md`);
   if (!fs.existsSync(target)) return false;
   fs.rmSync(target);
-  rewriteIndex();
+  rewriteIndex(memoryDir());
   return true;
 }

@@ -118,7 +118,7 @@ const commands: Command[] = [
       const text = args.join(' ').trim();
       if (!text) return { output: 'Usage: /remember <text>' };
       const name = uniqueMemoryName(slugFromText(text));
-      const entry = await saveMemory({ name, type: 'user', content: text });
+      const { entry } = await saveMemory({ name, type: 'user', content: text });
       return { output: `Saved memory "${entry.name}".` };
     },
   },
