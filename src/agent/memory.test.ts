@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, promises as fs, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, promises as fs, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -205,6 +205,27 @@ describe('memory store', () => {
       const ghost = path.join(root, 'no-such-dir');
       await saveMemory({ name: 'ghost', type: 'project', content: 'x', cwd: ghost });
       expect(existsSync(path.join(projectMemoryDir(ghost), 'ghost.md'))).toBe(true);
+    });
+  });
+
+  test('modified 往返:frontmatter 写入并可读回', async () => {
+    await withRoot(async () => {
+      const r = await saveMemory({ name: 'dated', type: 'user', content: 'x' });
+      const raw = await fs.readFile(path.join(memoryDir(), 'dated.md'), 'utf8');
+      expect(raw).toMatch(/^modified: \d{4}-\d{2}-\d{2}T/m);
+      const loaded = await loadUserMemory();
+      expect(loaded.entries[0]?.modified).toBe(r.entry.modified);
+    });
+  });
+
+  test('旧文件无 modified → mtime 回退', async () => {
+    await withRoot(async () => {
+      await writeEntryFile('legacy', '---\nname: legacy\ntype: project\ndescription: 旧\n---\n旧内容。\n');
+      const file = path.join(memoryDir(), 'legacy.md');
+      const stamp = new Date('2026-01-02T03:04:05Z');
+      utimesSync(file, stamp, stamp);
+      const loaded = await loadUserMemory();
+      expect(loaded.entries[0]?.modified).toBe(stamp.toISOString());
     });
   });
 });

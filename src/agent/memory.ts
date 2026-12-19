@@ -21,6 +21,8 @@ export interface MemoryEntry {
   type: MemoryType;
   description: string;
   content: string;
+  /** Last write, ISO (stamped by saveMemory; files without the key fall back to file mtime on load). */
+  modified?: string;
 }
 
 export interface UserMemory {
@@ -117,6 +119,7 @@ export function parseMemoryFile(raw: string): MemoryEntry | null {
   let name: string | null = null;
   let type: MemoryType | null = null;
   let description = '';
+  let modified: string | undefined;
   for (let i = start + 1; i < end; i++) {
     const colon = lines[i].indexOf(':');
     if (colon === -1) continue;
@@ -124,17 +127,19 @@ export function parseMemoryFile(raw: string): MemoryEntry | null {
     const value = lines[i].slice(colon + 1).trim();
     if (key === 'name') name = value;
     else if (key === 'description') description = value;
+    else if (key === 'modified') modified = value;
     else if (key === 'type' && (MEMORY_TYPES as string[]).includes(value)) {
       type = value as MemoryType;
     }
   }
   if (!name || !type) return null;
-  return { name, type, description, content: lines.slice(end + 1).join('\n').trim() };
+  return { name, type, description, content: lines.slice(end + 1).join('\n').trim(), ...(modified === undefined ? {} : { modified }) };
 }
 
 export function renderMemoryFile(entry: MemoryEntry): string {
+  const modifiedLine = entry.modified === undefined ? '' : `modified: ${entry.modified}\n`;
   return (
-    `---\nname: ${entry.name}\ntype: ${entry.type}\ndescription: ${entry.description}\n---\n` +
+    `---\nname: ${entry.name}\ntype: ${entry.type}\n${modifiedLine}description: ${entry.description}\n---\n` +
     `${entry.content}\n`
   );
 }
@@ -155,8 +160,15 @@ function scanEntries(dir: string): MemoryEntry[] {
   const entries: MemoryEntry[] = [];
   for (const file of files.filter((n) => n.endsWith('.md') && n !== 'MEMORY.md').sort()) {
     try {
-      const parsed = parseMemoryFile(fs.readFileSync(path.join(dir, file), 'utf8'));
-      if (parsed) entries.push(parsed);
+      const filePath = path.join(dir, file);
+      const parsed = parseMemoryFile(fs.readFileSync(filePath, 'utf8'));
+      if (parsed) {
+        // Pre-modified-era files keep a staleness signal: the file's own mtime.
+        if (parsed.modified === undefined) {
+          parsed.modified = fs.statSync(filePath).mtime.toISOString();
+        }
+        entries.push(parsed);
+      }
     } catch {
       // Unreadable item (permissions, a directory, …): skip, like malformed files.
     }
@@ -241,6 +253,7 @@ export async function saveMemory(input: {
     type: input.type,
     description: input.description?.trim() || deriveDescription(input.content),
     content: input.content.trim(),
+    modified: new Date().toISOString(),
   };
   // Same-name save = explicit update (delete + rewrite, no history): read the
   // replaced memory first so the caller learns what it overwrote.
