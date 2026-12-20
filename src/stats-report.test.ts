@@ -107,6 +107,19 @@ describe('renderStatsReport', () => {
     expect(out.match(/会话 \d+ ·/g)).toHaveLength(1);
   });
 
+  test('后台任务行:有则显示 个数/失败率/平均时长,缺 bgTasks 字段不显示', () => {
+    const withBg = stats({
+      cwd: '/p',
+      sessionId: 'ses_bg',
+      bgTasks: { count: 12, failures: 3, durationMs: 3_024_000 },
+    });
+    expect(renderStatsReport([{ path: 'a.json', raw: withBg }], NOW, 7))
+      .toContain('后台任务: 12 个 · 失败 3 (25.0%) · 平均 4.2m');
+    const without = stats({ cwd: '/p', sessionId: 'ses_nb' });   // 夹具本就无 bgTasks 字段
+    expect(renderStatsReport([{ path: 'b.json', raw: without }], NOW, 7))
+      .not.toContain('后台任务');
+  });
+
   test('v1 文件混入:不崩、模型仅计数、无沉淀信号', () => {
     const v1 = { ...stats({ cwd: '/p' }), schema: 1, models: { 'old:model': 3 } };
     const out = renderStatsReport([{ path: '1.json', raw: v1 }], NOW, 7);

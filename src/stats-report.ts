@@ -29,6 +29,8 @@ interface ProjectRollup {
   repeatAsks: Array<{ name: string; object: string; count: number }>;
   compactions: number;
   sessionsWithCompaction: number;
+  /** Folded bgTask exits across sessions (absent field on old files reads zero). */
+  bgTasks: { count: number; failures: number; durationMs: number };
   models: Array<{
     name: string; count: number; input: number; output: number; cacheRead: number;
     /** Sessions where this model had calls but zero attributed tokens while
@@ -52,6 +54,7 @@ function rollup(cwd: string, stats: SessionStats[]): ProjectRollup {
     repeatAsks: [],
     compactions: 0,
     sessionsWithCompaction: 0,
+    bgTasks: { count: 0, failures: 0, durationMs: 0 },
     models: [],
   };
   const tools = new Map<string, { count: number; errors: number }>();
@@ -70,6 +73,10 @@ function rollup(cwd: string, stats: SessionStats[]): ProjectRollup {
     r.permissions.always += s.permissions.alwaysAllowed + s.permissions.alwaysDenied;
     r.compactions += s.compactions;
     if (s.compactions > 0) r.sessionsWithCompaction += 1;
+    const bg = s.bgTasks ?? { count: 0, failures: 0, durationMs: 0 };
+    r.bgTasks.count += bg.count;
+    r.bgTasks.failures += bg.failures;
+    r.bgTasks.durationMs += bg.durationMs;
     for (const [name, entry] of Object.entries(s.tools)) {
       const t = tools.get(name) ?? { count: 0, errors: 0 };
       t.count += entry.count;
@@ -124,6 +131,12 @@ function renderProject(r: ProjectRollup): string[] {
       const rate = t.count > 0 ? ((t.errors / t.count) * 100).toFixed(1) : '0.0';
       lines.push(`    ${t.name} × ${t.count} · 错误 ${t.errors}(${rate}%)`);
     }
+  }
+  if (r.bgTasks.count > 0) {
+    const bg = r.bgTasks;
+    const rate = ((bg.failures / bg.count) * 100).toFixed(1);
+    const avg = (bg.durationMs / bg.count / 60_000).toFixed(1);
+    lines.push(`  后台任务: ${bg.count} 个 · 失败 ${bg.failures} (${rate}%) · 平均 ${avg}m`);
   }
   const p = r.permissions;
   const permParts: string[] = [];

@@ -41,7 +41,12 @@ export type SessionEvent =
     }
   | { type: 'slash'; name: string; ts: number }
   | { type: 'roundEnd'; durationMs: number; ts: number }
-  | { type: 'compaction'; ts: number };
+  | { type: 'compaction'; ts: number }
+  /** A background bash task's observed exit (close hook or poll backstop).
+   * The launching bash toolCall counts the *launch*; this counts the
+   * *outcome*. exitCode 0 = success, null = killed by signal (both are
+   * failures); only exits observed while the session was alive appear. */
+  | { type: 'bgTask'; object?: string; durationMs: number; exitCode: number | null; ts: number };
 
 export interface SessionStats {
   schema: 2;
@@ -71,6 +76,10 @@ export interface SessionStats {
   };
   skills: Record<string, number>;
   compactions: number;
+  /** Folded bgTask exits. Optional on the interface: stats files written
+   * before this field lack it — readers degrade to zero. foldRecord
+   * always writes it. Failure = exitCode !== 0 (null included). */
+  bgTasks?: { count: number; failures: number; durationMs: number };
 }
 
 /** Reads an on-disk stats file: v2 passthrough (load-bearing fields
@@ -96,7 +105,8 @@ export function coerceStats(raw: unknown): SessionStats | null {
       isRecord(candidate.permissions) &&
       Array.isArray(candidate.permissions.repeatAsks) &&
       isRecord(candidate.skills) &&
-      typeof candidate.compactions === 'number';
+      typeof candidate.compactions === 'number' &&
+      (candidate.bgTasks === undefined || isRecord(candidate.bgTasks));
     return ok ? (raw as SessionStats) : null;
   }
   if (candidate.schema !== 1) return null;
@@ -198,6 +208,7 @@ export function foldRecord(record: SessionRecord): SessionStats {
   const skills: Record<string, number> = {};
   let rounds = 0;
   let compactions = 0;
+  const bg: { count: number; failures: number; durationMs: number } = { count: 0, failures: 0, durationMs: 0 };
 
   for (const event of events) {
     switch (event.type) {
@@ -238,6 +249,11 @@ export function foldRecord(record: SessionRecord): SessionStats {
       case 'compaction':
         compactions += 1;
         break;
+      case 'bgTask':
+        bg.count += 1;
+        if (event.exitCode !== 0) bg.failures += 1;
+        bg.durationMs += event.durationMs;
+        break;
     }
   }
   permissions.ask = permissions.allowed + permissions.denied + permissions.alwaysAllowed + permissions.alwaysDenied;
@@ -262,6 +278,7 @@ export function foldRecord(record: SessionRecord): SessionStats {
     },
     skills,
     compactions,
+    bgTasks: bg,
   };
 }
 

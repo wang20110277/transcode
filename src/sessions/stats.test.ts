@@ -148,6 +148,26 @@ describe('foldRecord schema 2(per-model token 与 repeatAsks)', () => {
   });
 });
 
+describe('foldRecord bgTask(后台任务退出)', () => {
+  test('折叠 bgTask 事件:计数/失败(非零与 null)/累计时长', () => {
+    const stats = foldRecord(
+      record({
+        events: [
+          ev({ type: 'bgTask', object: 'npm', durationMs: 60_000, exitCode: 0 }),
+          ev({ type: 'bgTask', object: 'sleep', durationMs: 30_000, exitCode: 1 }),
+          ev({ type: 'bgTask', object: 'make', durationMs: 10_000, exitCode: null }),
+        ],
+      }),
+    );
+    expect(stats.bgTasks).toEqual({ count: 3, failures: 2, durationMs: 100_000 });
+  });
+
+  test('无 bgTask 事件的会话:bgTasks 恒写为零,不因字段缺失而缺', () => {
+    const plain = foldRecord(record({ events: [ev({ type: 'roundEnd', durationMs: 1 })] }));
+    expect(plain.bgTasks).toEqual({ count: 0, failures: 0, durationMs: 0 });
+  });
+});
+
 describe('coerceStats(v1 兼容读与 v2 防崩)', () => {
   test('v1 数字 models 升格为 count,token 置 0,repeatAsks 空', () => {
     const v1 = {
