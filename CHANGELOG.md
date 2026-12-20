@@ -2,6 +2,13 @@
 
 从 0.18.0 起记录每个用户可见的变更,更早版本见 git log。遵循语义化版本;行为变化以 **变更** 标注。
 
+## [0.36.1] - 2026-12-20
+
+### 修复
+
+- **`/models` 键序反了**:输入过一次 key 之后,选模型走的是"curated 列表先出、选完才问 key"——顺序反了,且已存 key 失效时 live 拉取静默失败、界面停在精选列表上（"看起来模型列表不自动更新"的病根）。现改为**先验证 key 后选模型**：选厂商时若已存 key，先用它试拉 live `/models`（5s 上限）——验证通过才出模型列表（厂商新增模型即时可见，curated 不再垫底），**选中即切、不再二次问 key**；验证失败（401/超时，典型=坏 key）回弹 key 相位重问并附"已存 key 验证失败"提示。空结果不进进程内缓存（下次进厂商仍会重验，坏 key 不粘连）。无 key 厂商的既有 key-first 路径与 custom 网关流不变。判定原语 `channelConfiguredKey`：已存 store / 通道 env 直设 / 同 envKey 兄弟通道算"已配置"，`TRANSCODE_API_KEY` 跨通道兜底不算（custom 通道本名除外）——此前正是这个兜底让所有厂商显得"有 key"、跳过了 key-first 相位。
+- **deepseek 通道默认模型挂着退役 id**：`MODEL_REGISTRY.deepseek.model` 由 `deepseek-chat`（2026-07-24 已退役）改为现役 `deepseek-v4-pro`。实测线上 `/v1/models` 为 `['deepseek-flash', 'deepseek-v4-pro']`，curated 列表逐条一致、不动。
+
 ## [0.36.0] - 2026-12-20
 
 ### 新增

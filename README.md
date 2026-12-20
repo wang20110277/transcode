@@ -45,7 +45,7 @@ export OPENAI_API_KEY=...
 export TRANSCODE_MODEL=openai:gpt-4o
 ```
 
-**2. REPL 交互配置**（`/models`）：三级流程——选厂商 → 选模型 → 输入 key（已存的可回车沿用）。
+**2. REPL 交互配置**（`/models`）：**先 key 后模型**——无 key、或已存 key 验证失败（401/超时，典型=坏 key）时先进 key 相位；已存 key 先用它试拉 live 列表，验证通过才出模型清单（选中即切，不再二次问 key）。
 - 模型列表**从网关实时拉取**（`GET /v1/models`，标"网关实时列表"），选的就是实际可用的；网关不提供列表时回退内置精选列表 + "自定义模型名…"自由输入
 - key 确认后**自动测试连通性**，显示端点**实际调度的模型**（如智谱 Coding 端点会把 `glm-4.6` 映射为套餐当前的 `glm-5.3-flash`，测试会如实亮出）；失败显示 API 原始报错并可重输
 - `custom` 支持任意 OpenAI 兼容网关：base URL → key → **从网关实时模型列表中选**（OneAPI/NewAPI/自建中转即插即见），无需盲填模型名
@@ -221,7 +221,7 @@ transcode stats [--days N]
 | 命令 | 作用 |
 | --- | --- |
 | `/help` | 列出全部命令 |
-| `/models` | 选厂商 → 选模型 → 输入 key，切换当前模型（见「配置模型」） |
+| `/models` | 先 key 后模型：key 验证通过出 live 模型列表，选中即切换（见「配置模型」） |
 | `/mode [模式]` | 查看或切换权限模式：`auto`（REPL/ACP 开机默认） / `readonly` / `ask` / `plan`，Shift+Tab 循环切换。输入 `/mode ` 时下方实时弹出模式候选（每行一句说明、当前模式标 `current`），↑↓ 选择、Tab/Enter 补全，打全唯一候选自动收起、Enter 直接执行，Esc 关闭——不依赖修饰键，Termux 触屏键盘（打不出 Shift+Tab）也能完整切换 |
 | `/permissions [clear]` | 查看权限模式、配置里的权限规则和本会话记下的规则；`/permissions clear` 清空本会话记下的 |
 | `/route [角色 档案]` | 查看或设置角色 → 模型档案的路由；`/route 角色 -` 删除角色 |
