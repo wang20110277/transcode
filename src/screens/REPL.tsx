@@ -49,6 +49,7 @@ import {
   registerApiKey,
   lookupApiKey,
   channelConfiguredKey,
+  endpointUrl,
   saveCustomProfile,
   listEndpointModels,
   resolveGatewayBaseUrl,
@@ -441,6 +442,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   const [pickLive, setPickLive] = useState(false);
   const [pickLoading, setPickLoading] = useState(false);
   const vendorModelCache = useRef(new Map<string, string[]>());
+  // Generation counter for the saved-key verification gate: each vendor
+  // pick's in-flight fetch carries one; a NEWER pick supersedes it (Esc +
+  // re-entry included, same vendor or not), so its late result cannot drag
+  // the flow back into the key phase.
+  const vendorVerifyGenRef = useRef(0);
   const [pendingSpec, setPendingSpec] = useState<string | null>(null);
   const [pendingDisplayName, setPendingDisplayName] = useState('');
   const [keyHint, setKeyHint] = useState<string | null>(null);
@@ -2675,6 +2681,16 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           commitInput('');
           return;
         }
+        if (endpointUrl(selected.id) === undefined) {
+          // Direct-connect (env key, no BASE_URL — gpt/opus 的常见形态):
+          // resolveModel 产不出端点,验证无从谈起——空 ≠ 坏 key。走既有
+          // 路径:curated 列表 + 选完 beginKeyStep 的回车沿用(model_check
+          // 提交时经客户端默认端点验证)。
+          setPickOptions(vendorModels(selected.id));
+          setPhase('model_pick');
+          commitInput('');
+          return;
+        }
         setPickOptions([]);
         setPhase('model_pick');
         commitInput('');
@@ -2689,9 +2705,14 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           return;
         }
         setPickLoading(true);
+        const generation = ++vendorVerifyGenRef.current;
         void listEndpointModels(vendor, { apiKey: saved })
           .then((live) => {
-            if (pendingModelRef.current !== vendor) return;   // 换厂商/退出后不再写状态
+            // 陈旧守卫两半:更新的厂商选择已换代(generation——Esc 后重进同
+            // 厂商也是新代);或流程已推进过 model_pick(键入了自定义模型名、
+            // 答过了 key 提示)——谁都不许被迟到的结果拽回 key 相位。
+            if (vendorVerifyGenRef.current !== generation) return;
+            if (phaseRef.current !== 'model_pick') return;
             if (live.length > 0) {
               vendorModelCache.current.set(vendor, live);
               setPickOptions(live);
@@ -2708,7 +2729,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
               commitInput('');
             }
           })
-          .finally(() => setPickLoading(false));
+          .finally(() => {
+            // 只有当前代的 fetch 拥有 loading 旗——陈旧 finally 不许抹掉
+            // 新一代 pick 的 spinner(Minor 7 同处收口)。
+            if (vendorVerifyGenRef.current === generation) setPickLoading(false);
+          });
         return;
       }
       if (key.upArrow) {

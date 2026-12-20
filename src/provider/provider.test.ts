@@ -124,13 +124,17 @@ describe('key reuse', () => {
     registerApiKey('deepseek', 'vendor-key');
     expect(channelConfiguredKey('deepseek')).toBe('vendor-key');
     expect(channelConfiguredKey('deepseek:deepseek-v4-pro')).toBe('vendor-key');
-    // 跨通道兜底被排除:TRANSCODE_API_KEY 不让 glm 显得"有 key";存过的 deepseek 照常
+    // 跨通道兜底被排除:TRANSCODE_API_KEY 不让 glm 显得"有 key";存过的 deepseek 照常。
+    // 对开发者 shell 封闭:GLM_API_KEY 在 shell 里存在时该项曾误报,先存后删再复原。
     process.env.TRANSCODE_API_KEY = 'blanket-key';
+    const shellGlmKey = process.env.GLM_API_KEY;
+    delete process.env.GLM_API_KEY;
     try {
       expect(channelConfiguredKey('glm')).toBeUndefined();
       expect(channelConfiguredKey('deepseek')).toBe('vendor-key');
     } finally {
       delete process.env.TRANSCODE_API_KEY;
+      if (shellGlmKey !== undefined) process.env.GLM_API_KEY = shellGlmKey;
     }
     // 通道本名 env:GLM_API_KEY 让 glm 与 glmc(同 envKey 兄弟)都算
     process.env.GLM_API_KEY = 'glm-env-key';

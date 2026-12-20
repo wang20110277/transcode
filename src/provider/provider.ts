@@ -548,6 +548,18 @@ function baseUrlFor(resolved: ResolvedModel): string | undefined {
   );
 }
 
+/**
+ * The endpoint URL resolveModel can produce for a channel, if any —
+ * gpt/opus without a BASE_URL override resolve NONE (direct-connect
+ * env-key setups), so their live model list is UNFETCHABLE. The /models
+ * key-first gate must skip such channels: an empty live fetch there
+ * means "no endpoint", never "key failed" (bouncing would falsely blame
+ * a perfectly good env key).
+ */
+export function endpointUrl(specOrId: string): string | undefined {
+  return baseUrlFor(resolveModel(specOrId));
+}
+
 /** Display name for the model selected by the environment, if it is not a registry id. */
 export function envModelLabel(): string | undefined {
   const resolved = resolveModel();

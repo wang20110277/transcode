@@ -23,8 +23,10 @@ const ISOLATED_ENV = [
   'ANTHROPIC_API_KEY',
   'OPENAI_API_KEY',
   'OPENAI_BASE_URL',
+  'OPENAI_API_BASE',
   'TRANSCODE_MODEL',
   'TRANSCODE_API_KEY',
+  'TRANSCODE_BASE_URL',
   'GLM_API_KEY',
   'DEEPSEEK_API_KEY',
 ];
@@ -36,12 +38,17 @@ const mounted: ReturnType<typeof render>[] = [];
 // The fake endpoint's answers (per-scenario mutable).
 let deepseekModels: string[] = ['deepseek-v9-new'];
 let deepseekStatus = 200;
+/** Injected latency for the stale-callback race tests (0 = instant). */
+let deepseekDelayMs = 0;
 const realFetch = globalThis.fetch;
 
 beforeAll(() => {
   globalThis.fetch = (async (input: unknown, init?: unknown) => {
     const url = String(input);
     if (url.startsWith('https://api.deepseek.com/v1/models')) {
+      if (deepseekDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, deepseekDelayMs));
+      }
       if (deepseekStatus === 200) {
         return Response.json({ object: 'list', data: deepseekModels.map((id) => ({ id })) });
       }
@@ -197,5 +204,40 @@ describe('vendor key-first gate in /models', () => {
     await settle(400);
     const frame = plain(instance.lastFrame() ?? '');
     expect(frame).toContain('deepseek-v9-new');
+  });
+
+  test('直连无端点(无 BASE_URL):跳过验证门走既有回车沿用路径', async () => {
+    registerApiKey('gpt', 'sk-direct-123');   // 已存 key 但 OPENAI_BASE_URL 已被隔离删掉
+    const instance = mount();
+    await settle();
+
+    await submit(instance, '/models');
+    await pickVendor(instance, 'gpt');   // 端点不可解析 → 门控必须跳过(空 ≠ 坏 key)
+    await settle(300);
+    const frame = plain(instance.lastFrame() ?? '');
+    expect(frame).toContain('gpt-4o');            // curated 直出(不进验证门、无空列表)
+    await press(instance, '\r');                  // 选第一个模型
+    await settle(300);
+    // 既有契约回归钉:beginKeyStep 的"回车沿用"提示可见(model_check 走客户端默认端点)
+    expect(plain(instance.lastFrame() ?? '')).toContain('回车沿用');
+  });
+
+  test('验证窗口期进入后续相位:迟到的空结果不拽回 key 相位', async () => {
+    registerApiKey('deepseek', 'slow-key');
+    deepseekStatus = 401;
+    deepseekDelayMs = 700;   // 迟到的验证结果
+    const instance = mount();
+    await settle();
+
+    await submit(instance, '/models');
+    await pickVendor(instance, 'deepseek');   // 门控起,列表空、loading 中
+    await settle(100);                        // 仍在验证窗口内
+    await press(instance, '\r');             // 空列表 → 只剩"自定义模型名…"行
+    await submit(instance, 'custom-model-x');// 提交名字 → beginKeyStep(model_apikey)
+    await settle(900);                        // 迟到的空结果此刻落地
+    const frame = plain(instance.lastFrame() ?? '');
+    expect(frame).not.toContain('已存 key 验证失败');   // 不再拽回 key 相位
+    expect(frame).toContain('apikey');                 // 仍在 model_apikey(已键入的自定义名不丢)
+    deepseekDelayMs = 0;
   });
 }, 30_000);
