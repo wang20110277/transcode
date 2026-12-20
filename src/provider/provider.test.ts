@@ -7,6 +7,7 @@ import {
   createModel,
   getAvailableModels,
   lookupApiKey,
+  channelConfiguredKey,
   registerApiKey,
   resolveModel,
   setCustomModel,
@@ -111,6 +112,37 @@ describe('key reuse', () => {
     registerApiKey('glm', 'glm-key');
     expect(lookupApiKey('glmc')).toBe('glm-key');
     expect(lookupApiKey('glmc:glm-4.5')).toBe('glm-key');
+  });
+
+  test('channelConfiguredKey:store 与通道 env 直设算已配置;TRANSCODE_API_KEY 跨通道兜底不算;同 envKey 兄弟算', () => {
+    clearRegisteredApiKeys();
+    registerApiKey('deepseek', 'vendor-key');
+    expect(channelConfiguredKey('deepseek')).toBe('vendor-key');
+    expect(channelConfiguredKey('deepseek:deepseek-v4-pro')).toBe('vendor-key');
+    // 跨通道兜底被排除:TRANSCODE_API_KEY 不让 glm 显得"有 key";存过的 deepseek 照常
+    process.env.TRANSCODE_API_KEY = 'blanket-key';
+    try {
+      expect(channelConfiguredKey('glm')).toBeUndefined();
+      expect(channelConfiguredKey('deepseek')).toBe('vendor-key');
+    } finally {
+      delete process.env.TRANSCODE_API_KEY;
+    }
+    // 通道本名 env:GLM_API_KEY 让 glm 与 glmc(同 envKey 兄弟)都算
+    process.env.GLM_API_KEY = 'glm-env-key';
+    try {
+      expect(channelConfiguredKey('glm')).toBe('glm-env-key');
+      expect(channelConfiguredKey('glmc')).toBe('glm-env-key');
+    } finally {
+      delete process.env.GLM_API_KEY;
+    }
+    // custom 的 envKey 本就是 TRANSCODE_API_KEY——算本名不算兜底
+    process.env.TRANSCODE_API_KEY = 'custom-key';
+    try {
+      expect(channelConfiguredKey('custom')).toBe('custom-key');
+    } finally {
+      delete process.env.TRANSCODE_API_KEY;
+    }
+    clearRegisteredApiKeys();
   });
 });
 

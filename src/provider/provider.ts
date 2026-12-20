@@ -788,6 +788,42 @@ export function lookupApiKey(specOrId: string): string | undefined {
 }
 
 /**
+ * STRICT per-channel configured key — the /models key-first gate's notion
+ * of "this channel already has a key". Mirrors lookupApiKey's candidate
+ * chain (keyStore/saved store, spec prefix, same-envKey sibling channels,
+ * the channel's OWN env var) but WITHOUT apiKeyFor's cross-channel
+ * TRANSCODE_API_KEY blanket fallback: a generic gateway key must not make
+ * every vendor look keyed (that skipped the key phase and left curated
+ * lists whose live fetch then silently failed on the wrong credential).
+ * 'custom' keeps TRANSCODE_API_KEY — that IS its own envKey, not a fallback.
+ */
+export function channelConfiguredKey(specOrId: string): string | undefined {
+  const trimmed = specOrId.trim();
+  const resolved = resolveModel(trimmed);
+  const candidates = [trimmed, trimmed.split(':')[0]!];
+  for (const [id, config] of Object.entries(MODEL_REGISTRY)) {
+    if (config.envKey === resolved.envKey) candidates.push(id);
+  }
+  const storedKeys = loadConfig().apiKeys;
+  for (const candidate of candidates) {
+    // Own-property only: the prototype chain holds no keys (#8 follow-up).
+    const fromStore =
+      storedKeys && Object.prototype.hasOwnProperty.call(storedKeys, candidate)
+        ? storedKeys[candidate]
+        : undefined;
+    const key = keyStore.get(candidate) ?? fromStore;
+    if (key) return key;
+  }
+  const direct = process.env[resolved.envKey]?.trim();
+  if (direct) return direct;
+  if (resolved.envKey === 'ANTHROPIC_API_KEY') {
+    const token = anthropicAuthToken();
+    if (token) return token;
+  }
+  return undefined;
+}
+
+/**
  * Live catalog for hosts: the models each KEY-CONFIGURED channel actually
  * serves, fetched in parallel from GET /models with per-channel fallback
  * (vendors → curated list, gateways → configured model). Channels without
