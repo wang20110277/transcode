@@ -40,7 +40,9 @@ const MODEL_REGISTRY: Record<ModelId, ModelConfig> = {
   deepseek: {
     name: 'DeepSeek',
     provider: 'openai',
-    model: 'deepseek-chat',
+    // Current default (chat/reasoner ids retired 2026-07; live list:
+    // deepseek-flash + deepseek-v4-pro).
+    model: 'deepseek-v4-pro',
     baseUrl: 'https://api.deepseek.com/v1',
     envKey: 'DEEPSEEK_API_KEY',
   },
@@ -377,7 +379,7 @@ function maxTokens(): number | undefined {
  *
  * Accepted forms:
  *   - a registry id (opus, gpt, deepseek, glm, minimax, kimi)
- *   - provider:model (openai:gpt-4o, anthropic:claude-sonnet-4, deepseek:deepseek-chat, ...)
+ *   - provider:model (openai:gpt-4o, anthropic:claude-sonnet-4, deepseek:deepseek-v4-pro, ...)
  *   - a bare model name, routed by its name / TRANSCODE_DEFAULT_PROVIDER
  *   - an empty string, falling back to TRANSCODE_MODEL, the Fable/Anthropic
  *     gateway settings, then "opus"

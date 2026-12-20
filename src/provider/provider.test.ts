@@ -94,6 +94,11 @@ describe('vendor model lists', () => {
     expect(deepseek).toContain('deepseek-flash');
   });
 
+  test('deepseek 通道默认模型为现役 deepseek-v4-pro(deepseek-chat 已退役)', () => {
+    expect(resolveModel('deepseek').model).toBe('deepseek-v4-pro');
+    expect(vendorModelSpec('deepseek', 'deepseek-v4-pro')).toBe('deepseek:deepseek-v4-pro');
+  });
+
   test('spec mapping routes registry ids to provider prefixes', () => {
     expect(vendorModelSpec('deepseek', 'deepseek-reasoner')).toBe('deepseek:deepseek-reasoner');
     expect(vendorModelSpec('opus', 'claude-sonnet-4')).toBe('anthropic:claude-sonnet-4');
@@ -194,7 +199,7 @@ describe('custom gateway', () => {
 
 describe('verifyModel', () => {
   test('fails fast with a readable message when no key is available', async () => {
-    const result = await verifyModel('deepseek:deepseek-chat', '');
+    const result = await verifyModel('deepseek:deepseek-v4-pro', '');
     expect(result.ok).toBe(false);
     expect(result.message).toMatch(/key/i);
   });
