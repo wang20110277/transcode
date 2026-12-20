@@ -58,6 +58,20 @@ describe('background bash', () => {
       bashOutputTool.execute({ task_id: 'bg-999' }, ctx(session)),
     ).rejects.toThrow(/bg-999/);
   });
+
+  test('close hook records the exit and fires onBgExit once (no monitor tool involved)', async () => {
+    const session = createToolSession(workspace());
+    const fired: Array<[string, number | null]> = [];
+    session.onBgExit = (id, code) => fired.push([id, code]);
+    const start = await bashTool.execute(
+      { command: 'printf hook-done-XYZ', run_in_background: true },
+      ctx(session),
+    );
+    const id = /bg-\d+/.exec(start)![0]!;
+    await until(() => session.bgExits.has(id));
+    expect(fired).toEqual([[id, 0]]);
+    expect(session.bgExits.get(id)?.code).toBe(0);
+  });
 });
 
 describe('bash tool wiring', () => {

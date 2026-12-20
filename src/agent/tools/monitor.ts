@@ -4,8 +4,12 @@
  * state (bgExits/bgMonitors/onBgExit) lives on ToolSession; this module
  * holds the derivations.
  */
+import { promises as fs } from 'node:fs';
+import { z } from 'zod';
 import { classifyToolObject, type SessionEvent } from '../../sessions/stats.js';
-import type { BackgroundTask } from './session.js';
+import { processAlive } from './bash.js';
+import { recordBgExit, type BackgroundTask, type ToolSession } from './session.js';
+import type { AgentTool } from './types.js';
 
 /** Default monitor poll cadence (seconds). Backstop only — the spawn's
  * close hook makes most exits instant; the poll covers a lost handle. */
@@ -59,3 +63,101 @@ export function syntheticMonitorMessage(
     display: `🔔 ${id} 已退出 (exit ${shown})`,
   };
 }
+/** Remove a monitor entry and stop its backstop timer. */
+function clearMonitor(session: ToolSession, id: string): void {
+  const entry = session.bgMonitors.get(id);
+  if (entry?.timer) clearInterval(entry.timer);
+  session.bgMonitors.delete(id);
+}
+
+/** Backstop tick for one registered monitor: the close hook usually fires
+ * first; this covers the lost-handle case, then cleans the entry either way
+ * (its work is done the moment the exit is recorded). */
+async function monitorTick(session: ToolSession, id: string): Promise<void> {
+  const task = session.bgTasks.get(id);
+  if (!task) {
+    clearMonitor(session, id);
+    return;
+  }
+  if (session.bgExits.has(id)) {
+    clearMonitor(session, id);
+    return;
+  }
+  if (processAlive(task.pid)) return;
+  const log = await fs.readFile(task.logPath, 'utf8').catch(() => '');
+  recordBgExit(session, id, parseExitCode(log) ?? null);
+  clearMonitor(session, id);
+}
+
+function bgTaskSummary(task: BackgroundTask, log: string): string {
+  const tail = log.split('\n').slice(-200).join('\n');
+  return `${processAlive(task.pid) ? 'running' : 'exited'} ${task.id} (pid ${task.pid})\n${tail || '(no output yet)'}`;
+}
+
+/** The monitor tool: register interest in a background bash task, or block
+ * until it exits. One tool, two forms —
+ * - register (default): the task's exit wakes the agent (REPL) / notifies
+ *   the host (ACP notice); the interval is only the backstop poll cadence,
+ *   exits are normally detected instantly via the spawn's close hook.
+ * - wait=true: blocks THIS call until the task exits (capped, abortable via
+ *   the turn's signal) and returns the bash_output-style summary — the
+ *   in-turn handoff under hosts that drive every turn. */
+export const monitorTool: AgentTool = {
+  name: 'monitor',
+  description:
+    'Watch a background bash task (started with bash run_in_background). ' +
+    'Register (default): when the task exits you are woken to read its output ' +
+    'and continue the work — use this before ending your turn on long tasks ' +
+    '(test suites, builds). interval_seconds only sets the backstop poll ' +
+    'cadence; exits are detected instantly. wait=true instead blocks this call ' +
+    'until the task exits (up to 10 minutes) and returns its output summary — ' +
+    'use that to get the result within the same turn.',
+  kind: 'read',
+  isMutating: false,
+  schema: z.object({
+    task_id: z.string().describe('Background task id (bg-N) to watch'),
+    interval_seconds: z.number().int().min(1).max(3600).nullable().optional()
+      .describe('Backstop poll cadence in seconds (default 30)'),
+    wait: z.boolean().nullable().optional()
+      .describe('Block this call until the task exits (max 10 minutes)'),
+  }),
+  title: (input) =>
+    `monitor: ${String(input.task_id)}${input.wait === true ? ' (wait)' : ''}`,
+  async execute(input, ctx) {
+    const session = ctx.session;
+    const id = String(input.task_id);
+    const task = session.bgTasks.get(id);
+    if (!task) {
+      throw new Error(
+        `Unknown task_id ${id}. Known: ${[...session.bgTasks.keys()].join(', ') || '(none)'}`,
+      );
+    }
+
+    if (input.wait === true) {
+      const deadline = Date.now() + MONITOR_WAIT_CAP_MS;
+      while (processAlive(task.pid) && Date.now() < deadline && !ctx.signal?.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      const log = await fs.readFile(task.logPath, 'utf8').catch(() => '');
+      return bgTaskSummary(task, log);
+    }
+
+    const seconds = input.interval_seconds ?? MONITOR_DEFAULT_INTERVAL_SECONDS;
+    const exited = session.bgExits.has(id) || !processAlive(task.pid);
+    if (exited) {
+      // Registering on a dead task means "wake me now": recordBgExit fires
+      // the host handler for an unrecorded exit; an already-recorded one
+      // just returns the summary (no duplicate fire).
+      const log = await fs.readFile(task.logPath, 'utf8').catch(() => '');
+      const code = session.bgExits.get(id)?.code ?? parseExitCode(log) ?? null;
+      recordBgExit(session, id, code);
+      return bgTaskSummary(task, log);
+    }
+    // Replace any previous registration's timer before starting a new one.
+    clearMonitor(session, id);
+    const timer = setInterval(() => void monitorTick(session, id), seconds * 1000);
+    timer.unref?.();
+    session.bgMonitors.set(id, { intervalMs: seconds * 1000, timer });
+    return `已挂监控：${id} 每隔 ${seconds}s 检查，退出时你会收到通知并接手处理。`;
+  },
+};

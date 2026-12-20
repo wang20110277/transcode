@@ -15,6 +15,7 @@ import { createDispatchAgentTool } from './dispatch.js';
 import { readImageBlocks } from './files.js';
 import { askRole as providerAskRole } from '../../provider/provider.js';
 import { bashOutputTool } from './bash.js';
+import { monitorTool } from './monitor.js';
 
 const askModelTool = createAskModelTool(async (role, prompt, images, ctx) => {
   const blocks = images?.length && ctx ? await readImageBlocks(images, ctx) : undefined;
@@ -43,7 +44,13 @@ const dispatchAgentTool = createDispatchAgentTool({
   tools: dispatchPool,
 });
 
-export const AGENT_TOOLS: AgentTool[] = [skillTool, skillInstallTool, ...dispatchPool, dispatchAgentTool];
+export const AGENT_TOOLS: AgentTool[] = [
+  skillTool,
+  skillInstallTool,
+  monitorTool,
+  ...dispatchPool,
+  dispatchAgentTool,
+];
 
 /** Names of every registered tool: what a permission rule may name. */
 export const AGENT_TOOL_NAMES: readonly string[] = AGENT_TOOLS.map((item) => item.name);

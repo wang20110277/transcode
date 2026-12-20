@@ -6,7 +6,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { createProgressEmitter, normalizeTail } from './bash-progress.js';
 import type { AgentTool } from './types.js';
-import type { ToolSession } from './session.js';
+import { recordBgExit, type ToolSession } from './session.js';
 import { isReadOnlyCommand } from './read-only.js';
 import { fromPosixPath, toPosixPath } from './shell-paths.js';
 import { MAX_BASH_OUTPUT, truncateMiddle, TRUNCATE_HEAD, TRUNCATE_TAIL } from './fs-utils.js';
@@ -287,7 +287,7 @@ function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void
   }
 }
 
-function processAlive(pid: number): boolean {
+export function processAlive(pid: number): boolean {
   if (pid <= 0) return false;
   try {
     process.kill(pid, 0);
@@ -424,6 +424,10 @@ export const bashTool: AgentTool = {
       });
       child.on('close', (code) => {
         void fs.appendFile(logPath, `\n[exit] code=${code ?? 'null'}\n`).catch(() => {});
+        // The monitor's event source: dedup-guarded, so the close hook and
+        // the monitor tool's poll backstop can both fire safely (Task
+        // bg-monitor: one fire per task — see recordBgExit).
+        recordBgExit(session, id, code ?? null);
         try {
           const newCwd = fromPosixPath(readFileSync(cwdFilePath, 'utf8').trim());
           if (newCwd) session.cwd = newCwd;
