@@ -142,7 +142,9 @@ export const monitorTool: AgentTool = {
       return bgTaskSummary(task, log);
     }
 
-    const seconds = input.interval_seconds ?? MONITOR_DEFAULT_INTERVAL_SECONDS;
+    // execute sees Record<string, unknown> (the zod schema validates the
+    // model's input upstream): null/absent interval both mean the default.
+    const seconds = Number(input.interval_seconds ?? MONITOR_DEFAULT_INTERVAL_SECONDS);
     const exited = session.bgExits.has(id) || !processAlive(task.pid);
     if (exited) {
       // Registering on a dead task means "wake me now": recordBgExit fires
@@ -161,3 +163,36 @@ export const monitorTool: AgentTool = {
     return `已挂监控：${id} 每隔 ${seconds}s 检查，退出时你会收到通知并接手处理。`;
   },
 };
+
+export interface ReplBgExitDeps {
+  /** The session this handler was installed on; a stale timer (the REPL
+   * has since switched conversations) is dropped whole — see the handler. */
+  session: ToolSession;
+  /** Reads the REPL's CURRENT session (a ref): !== deps.session means the
+   * conversation was reset/resumed and this handler must not fire. */
+  currentSession: () => ToolSession;
+  pushEvent: (event: SessionEvent) => void;
+  bell: (message: string) => void;
+  inject: (text: string, display: string) => void;
+}
+
+/** REPL dispatch for one observed bg-task exit: the stats event and the
+ * user-facing bell always fire (background work should never be silent);
+ * the synthetic wake prompt fires ONLY for tasks the agent registered a
+ * monitor on. Stale-session and unknown-task exits are silent. */
+export function createReplBgExitHandler(
+  deps: ReplBgExitDeps,
+): (id: string, code: number | null) => void {
+  return (id, code) => {
+    // 会话已切换(新对话/恢复):旧会话的 timer 可能还活着,注入必须整体丢弃,
+    // 不能落在新会话的对话上。
+    if (deps.currentSession() !== deps.session) return;
+    const task = deps.session.bgTasks.get(id);
+    if (!task) return;
+    deps.pushEvent(bgTaskEventFor(task, code, Date.now()));
+    deps.bell(`后台任务 ${id} ${code === 0 ? '完成' : '出错'} · exit ${code ?? 'null'}`);
+    if (!deps.session.bgMonitors.has(id)) return;
+    const message = syntheticMonitorMessage(id, code);
+    deps.inject(message.text, message.display);
+  };
+}

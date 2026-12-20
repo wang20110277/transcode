@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { emitBell, notifyPermissionWait, notifyTurnEnd, runStopKind } from './notify.js';
+import { emitBell, notifyBgExit, notifyPermissionWait, notifyTurnEnd, runStopKind } from './notify.js';
 import type { NormalizedNotifications } from './config.js';
 
 const ON = (minSeconds: number): NormalizedNotifications => ({ enabled: true, minSeconds, voice: { enabled: false } });
@@ -86,5 +86,16 @@ describe('runStopKind', () => {
     ['anything-else', 'done'],
   ] as const)('%s → %s', (stopReason, expected) => {
     expect(runStopKind(stopReason)).toBe(expected);
+  });
+});
+
+describe('notifyBgExit', () => {
+  test('仅 enabled 门控,不经 minSeconds——秒级退出的任务也该响', () => {
+    const { cap: c, w } = cap();
+    expect(notifyBgExit('后台任务 bg-1 完成 · exit 0', ON(999), w)).toBe(true);
+    expect(c[0]).toBe('\x1b]9;后台任务 bg-1 完成 · exit 0\x07');
+    expect(c).toHaveLength(2);          // 两条 write(OSC9 + 裸 BEL),无第二次响
+    expect(notifyBgExit('x', OFF, w)).toBe(false);
+    expect(c).toHaveLength(2);
   });
 });

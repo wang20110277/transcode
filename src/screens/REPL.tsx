@@ -67,7 +67,7 @@ import {
   type ModelId,
 } from '../provider/provider.js';
 import { CONTEXT_BUDGET_CHOICES, loadConfig, normalizeAutoCompact, normalizeNotifications, writeContextTokens } from '../config.js';
-import { notifyPermissionWait, notifyTurnEnd, runStopKind } from '../notify.js';
+import { notifyBgExit, notifyPermissionWait, notifyTurnEnd, runStopKind } from '../notify.js';
 import { speakPermissionWait, speakTurnDone, speakTurnError } from '../speech.js';
 import {
   checkWebSearch,
@@ -81,6 +81,7 @@ import { runAgentLoop, type PermissionRequest } from '../agent/loop.js';
 import { lastCwdPath } from '../agent/memory.js';
 import { withPlanMode } from '../agent/system-prompt.js';
 import { AGENT_TOOL_NAMES, AGENT_TOOLS, createToolSession } from '../agent/tools/index.js';
+import { createReplBgExitHandler } from '../agent/tools/monitor.js';
 import { getPermissionMode, nextPermissionMode, setPermissionMode, subscribePermissionMode, type PermissionMode } from '../agent/permission.js';
 import { loadMcpSources, mergeMcpSources } from '../mcp/config.js';
 import { McpManager, setMcpManager } from '../mcp/manager.js';
@@ -570,6 +571,29 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // One tool session per process: bash cwd and read-file state persist
   // across prompts, like the ACP session.
   const toolSessionRef = useRef(createToolSession(process.cwd()));
+  // Late-bound runChat injector for monitor wake-ups: written during render
+  // (same pattern as handleSubmitRef at the bottom) — a bg task's exit may
+  // land between renders, and the injected prompt must go through the
+  // CURRENT runChat (busy-guard re-queues, finally auto-continues).
+  const bgInjectRef = useRef<(text: string, display: string) => void>(() => {});
+  /** Install the bg-exit handler on the CURRENT tool session: every exit
+   * pushes its stats event and rings the bell; agent-registered monitors
+   * additionally inject the synthetic wake prompt. New sessions (resume /
+   * new conversation) start without handlers — their reset sites call this
+   * directly; the per-render call below covers the initial session (all
+   * deps are refs, read live, so the closure stays correct). */
+  const installBgExitHandler = () => {
+    toolSessionRef.current.onBgExit = createReplBgExitHandler({
+      session: toolSessionRef.current,
+      currentSession: () => toolSessionRef.current,
+      pushEvent: (event) => eventsRef.current.push(event),
+      bell: (message) => {
+        notifyBgExit(message, normalizeNotifications(loadConfig().notifications));
+      },
+      inject: (text, display) => bgInjectRef.current(text, display),
+    });
+  };
+  installBgExitHandler();
   // MCP servers: connected in the background at startup; their tools ride
   // into every prompt via the session tool list (never the global registry).
   const mcpRef = useRef<McpManager | undefined>(undefined);
@@ -660,6 +684,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       // (pre-stats records carry none; rounds before them count as partial).
       eventsRef.current = record.events ?? [];
       toolSessionRef.current = createToolSession(process.cwd());
+      // A fresh session carries no bg-exit handler — re-install (the old
+      // session's stale timers self-drop via the currentSession guard).
+      installBgExitHandler();
       // The /undo stack reconnects to the resumed session's on-disk turns.
       turnNoRef.current = latestTurnNo(record.id);
       // The resumed transcript's gauge shows immediately, not after the
@@ -1820,6 +1847,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     summaryRef.current = null;
     messagesRef.current = [];
     toolSessionRef.current = createToolSession(process.cwd());
+    // Fresh session: re-install the bg-exit handler (stale old-session
+    // timers self-drop via the currentSession guard).
+    installBgExitHandler();
     turnNoRef.current = 0; // new session id → snapshot numbering restarts
   }, []);
 
@@ -2365,6 +2395,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // same commit's aftermath, and an effect-run assignment would leave a
   // stale no-op handler for that window (a queued prompt would vanish).
   handleSubmitRef.current = handleSubmit;
+  // Same render-time late-binding for the bg monitor's wake-up: the exit
+  // handler injects through this ref, so an injected prompt runs through
+  // the CURRENT runChat — busy re-queues it, the finally auto-continues.
+  bgInjectRef.current = (text, display) => {
+    void runChat(text, display);
+  };
 
   // Ink binds the key handler in an effect, which React runs only after the
   // frame is drawn — and late, when the machine is busy. A key that arrives

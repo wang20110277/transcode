@@ -49,6 +49,22 @@ export function notifyTurnEnd(
 }
 
 /**
+ * bg-task exit bell: rings for every observed background-task exit, gated
+ * ONLY by the enabled flag — a task that exits after 2 seconds is still an
+ * exit the human wants to know about, so minSeconds does not apply here
+ * (same reasoning as notifyPermissionWait: an event, not a turn length).
+ */
+export function notifyBgExit(
+  message: string,
+  settings: NormalizedNotifications,
+  write: BellWriter = writeStderr,
+): boolean {
+  if (!settings.enabled) return false;
+  emitBell(message, write);
+  return true;
+}
+
+/**
  * Permission-question bell: rings the moment a permission prompt goes up,
  * exempt from minSeconds — "we need you" is not "we finished", and a
  * question asked at second 2 still has to bring the human back.

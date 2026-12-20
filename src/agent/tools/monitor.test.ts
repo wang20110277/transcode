@@ -3,9 +3,16 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { bashTool } from './bash.js';
-import { monitorTool, bgTaskEventFor, parseExitCode, syntheticMonitorMessage } from './monitor.js';
+import {
+  createReplBgExitHandler,
+  monitorTool,
+  bgTaskEventFor,
+  parseExitCode,
+  syntheticMonitorMessage,
+} from './monitor.js';
 import { createToolSession, type BackgroundTask, type ToolSession } from './session.js';
 import type { ToolContext } from './types.js';
+import type { SessionEvent } from '../../sessions/stats.js';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -124,5 +131,47 @@ describe('monitorTool', () => {
     expect(fired).toEqual([['bg-1', 0]]);
     expect(session.bgExits.get('bg-1')?.code).toBe(0);
     await until(() => !session.bgMonitors.has('bg-1'), 'monitor entry cleaned');
+  });
+});
+
+describe('createReplBgExitHandler', () => {
+  test('event+bell always; inject only when registered; stale session and unknown id are silent', () => {
+    const session = createToolSession('/tmp');
+    const t = (id: string): BackgroundTask =>
+      ({ id, pid: 1, logPath: '/x', command: 'npm test', startedAt: 1 });
+    session.bgTasks.set('bg-1', t('bg-1'));
+    session.bgTasks.set('bg-2', t('bg-2'));
+    session.bgMonitors.set('bg-2', { intervalMs: 30_000 });
+    const events: SessionEvent[] = [];
+    const bells: string[] = [];
+    const injections: Array<[string, string]> = [];
+    let current: ToolSession = session;
+    const handler = createReplBgExitHandler({
+      session,
+      currentSession: () => current,
+      pushEvent: (e) => events.push(e),
+      bell: (m) => bells.push(m),
+      inject: (text2, d) => injections.push([text2, d]),
+    });
+
+    handler('bg-1', 0);   // 未注册监控:事件+铃,不注入
+    expect(events).toHaveLength(1);
+    expect(events[0]!.type).toBe('bgTask');
+    expect(bells).toEqual(['后台任务 bg-1 完成 · exit 0']);
+    expect(injections).toEqual([]);
+
+    handler('bg-2', 1);   // 已注册监控:再注入
+    expect(injections).toHaveLength(1);
+    expect(injections[0]![1]).toContain('bg-2 已退出');
+    expect(bells[1]).toBe('后台任务 bg-2 出错 · exit 1');
+
+    session.bgTasks.set('bg-3', t('bg-3'));
+    current = createToolSession('/other');   // 会话已切换:陈旧 timer 整体丢弃
+    handler('bg-3', 0);
+    expect(events).toHaveLength(2);
+
+    handler('bg-404', 0);  // 查无任务:静默
+    expect(events).toHaveLength(2);
+    expect(bells).toHaveLength(2);
   });
 });
