@@ -219,20 +219,20 @@ describe('custom gateways in /models', () => {
     expect(resolveModel('qwen3.6-35b-fp8').baseUrl).toBe(`${root}/v1`);
   });
 
-  test('厂商已存 key:选模型后仍走 key 提示(回车沿用,不被空草稿毒化)', async () => {
+  test('厂商已存 key:verify 失败回弹 key 相位并附提示(先验证后选模型)', async () => {
     registerApiKey('gpt', 'sk-saved-123456');
     process.env.OPENAI_BASE_URL = 'http://127.0.0.1:1/v1'; // 死端口:verify 必败且快
     const instance = mount();
     await settle();
 
     await submit(instance, '/models');
-    await pickVendor(instance, 'gpt'); // 已存 key → 直进模型选择
-    await settle(300);
-    await press(instance, '\r'); // 选第一个模型 → 应进 key 提示(beginKeyStep)
+    await pickVendor(instance, 'gpt'); // 已存 key → live 验证先行(不再直进模型列表)
+    await settle(1000); // 死端口连接拒绝是瞬时的;留余量给探测回落
 
-    await settle(6000); // 毒化路径下 verify 需数秒才败;正确路径提示即刻
     const frame = plain(instance.lastFrame() ?? '');
-    expect(frame).toContain('回车沿用'); // 已存 key 的沿用提示必须可见
+    expect(frame).toContain('已存 key 验证失败'); // 回弹 key 相位 + 失败提示(key 先行恢复)
+    expect(frame).not.toContain('回车沿用'); // 不再走"选完模型后的 key 提示"
+    expect(frame).not.toContain('gpt-4o'); // curated 未垫底——列表在验证通过前不出现
   }, 20_000);
 
   test('厂商留空无 key:verify 失败后重输 key 不崩,重试照常', async () => {

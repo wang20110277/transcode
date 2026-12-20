@@ -48,6 +48,7 @@ import {
   setPreferredModel,
   registerApiKey,
   lookupApiKey,
+  channelConfiguredKey,
   saveCustomProfile,
   listEndpointModels,
   resolveGatewayBaseUrl,
@@ -408,6 +409,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   const [deleteTarget, setDeleteTarget] = useState<CustomGatewayEntry | null>(null);
   // Why the entry under the cursor cannot be deleted, shown under the list.
   const [customNotice, setCustomNotice] = useState<string | null>(null);
+  // vendor_apikey: why the key phase came back (a saved key failed live
+  // verification); cleared on the next vendor pick.
+  const [vendorApiKeyNotice, setVendorApiKeyNotice] = useState<string | null>(null);
   // /models budget step: cursor over CONTEXT_BUDGET_CHOICES; the verified
   // switch args wait here while the user picks a context budget.
   const [modelContextCursor, setModelContextCursor] = useState(0);
@@ -2654,44 +2658,57 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           return;
         }
         setVendor(selected.id);
-        setPickOptions(vendorModels(selected.id));
         setPickCursor(0);
         setPickLive(false);
         // null = not answered yet (an empty string would read as "answered
         // keyless" and skip the key prompt for saved-key vendors).
         setVendorKeyDraft(null);
-        // Key-first: without a saved key the live /models call would 401,
-        // so ask for the key up front and fetch the real list with it.
-        if (!lookupApiKey(selected.id)) {
+        setVendorApiKeyNotice(null);
+        const saved = channelConfiguredKey(selected.id);
+        // Key-first, verified-first: keyless vendors ask for the key up
+        // front (that fetch would 401 anyway); vendors with a saved key
+        // VERIFY the key before any model shows — the list stays EMPTY
+        // until the live result lands (curated would pad with stale models
+        // and hide newly added ones), then picking switches directly.
+        if (saved === undefined) {
           setPhase('vendor_apikey');
           commitInput('');
           return;
         }
+        setPickOptions([]);
         setPhase('model_pick');
         commitInput('');
-
-        // Prefer the endpoint's live model list (what it actually serves)
-        // over the curated fallback; cache per vendor for this process.
         const vendor = selected.id;
+        // Only a VERIFIED (non-empty live) list is cached; an empty result
+        // re-verifies on the next entry (a bad key must not stick around).
         const cached = vendorModelCache.current.get(vendor);
-        if (cached) {
-          if (cached.length > 0) {
-            setPickOptions(cached);
-            setPickLive(true);
-          }
-        } else {
-          setPickLoading(true);
-          void listEndpointModels(vendor)
-            .then((live) => {
-              vendorModelCache.current.set(vendor, live);
-              if (live.length > 0 && pendingModelRef.current === vendor) {
-                setPickOptions(live);
-                setPickCursor(0);
-                setPickLive(true);
-              }
-            })
-            .finally(() => setPickLoading(false));
+        if (cached && cached.length > 0) {
+          setPickOptions(cached);
+          setPickLive(true);
+          setVendorKeyDraft(saved);
+          return;
         }
+        setPickLoading(true);
+        void listEndpointModels(vendor, { apiKey: saved })
+          .then((live) => {
+            if (pendingModelRef.current !== vendor) return;   // 换厂商/退出后不再写状态
+            if (live.length > 0) {
+              vendorModelCache.current.set(vendor, live);
+              setPickOptions(live);
+              setPickCursor(0);
+              setPickLive(true);
+              // Key already live-verified: picking switches directly — the
+              // submit branch's vendorKeyDraft path skips the re-ask.
+              setVendorKeyDraft(saved);
+            } else {
+              // Verification failed (401/timeout — typically a stale saved
+              // key): back to the key phase, key first again.
+              setVendorApiKeyNotice('已存 key 验证失败，请重新输入（留空则以无 key 模式继续）');
+              setPhase('vendor_apikey');
+              commitInput('');
+            }
+          })
+          .finally(() => setPickLoading(false));
         return;
       }
       if (key.upArrow) {
@@ -3413,6 +3430,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             <Text color="yellow">删除 {deleteTarget.model}（{deleteTarget.baseUrl}）？y 确认 · 其它键取消</Text>
           )}
           {customNotice && <Text color="yellow">{customNotice}</Text>}
+        </Box>
+      )}
+
+      {phase === 'vendor_apikey' && vendorApiKeyNotice && (
+        <Box marginLeft={2}>
+          <Text color="yellow">{vendorApiKeyNotice}</Text>
         </Box>
       )}
 
