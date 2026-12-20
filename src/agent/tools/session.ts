@@ -40,6 +40,16 @@ export interface ToolSession {
   todos: TodoItem[];
   /** Background shell tasks (bash run_in_background), keyed by id. */
   bgTasks: Map<string, BackgroundTask>;
+  /** Observed bg-task exits, keyed by id: the dedup record (one fire per
+   * task) and the exit-code source for stats/injection. */
+  bgExits: Map<string, { code: number | null; ts: number }>;
+  /** Registered idle monitors (bg-N → poll cadence). The backstop timer
+   * inside each entry is owned and cleared by the monitor tool's tick. */
+  bgMonitors: Map<string, { intervalMs: number; timer?: NodeJS.Timeout }>;
+  /** Host-installed: fired by recordBgExit on the FIRST observed exit of
+   * each task (REPL wake/bell, ACP notice — see createReplBgExitHandler
+   * and the AcpSession constructor). */
+  onBgExit?: (id: string, code: number | null) => void;
   /** The session's current model spec (registry id / provider:model / gw:model); the default model for file-defined dispatch roles without their own `model`. */
   modelSpec?: string;
 }
@@ -55,7 +65,20 @@ export function createToolSession(rootCwd: string): ToolSession {
     loadedSkills: new Set<string>(),
     todos: [],
     bgTasks: new Map(),
+    bgExits: new Map(),
+    bgMonitors: new Map(),
   };
+}
+
+/** Records a bg-task exit exactly once per task. A duplicate detection
+ * (close hook + poll backstop both firing) returns false and neither
+ * records nor re-fires; a fresh record writes bgExits and fires the
+ * host's onBgExit. */
+export function recordBgExit(session: ToolSession, id: string, code: number | null): boolean {
+  if (session.bgExits.has(id)) return false;
+  session.bgExits.set(id, { code, ts: Date.now() });
+  session.onBgExit?.(id, code);
+  return true;
 }
 
 export function markFileRead(session: ToolSession, absolutePath: string): void {
