@@ -10,6 +10,7 @@ import {
 import { createModel, getSelectableModels, modelLabel, resolveModel, validateModelSpec } from '../provider/provider.js';
 import { runAgentLoop, type AgentEvent, type PermissionRequest, type StopReason } from '../agent/loop.js';
 import { AGENT_TOOLS, createToolSession, type ToolSession } from '../agent/tools/index.js';
+import { bgTaskEventFor } from '../agent/tools/monitor.js';
 import type { McpServerSpec } from '../mcp/config.js';
 import { McpManager, type McpConnectOptions } from '../mcp/manager.js';
 import { getPermissionMode } from '../agent/permission.js';
@@ -48,6 +49,9 @@ export interface AcpSessionHost {
     request: AcpPermissionRequest,
     signal?: AbortSignal,
   ): Promise<AcpPermissionResponse>;
+  /** Whether the host advertised `session.notices` in initialize — gates the
+   * idle-time bg-exit notice (the spec's agent-side MUST NOT). */
+  noticesSupported(): boolean;
 }
 
 const MAX_TOOL_OUTPUT_IN_UPDATE = 20_000;
@@ -181,6 +185,24 @@ export class AcpSession {
     this.modelSpec = modelSpec?.trim() || process.env.TRANSCODE_MODEL || '';
     this.toolSession = createToolSession(cwd);
     this.originCwd = cwd;
+    // bg-task exits observed between turns: the stats event always lands;
+    // a notice goes out only when idle and the host advertised notices
+    // (ACP has no agent-initiated turn — the idle channel IS the notice;
+    // the agent's own follow-up happens through monitor wait:true inside
+    // its turn, or the next host prompt).
+    this.toolSession.onBgExit = (id, code) => {
+      if (this.closed) return;
+      const task = this.toolSession.bgTasks.get(id);
+      if (!task) return;
+      this.events.push(bgTaskEventFor(task, code, Date.now()));
+      if (this.busy || !this.host.noticesSupported()) return;
+      this.host.sendUpdate(this.id, {
+        sessionUpdate: 'notice',
+        severity: code === 0 ? 'info' : 'error',
+        title: `后台任务 ${id} 已退出`,
+        description: `exit ${code ?? 'null'} · bash_output 可读取输出`,
+      });
+    };
   }
 
   /** Rebuilds a session from its disk record (session/load after restart). */
@@ -259,6 +281,13 @@ export class AcpSession {
     }
     this.closed = true;
     this.cancel();
+    // bg monitors must not outlive the session (their timers are unref'd,
+    // but a closed session clears them explicitly — see also the onBgExit
+    // early return above).
+    for (const entry of this.toolSession.bgMonitors.values()) {
+      if (entry.timer) clearInterval(entry.timer);
+    }
+    this.toolSession.bgMonitors.clear();
     // MCP stdio children must not outlive the session in a long-lived host.
     void this.mcp?.close().catch(() => undefined);
     this.mcp = undefined;

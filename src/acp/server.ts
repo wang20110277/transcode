@@ -31,8 +31,27 @@ function requireString(params: Record<string, unknown>, key: string): string {
   return value;
 }
 
+/**
+ * The `notice` session-update gate, per the ACP spec: strictly opt-in —
+ * the agent MUST NOT send notice updates unless the host advertised
+ * `clientCapabilities.session.notices: {}` in initialize. Only a real
+ * non-null object at that path counts; a missing key at any level, or
+ * null anywhere, means not advertised.
+ */
+export function noticesAdvertised(params: unknown): boolean {
+  const capabilities = asRecord(params).clientCapabilities;
+  if (capabilities === null || typeof capabilities !== 'object') return false;
+  const session = asRecord(capabilities).session;
+  if (session === null || typeof session !== 'object') return false;
+  const notices = asRecord(session).notices;
+  return notices !== null && notices !== undefined && typeof notices === 'object';
+}
+
 export class AcpServer implements AcpSessionHost {
   private readonly sessions = new Map<string, AcpSession>();
+  /** Set at initialize: whether the host advertised session.notices — gates
+   * the idle-time bg-exit notice (spec: MUST NOT send notices otherwise). */
+  private sessionNotices = false;
 
   constructor(private readonly transport: JsonRpcTransport) {
     transport.setHandlers(
@@ -59,6 +78,10 @@ export class AcpServer implements AcpSessionHost {
   shutdown(): void {
     for (const session of this.sessions.values()) session.cancel();
     this.sessions.clear();
+  }
+
+  noticesSupported(): boolean {
+    return this.sessionNotices;
   }
 
   private getSession(sessionId: string): AcpSession {
@@ -92,6 +115,9 @@ export class AcpServer implements AcpSessionHost {
         // ACP has no /permissions: stderr is the only place to say that rules were ignored.
         const notice = invalidRulesNotice(loadPermissionRules(AGENT_TOOL_NAMES));
         if (notice) process.stderr.write(`${notice}\n`);
+        // The bg-exit notice gate: stored once per connection (initialize
+        // happens before any session exists).
+        this.sessionNotices = noticesAdvertised(params);
         return {
           protocolVersion: 1,
           agentInfo: { name: 'transcode', version: VERSION },
