@@ -2,6 +2,13 @@
 
 从 0.18.0 起记录每个用户可见的变更,更早版本见 git log。遵循语义化版本;行为变化以 **变更** 标注。
 
+## [0.36.0] - 2026-12-20
+
+### 新增
+
+- **后台任务监控(`monitor` 工具)**:`bash run_in_background` 起的后台任务退出时,现在会被人与 Agent 双方知道——终端铃(门控 `notifications.enabled`,秒级退出的任务也响,不经 minSeconds)报"完成/出错 + 退出码";Agent 想接棒时调 `monitor(task_id)` 显式注册("这个完了叫我"),任务退出后 REPL 注入一条合成提醒唤醒 Agent 接续处理(正忙时排队、跑完自动接上;已切换会话的陈旧监控整体静默)。`interval_seconds` 只管兜底轮询(默认 30s——退出通常由 spawn 的 close 钩子瞬时检测);`wait: true` 阻塞至退出(上限 10 分钟、可被 cancel 打断),是 ACP 宿主下的 turn 内接棒形态。ACP 无自主开轮通道:空闲退出改发 `notice` 更新(宿主须在 initialize 声明 `clientCapabilities.session.notices`,未声明不发——spec MUST NOT;turn 正忙时不发,只落统计),会话关闭清监控 timer。
+- **后台任务退出进会话统计**:`transcode stats` 项目块新增一行"后台任务: N 个 · 失败 M(%) · 平均 X.Xm"——此前 bg 任务的 toolCall 在启动成功那一刻就记完(`error: false`),真失败退出无人知晓、错误率失真;现在退出码(`null`=被信号杀死,也计失败)与时长随 `bgTask` 事件入会话记录并折叠。诚实边界:后台任务是 detached 的、可能比 CLI 进程活得久,**只有会话存活期观测到的退出才计数**——报告不装作覆盖。
+
 ## [0.35.0] - 2026-12-19
 
 ### 新增

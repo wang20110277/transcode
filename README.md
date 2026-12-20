@@ -6,7 +6,7 @@
 - Agent 侧：`transcode acp` 启动 ACP v1 stdio 服务，供 transonce、multica 等客户端调用
 - 脚本侧：`transcode run "提示词"` 非交互执行一次任务，结果打到 stdout（见下文「非交互执行」）
 - 模型侧：档案（Profile）+ 角色（Role）路由——一个模型 ID 对应一个地址，不同任务可派发不同模型（含子 Agent）
-- 工具侧：`read_file` / `write_file` / `edit_file` / `glob` / `grep` / `bash` / `bash_output` / `todo_write` / `ask_model` / `dispatch_agent` / `web_fetch` / `web_search` / `memory_save` / `memory_delete`
+- 工具侧：`read_file` / `write_file` / `edit_file` / `glob` / `grep` / `bash` / `bash_output` / `monitor` / `todo_write` / `ask_model` / `dispatch_agent` / `web_fetch` / `web_search` / `memory_save` / `memory_delete`
 
 ## 环境要求
 
@@ -313,6 +313,7 @@ ACP 默认权限模式是 `auto`（与 REPL 一致）：变更类操作直接执
 | `grep` | 正则搜索：上下文行（`context`）、跨行匹配（`multiline`）、`.gitignore` 感知 | 否 |
 | `bash` | 用户 shell 执行；**cd 跨调用持久**、登录环境快照、进程组 kill、头尾截断；`run_in_background` 后台运行 | 是（只读命令免确认） |
 | `bash_output` | 读取后台任务输出（`task_id` 可选，`wait: true` 等待最多 5s；无 id 时列出全部任务） | 否 |
+| `monitor` | 后台任务监控：注册"退出时叫我"（`interval_seconds` 兜底轮询，默认 30s）；`wait: true` 阻塞至退出（上限 10 分钟），见「后台任务监控」 | 否 |
 | `todo_write` | 任务清单（`[x]/[~]/[ ]`），多步任务防漂移 | 否 |
 | `ask_model` | 单次问答式分派：把子问题发给某角色的模型，答案回入对话 | 否 |
 | `dispatch_agent` | 派发子 Agent：独立模型 + 工具白名单 + 自己的回合循环，只回传最终报告 | 是 |
@@ -324,6 +325,8 @@ ACP 默认权限模式是 `auto`（与 REPL 一致）：变更类操作直接执
 **bash 免确认规则**：`ls`/`cat`/`grep`/`git status` 等只读命令（含管道、`2>/dev/null` 等无害重定向）自动放行并在结果行标注 `(read-only)`；写入重定向、命令替换、危险参数（`find -delete`、`sed -i`…）照常逐次确认。连续重复调用（含 A-B-A-B 振荡）会被熔断并引导换路子。
 
 所有路径默认限制在任务 workspace（`cwd`）内；`..` 越界会被拒绝，除非显式设置 `TRANSCODE_ALLOW_OUTSIDE_CWD=1`。
+
+**后台任务监控**：`run_in_background` 起的后台任务退出时不再无人知晓——终端铃（`notifications.enabled` 门控，秒级退出的任务也响）报一声"完成/出错 + 退出码"；Agent 想接棒时调 `monitor(task_id)` 显式注册，任务退出后 REPL 注入一条合成提醒把 Agent 唤醒接续处理（正忙时排队，跑完当前轮自动接上；已切换会话的陈旧监控自动静默）。`interval_seconds` 只管兜底轮询（退出通常由 spawn 的 close 钩子瞬时检测）；`wait: true` 阻塞至退出（上限 10 分钟、可被取消），是 ACP 宿主下的 turn 内接棒形态——ACP 无自主开轮通道，空闲退出改发 `notice` 更新（宿主须在 initialize 声明 `clientCapabilities.session.notices`，未声明不发）。退出结局（退出码、时长、成败）一并记入会话统计，`transcode stats` 报告多一行"后台任务: N 个 · 失败 M% · 平均 X 分钟"——只有会话存活期观测到的退出才计数（后台任务可能比 CLI 进程活得久）。
 
 上表“是否需要授权”说的是默认行为；命中 allow 规则的调用免问，命中 deny 规则的直接拒绝，见「权限规则」。
 

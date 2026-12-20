@@ -236,6 +236,7 @@ OpenAI 兼容网关可以用 `OPENAI_BASE_URL` 覆盖 base URL；`TRANSCODE_BASE
 ## 宿主约定(机器可读诊断)
 
 - **错误行**:运行性失败(模型/网关/密钥错误、意外异常)在 stderr 稳定输出一行 `error: <message>`;stdout 始终是纯 JSON-RPC 帧。协议层结果(session 未找到、方法不存在等)不产生 `error:` 行。宿主可 grep `^error: ` 透传给用户。
+- **bg 退出 notice**:后台任务(`bash run_in_background`)在**空闲时**退出、且宿主在 initialize 声明过 `clientCapabilities.session.notices: {}` 时,agent 发一条 `session/update`(`sessionUpdate: "notice"`,`severity` info/按退出码 error,标题"后台任务 bg-N 已退出")——ACP 没有自主开轮通道,这条 notice 就是空闲期的任务完成通知;未声明该能力则不发(spec MUST NOT)。turn 内的接棒由 `monitor(wait: true)` 工具承担(阻塞至退出,上限 10 分钟);退出码与时长随会话统计落盘。
 - **信号退出**:SIGINT/SIGTERM 时 stderr 输出 `[transcode] <信号>: shutting down` 后尽快退出(退出码 0)。
 
 ## 调试
