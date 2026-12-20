@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AIMessageChunk, type BaseMessage } from '@langchain/core/messages';
+import { resetPermissionMode, setPermissionMode } from '../agent/permission.js';
 
 /**
  * A test that mounts the REPL and waits for real turns. bun stops a test
@@ -87,6 +88,7 @@ beforeAll(async () => {
 // put the real exports back, or every later file gets the scripted model.
 afterAll(() => {
   mock.module('../provider/provider.js', () => real);
+  resetPermissionMode();
 });
 
 /**
@@ -122,6 +124,9 @@ beforeEach(() => {
   process.env.TRANSCODE_USER_DIR = path.join(root, 'user');
   process.env.TRANSCODE_STATS_DIR = path.join(root, 'stats');
   delete process.env.TRANSCODE_PERMISSION_MODE;
+  // 本文件的 Esc 用例断言 mode: ask,却从不自设——此前靠其他文件的模块状态
+  // 污染碰巧存活(并行调度一变就断,单跑必挂)。自设自还,不再赌调度。
+  setPermissionMode('ask');
 });
 
 afterEach(() => {
