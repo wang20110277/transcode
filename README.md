@@ -326,7 +326,7 @@ ACP 默认权限模式是 `auto`（与 REPL 一致）：变更类操作直接执
 
 所有路径默认限制在任务 workspace（`cwd`）内；`..` 越界会被拒绝，除非显式设置 `TRANSCODE_ALLOW_OUTSIDE_CWD=1`。
 
-**后台任务监控**：`run_in_background` 起的后台任务退出时不再无人知晓——终端铃（`notifications.enabled` 门控，秒级退出的任务也响）报一声"完成/出错 + 退出码"；Agent 想接棒时调 `monitor(task_id)` 显式注册，任务退出后 REPL 注入一条合成提醒把 Agent 唤醒接续处理（正忙时排队，跑完当前轮自动接上；已切换会话的陈旧监控自动静默）。`interval_seconds` 只管兜底轮询（退出通常由 spawn 的 close 钩子瞬时检测）；`wait: true` 阻塞至退出（上限 10 分钟、可被取消），是 ACP 宿主下的 turn 内接棒形态——ACP 无自主开轮通道，空闲退出改发 `notice` 更新（宿主须在 initialize 声明 `clientCapabilities.session.notices`，未声明不发）。退出结局（退出码、时长、成败）一并记入会话统计，`transcode stats` 报告多一行"后台任务: N 个 · 失败 M% · 平均 X 分钟"——只有会话存活期观测到的退出才计数（后台任务可能比 CLI 进程活得久）。
+**后台任务监控**：`run_in_background` 起的后台任务退出时不再无人知晓——终端铃（`notifications.enabled` 门控，秒级退出的任务也响）报一声"完成/出错 + 退出码"；Agent 想接棒时调 `monitor(task_id)` 显式注册，任务退出后 REPL 注入一条合成提醒把 Agent 唤醒接续处理（正忙时排队，跑完当前轮自动接上；已切换会话后陈旧注入静默——不串话到新会话，但兜底铃仍报）。`interval_seconds` 只管兜底轮询（退出通常由 spawn 的 close 钩子瞬时检测）；`wait: true` 阻塞至退出（上限 10 分钟、可被取消），是 ACP 宿主下的 turn 内接棒形态——ACP 无自主开轮通道，空闲退出改发 `notice` 更新（宿主须在 initialize 声明 `clientCapabilities.session.notices`，未声明不发）。退出结局（退出码、时长、成败）一并记入会话统计，`transcode stats` 报告多一行"后台任务: N 个 · 失败 M% · 平均 X 分钟"——只有会话存活期观测到的退出才计数（后台任务可能比 CLI 进程活得久）。
 
 上表“是否需要授权”说的是默认行为；命中 allow 规则的调用免问，命中 deny 规则的直接拒绝，见「权限规则」。
 

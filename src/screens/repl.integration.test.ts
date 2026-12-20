@@ -12,6 +12,9 @@ import { AIMessageChunk } from '@langchain/core/messages';
 const textEvents: string[] = [];
 /** Captured generateTitle prompt: pins WHICH form the title model receives. */
 let titlePrompt = '';
+/** Captured monitor-wake stream input: the bg-monitor test asserts the
+ * injected [task-notification] prompt actually reached the model. */
+let bgWakeInput = '';
 let real: typeof import('../provider/provider.js');
 
 beforeAll(async () => {
@@ -24,6 +27,9 @@ beforeAll(async () => {
   // so the PERM-MARK branch needs its own per-scenario counter to reliably
   // emit the write_file round first and the closing text second.
   let permCall = 0;
+  // BG-MON coverage: same per-scenario reason as permCall — this branch
+  // runs its own three-round script (bg spawn + register, ack, wake).
+  let bgMonCall = 0;
   const scriptedModel = {
     config: { name: 'Stub Model' },
     model: {
@@ -76,6 +82,44 @@ beforeAll(async () => {
           // stream_error (returned, not thrown — the round tail carries ⚠).
           if (JSON.stringify(input).includes('ERR-MARK')) {
             throw new Error('模拟失败');
+          }
+          // BG-MON coverage (monitor wake seam, end to end): round 1 starts
+          // a real bg task and registers a monitor, round 2 acknowledges
+          // and ends the turn; the task's exit must inject the synthetic
+          // prompt, and the wake turn — THIS branch's notification case —
+          // must receive it (pinned via bgWakeInput).
+          if (JSON.stringify(input).includes('BG-MON')) {
+            bgMonCall += 1;
+            const history = JSON.stringify(input);
+            if (history.includes('[task-notification]')) {
+              bgWakeInput = history;
+              const wakeChunks = [new AIMessageChunk({ content: '收到退出通知,我来看看结果。' })];
+              return (async function* () {
+                for (const chunk of wakeChunks) yield chunk;
+              })();
+            }
+            if (bgMonCall === 1) {
+              const spawnChunks = [
+                new AIMessageChunk({ content: '先起个后台任务并挂上监控。' }),
+                new AIMessageChunk({
+                  content: '',
+                  tool_call_chunks: [
+                    {
+                      id: 'bg1', name: 'bash',
+                      args: '{"command":"sleep 0.6","run_in_background":true}', index: 0,
+                    },
+                    { id: 'bg2', name: 'monitor', args: '{"task_id":"bg-1"}', index: 1 },
+                  ],
+                }),
+              ];
+              return (async function* () {
+                for (const chunk of spawnChunks) yield chunk;
+              })();
+            }
+            const ackChunks = [new AIMessageChunk({ content: '监控已挂,等它退出叫我。' })];
+            return (async function* () {
+              for (const chunk of ackChunks) yield chunk;
+            })();
           }
           // Exact user shape: round 1 = intro text + two tool calls,
           // round 2 = final answer text after the last tool result.
@@ -668,6 +712,47 @@ describe('回合完成通知(notifications config)', () => {
       rmSync('/tmp/transcode-repl-it-bell5-config.json', { force: true });
       rmSync('/tmp/transcode-repl-it-bell5-sessions', { recursive: true, force: true });
       rmSync('/tmp/transcode-repl-it-bell5-stats', { recursive: true, force: true });
+      delete process.env.TRANSCODE_CONFIG_PATH;
+      delete process.env.TRANSCODE_SESSIONS_DIR;
+      delete process.env.TRANSCODE_STATS_DIR;
+    }
+  }, 20_000);
+
+  test('监控接棒:后台任务退出注入合成提醒,唤醒轮的模型收到 [task-notification]', async () => {
+    process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-bg-config.json';
+    process.env.TRANSCODE_SESSIONS_DIR = '/tmp/transcode-repl-it-bg-sessions';
+    process.env.TRANSCODE_STATS_DIR = '/tmp/transcode-repl-it-bg-stats';
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-bg-config.json', '{}');
+    const { default: REPL } = await import('./REPL.js');
+    // 前一用例(/mode ask)把模块级模式切到了 ask 且未恢复——本用例要跑
+    // bash run_in_background(execute 类,会弹权限门),先拨回默认 auto。
+    const { setPermissionMode } = await import('../agent/permission.js');
+    setPermissionMode('auto');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    try {
+      pressEnter(instance, '起个后台任务并监控它 BG-MON');
+      // 全链路:起任务 → 注册 → 收尾(0.6s 后退出)→ 铃 + 注入 → 唤醒轮
+      // 流出收尾文本。正忙时注入走 busy-enqueue/auto-continue,同一终态。
+      const frame = await waitFor(instance, '收到退出通知,我来看看结果。', 10_000);
+      // 注入轮的 display 行落地在条目里
+      expect(frame).toContain('🔔 bg-1 已退出 (exit 0)');
+      expect(frame).toContain('收到退出通知,我来看看结果。');
+      // 注入文本真正抵达模型(脚本模型捕获的唤醒轮输入)
+      expect(bgWakeInput).toContain('[task-notification]');
+      expect(bgWakeInput).toContain('bash_output');
+      expect(bgWakeInput).toContain('exit 0');
+    } finally {
+      bgWakeInput = '';
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-bg-config.json', { force: true });
+      rmSync('/tmp/transcode-repl-it-bg-sessions', { recursive: true, force: true });
+      rmSync('/tmp/transcode-repl-it-bg-stats', { recursive: true, force: true });
       delete process.env.TRANSCODE_CONFIG_PATH;
       delete process.env.TRANSCODE_SESSIONS_DIR;
       delete process.env.TRANSCODE_STATS_DIR;

@@ -107,6 +107,9 @@ describe('monitorTool', () => {
       { cwd: session.cwd, session, signal: controller.signal },
     );
     expect(String(summary)).toMatch(/^running bg-1 /);
+    // 到 cap/被打断时说不因:引导注册监控接棒,而不是再烧一轮 10 分钟等待。
+    expect(String(summary)).toContain('still running');
+    expect(String(summary)).toContain('Register monitor(task_id="bg-1")');
   });
 
   test('monitor rejects unknown task_id', async () => {
@@ -166,12 +169,15 @@ describe('createReplBgExitHandler', () => {
     expect(bells[1]).toBe('后台任务 bg-2 出错 · exit 1');
 
     session.bgTasks.set('bg-3', t('bg-3'));
-    current = createToolSession('/other');   // 会话已切换:陈旧 timer 整体丢弃
+    current = createToolSession('/other');   // 会话已切换:事件与注入丢弃,兜底铃仍响
     handler('bg-3', 0);
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(2);           // 陈旧事件不进新会话的统计
+    expect(bells).toHaveLength(3);            // 兜底铃是终端级通道,陈旧退出也报
+    expect(bells[2]).toBe('后台任务 bg-3 完成 · exit 0');
+    expect(injections).toHaveLength(1);       // 注入不串话到新会话
 
     handler('bg-404', 0);  // 查无任务:静默
     expect(events).toHaveLength(2);
-    expect(bells).toHaveLength(2);
+    expect(bells).toHaveLength(3);
   });
 });

@@ -111,7 +111,9 @@ export const monitorTool: AgentTool = {
     '(test suites, builds). interval_seconds only sets the backstop poll ' +
     'cadence; exits are detected instantly. wait=true instead blocks this call ' +
     'until the task exits (up to 10 minutes) and returns its output summary — ' +
-    'use that to get the result within the same turn.',
+    'use that to get the result within the same turn. If the wait ends while ' +
+    'the task is still running (cap or cancel), the summary says so — register ' +
+    'without wait to be woken on exit instead of waiting again.',
   kind: 'read',
   isMutating: false,
   schema: z.object({
@@ -139,7 +141,18 @@ export const monitorTool: AgentTool = {
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
       const log = await fs.readFile(task.logPath, 'utf8').catch(() => '');
-      return bgTaskSummary(task, log);
+      const summary = bgTaskSummary(task, log);
+      if (!processAlive(task.pid)) return summary;
+      // Still running at the end of the wait (cap hit, or cancelled): say
+      // WHY and point at the register form — an unexplained "running"
+      // invites another 10-minute round of waiting.
+      const why = ctx.signal?.aborted
+        ? 'cancelled'
+        : `${MONITOR_WAIT_CAP_MS / 60_000}-minute wait cap hit`;
+      return (
+        `${summary}\n(wait returned while the task was still running: ${why}. ` +
+        `Register monitor(task_id="${id}") — without wait — to be woken on exit instead of waiting again.)`
+      );
     }
 
     // execute sees Record<string, unknown> (the zod schema validates the
@@ -179,18 +192,23 @@ export interface ReplBgExitDeps {
 /** REPL dispatch for one observed bg-task exit: the stats event and the
  * user-facing bell always fire (background work should never be silent);
  * the synthetic wake prompt fires ONLY for tasks the agent registered a
- * monitor on. Stale-session and unknown-task exits are silent. */
+ * monitor on. A stale session's exits keep the bell (terminal-level
+ * channel, belongs to no conversation) but drop the event and the wake
+ * prompt; unknown tasks are silent. */
 export function createReplBgExitHandler(
   deps: ReplBgExitDeps,
 ): (id: string, code: number | null) => void {
   return (id, code) => {
-    // 会话已切换(新对话/恢复):旧会话的 timer 可能还活着,注入必须整体丢弃,
-    // 不能落在新会话的对话上。
-    if (deps.currentSession() !== deps.session) return;
     const task = deps.session.bgTasks.get(id);
     if (!task) return;
-    deps.pushEvent(bgTaskEventFor(task, code, Date.now()));
+    // 会话已切换(新对话/恢复):统计事件与注入必须丢弃——事件不该进新会话
+    // 的统计,注入不能串话到新会话的对话上。但兜底铃是终端级通道,不污染
+    // 任何会话:陈旧任务的退出也响(spec:"所有 bg 任务"兜底默认开——切了
+    // 会话,用户仍然想知道旧任务崩没崩)。
+    const stale = deps.currentSession() !== deps.session;
+    if (!stale) deps.pushEvent(bgTaskEventFor(task, code, Date.now()));
     deps.bell(`后台任务 ${id} ${code === 0 ? '完成' : '出错'} · exit ${code ?? 'null'}`);
+    if (stale) return;
     if (!deps.session.bgMonitors.has(id)) return;
     const message = syntheticMonitorMessage(id, code);
     deps.inject(message.text, message.display);
