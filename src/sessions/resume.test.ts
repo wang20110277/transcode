@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { HumanMessage } from '@langchain/core/messages';
 import { saveSession, type SessionRecord } from './store.js';
-import { listProjectSessions, resolveResumeTarget, splitResumeArgs } from './resume.js';
+import { listProjectSessions, resolveResumeTarget, seedTodosFromMessages, splitResumeArgs } from './resume.js';
 
 let dir: string;
 beforeEach(() => {
@@ -99,5 +99,58 @@ describe('splitResumeArgs', () => {
     expect(splitResumeArgs(['3', 'abc'])).toEqual({ target: '3 abc' });
     expect(splitResumeArgs(['3'])).toEqual({ target: '3' });
     expect(splitResumeArgs([])).toEqual({ target: '' });
+  });
+});
+
+describe('seedTodosFromMessages', () => {
+  test('seeds from the last todo_write in history', () => {
+    const messages = [
+      { type: 'ai', tool_calls: [{ name: 'todo_write', args: { todos: [{ content: 'a', status: 'pending' }] } }] },
+      { type: 'tool', content: 'Todos updated: 0/1 done' },
+      {
+        type: 'ai',
+        tool_calls: [
+          {
+            name: 'todo_write',
+            args: { todos: [{ content: 'a', status: 'completed' }, { content: 'b', status: 'in_progress' }] },
+          },
+        ],
+      },
+    ];
+    expect(seedTodosFromMessages(messages)).toEqual([
+      { content: 'a', status: 'completed' },
+      { content: 'b', status: 'in_progress' },
+    ]);
+  });
+
+  test('returns empty when no todo_write exists', () => {
+    expect(seedTodosFromMessages([{ type: 'human', content: 'hi' }, { type: 'ai', content: 'hello' }])).toEqual([]);
+    expect(seedTodosFromMessages([])).toEqual([]);
+  });
+
+  test('returns empty on malformed args', () => {
+    expect(seedTodosFromMessages([{ type: 'ai', tool_calls: [{ name: 'todo_write' }] }])).toEqual([]);
+    expect(seedTodosFromMessages([{ type: 'ai', tool_calls: [{ name: 'todo_write', args: {} }] }])).toEqual([]);
+    expect(seedTodosFromMessages([{ type: 'ai', tool_calls: [{ name: 'todo_write', args: { todos: 'nope' } }] }])).toEqual([]);
+    // Per-item defensive parse: invalid entries drop, valid ones stay.
+    expect(
+      seedTodosFromMessages([
+        {
+          type: 'ai',
+          tool_calls: [
+            {
+              name: 'todo_write',
+              args: {
+                todos: [
+                  { content: 'ok', status: 'pending' },
+                  { content: 1, status: 'pending' },
+                  { content: 'bad', status: 'weird' },
+                ],
+              },
+            },
+          ],
+        },
+      ]),
+    ).toEqual([{ content: 'ok', status: 'pending' }]);
   });
 });
