@@ -30,6 +30,11 @@ beforeAll(async () => {
   // BG-MON coverage: same per-scenario reason as permCall — this branch
   // runs its own three-round script (bg spawn + register, ack, wake).
   let bgMonCall = 0;
+  // TODO-PANEL coverage: round 1 writes a 6-item todo list (1 completed,
+  // item 5 in progress), round 2 closes with text. The folded panel must
+  // show only the header + active step; the old full-list render would put
+  // EVERY item's content into the transcript.
+  let todoCall = 0;
   const scriptedModel = {
     config: { name: 'Stub Model' },
     model: {
@@ -119,6 +124,38 @@ beforeAll(async () => {
             const ackChunks = [new AIMessageChunk({ content: '监控已挂,等它退出叫我。' })];
             return (async function* () {
               for (const chunk of ackChunks) yield chunk;
+            })();
+          }
+          if (JSON.stringify(input).includes('TODO-PANEL')) {
+            todoCall++;
+            const todoRounds = [
+              [
+                new AIMessageChunk({ content: '先列清单再动手。' }),
+                new AIMessageChunk({
+                  content: '',
+                  tool_call_chunks: [
+                    {
+                      id: 'tw1',
+                      name: 'todo_write',
+                      args: JSON.stringify({
+                        todos: [
+                          { content: '第一步', status: 'completed' },
+                          { content: '第二步', status: 'pending' },
+                          { content: '第三步', status: 'pending' },
+                          { content: '第四步', status: 'pending' },
+                          { content: '第五步', status: 'in_progress' },
+                          { content: '第六步', status: 'pending' },
+                        ],
+                      }),
+                      index: 0,
+                    },
+                  ],
+                }),
+              ],
+              [new AIMessageChunk({ content: '清单面板测试收尾。' })],
+            ];
+            return (async function* () {
+              for (const chunk of todoRounds[Math.min(todoCall, 2) - 1]!) yield chunk;
             })();
           }
           // Exact user shape: round 1 = intro text + two tool calls,
@@ -759,3 +796,39 @@ describe('回合完成通知(notifications config)', () => {
     }
   }, 20_000);
 });
+
+  test('todo 清单:转录只留事件行,输入框上方固定面板折叠展示(不再全量刷屏)', async () => {
+    process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-todo-config.json';
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-todo-config.json', '{}');
+    const { default: REPL } = await import('./REPL.js');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    try {
+      pressEnter(instance, 'TODO-PANEL 跑一遍');
+      const deadline = Date.now() + 8000;
+      let frame = instance.lastFrame() ?? '';
+      while (Date.now() < deadline && !frame.includes('清单面板测试收尾。')) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        frame = instance.lastFrame() ?? '';
+      }
+      // 面板:表头 + 进行中项 + 折叠计数行。
+      expect(frame).toContain('▸ 任务 1/6 完成');
+      expect(frame).toContain('[~] 5. 第五步');
+      expect(frame).toContain('… 其余 5 项');
+      // 转录:todo_write 走通用一行事件(旧代码无此行——它特判全文直出)。
+      expect(frame).toMatch(/⚙ todos/);
+      // 旧全量渲染的判别特征:非焦点项内容绝不出现在帧上(折叠面板不显示,
+      // 转录不再直出工具结果全文)。
+      expect(frame).not.toContain('第一步');
+      expect(frame).not.toContain('第六步');
+    } finally {
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-todo-config.json', { force: true });
+      delete process.env.TRANSCODE_CONFIG_PATH;
+    }
+  });

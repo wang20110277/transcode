@@ -99,7 +99,7 @@ import {
   type SessionRecord,
 } from '../sessions/store.js';
 import { foldRecord, permissionObject, usageTotals, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
-import { listProjectSessions, resolveResumeTarget, splitResumeArgs } from '../sessions/resume.js';
+import { listProjectSessions, resolveResumeTarget, seedTodosFromMessages, splitResumeArgs } from '../sessions/resume.js';
 import { DEFAULT_KEEP_TURNS, compressSession, estimateTokens, parseKeepCount, resolveContextTokens, shouldAutoCompact, transcriptEntries, splitTurns } from '../sessions/compact.js';
 import { walkFiles } from '../agent/tools/fs-utils.js';
 import { applyCompletion, filterFiles, mentionQuery } from './file-completion.js';
@@ -133,6 +133,7 @@ import { createTurnStats, recordCall, renderCollapsed, shouldCollapse, summaryLi
 import { sliceLiveTail } from './live-view.js';
 import { resizeNeedsRepaint } from './resize-repaint.js';
 import { renderToolTail, textTailBudget } from './tool-tail.js';
+import { todoPanelView } from './todo-panel.js';
 import { clearScreen } from './clear-screen.js';
 import { expansionTitle, latestFoldedIndex, NOTHING_FOLDED, stepFoldedIndex, windowedDetail } from './expansion.js';
 import { buildSystemPrompt, INIT_PROMPT, loadProjectContext } from '../agent/system-prompt.js';
@@ -271,6 +272,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   const { exit } = useApp();
   const { stdout } = useStdout();
   const [input, setInput] = useState('');
+  // Pinned todo panel: todos live on the tool session (a ref target), so a
+  // counter bumped on every todo_write landing is what re-renders the panel.
+  const [todoSeq, setTodoSeq] = useState(0);
   // Multiple keystrokes can be handled in one React batch before a
   // re-render; closures over `input` would see stale values (e.g. the
   // Enter after a fast paste would submit without the last characters).
@@ -694,6 +698,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       // (pre-stats records carry none; rounds before them count as partial).
       eventsRef.current = record.events ?? [];
       toolSessionRef.current = createToolSession(process.cwd());
+      // Rebuild the live todo panel's state from the replayed history: the
+      // record's LAST todo_write call is the list the session left off on.
+      toolSessionRef.current.todos = seedTodosFromMessages(record.messages);
+      setTodoSeq(s => s + 1);
       // A fresh session carries no bg-exit handler — re-install (the old
       // session's stale timers self-drop via the currentSession guard).
       installBgExitHandler();
@@ -745,6 +753,15 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       cancelled = true;
     };
   }, [mentionActive, fileList]);
+
+  // Pinned live todo panel view (null = hidden). todoSeq bumps on every
+  // todo_write landing, on /resume seeding, and on the turn-start clear of
+  // a finished list — the re-render triggers for a ref-held list.
+  const todoPanel = useMemo(
+    () => todoPanelView(toolSessionRef.current.todos, stdout?.columns ?? 80),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [todoSeq, stdout?.columns],
+  );
 
   const mentionCandidates = useMemo(
     () => (mentionActive && fileList ? filterFiles(fileList, mention ?? '') : []),
@@ -1380,6 +1397,13 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           loopMessages = copy;
         }
         const turnBudget = resolveContextTokens(ctx.modelId);
+        // A finished checklist has told its story by the next turn: drop it
+        // so the panel hides and the next task starts from a clean list.
+        const prevTodos = toolSessionRef.current.todos;
+        if (prevTodos.length > 0 && prevTodos.every((item) => item.status === 'completed')) {
+          toolSessionRef.current.todos = [];
+          setTodoSeq(s => s + 1);
+        }
         const result = await runAgentLoop({
           model: provider?.model,
           modelSpec: ctx.modelId,
@@ -1434,9 +1458,14 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
               if (event.diff) {
                 // Edits and writes stay visible immediately — rare and important.
                 streamAppend(`\n${BOLD}⚙ ${title} ${marker}${UNBOLD}\n${renderDiff(event.diff)}`);
-              } else if (event.name === 'todo_write' || event.name === 'dispatch_agent') {
-                // Progress state and sub-agent reports: show immediately.
+              } else if (event.name === 'dispatch_agent') {
+                // Sub-agent reports: show immediately.
                 streamAppend(`\n${event.output}`);
+              } else if (event.name === 'todo_write') {
+                // The live panel above the input carries the list state; the
+                // transcript keeps only the generic one-line event row.
+                bufferedLines.push(`\n${BOLD}⚙ ${title} ${marker}${UNBOLD}`);
+                setTodoSeq(s => s + 1);
               } else {
                 bufferedLines.push(`\n${BOLD}⚙ ${title} ${marker}${UNBOLD}`);
               }
@@ -3611,6 +3640,20 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
               {!busy && phase === 'idle' && (
                 <Text color="gray" dimColor>(queued {inputQueue.length} — Enter 续发,Esc 清空)</Text>
               )}
+            </Box>
+          )}
+          {todoPanel && (
+            <Box marginLeft={2} flexDirection="column">
+              {todoPanel.lines.map((line, i) => (
+                <Text
+                  key={i}
+                  color={todoPanel.allDone ? 'green' : i === todoPanel.activeLine ? 'cyan' : undefined}
+                  bold={i === todoPanel.activeLine}
+                  dimColor={i !== todoPanel.activeLine && !todoPanel.allDone}
+                >
+                  {line}
+                </Text>
+              ))}
             </Box>
           )}
           <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
