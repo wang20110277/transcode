@@ -44,7 +44,10 @@ export function todoPanelView(todos: TodoItem[], columns: number): TodoPanelView
   const header = `▸ 任务 ${done}/${todos.length} 完成`;
   const itemLine = (item: TodoItem, index: number): string => {
     const prefix = `${STATUS_MARK[item.status]} ${index + 1}. `;
-    return prefix + clipToWidth(item.content, Math.max(4, columns - displayWidth(prefix)));
+    // One visual row per item: newline/tab in content would split the row
+    // and break the height invariant (review I-2).
+    const content = item.content.replace(/[\r\n\t]+/g, ' ');
+    return prefix + clipToWidth(content, Math.max(4, columns - displayWidth(prefix)));
   };
 
   if (todos.length <= 4) {

@@ -826,6 +826,17 @@ describe('回合完成通知(notifications config)', () => {
       // 转录不再直出工具结果全文)。
       expect(frame).not.toContain('第一步');
       expect(frame).not.toContain('第六步');
+      // /new 开新对话后面板必须消失:新会话 todos 为空,stale 面板会把上一
+      // 个对话的进行中步骤误挂到新对话头上(审查 Important 1)。
+      pressEnter(instance, '/new');
+      const newDeadline = Date.now() + 5000;
+      while (Date.now() < newDeadline && !frame.includes('已开始新对话。')) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        frame = instance.lastFrame() ?? '';
+      }
+      expect(frame).toContain('已开始新对话。');
+      expect(frame).not.toContain('▸ 任务 1/6 完成');
+      expect(frame).not.toContain('[~] 5. 第五步');
     } finally {
       instance.unmount();
       rmSync('/tmp/transcode-repl-it-todo-config.json', { force: true });

@@ -1886,6 +1886,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     summaryRef.current = null;
     messagesRef.current = [];
     toolSessionRef.current = createToolSession(process.cwd());
+    // Fresh session carries no todos: bump so the panel memo drops the old
+    // conversation's list instead of rendering a stale view (review I-1).
+    setTodoSeq(s => s + 1);
     // Fresh session: re-install the bg-exit handler (stale old-session
     // timers self-drop via the currentSession guard).
     installBgExitHandler();

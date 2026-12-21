@@ -60,4 +60,18 @@ describe('todoPanelView', () => {
       expect(displayWidth(line)).toBeLessThanOrEqual(80);
     }
   });
+
+  test('collapses newline and tab in content to one visual row', () => {
+    const todos: TodoItem[] = [
+      { content: 'step A\nstep B\tcontinues', status: 'in_progress' },
+      { content: 'x', status: 'pending' },
+    ];
+    const view = todoPanelView(todos, 80)!;
+    // 高度不变量:一行一项——内容里的换行/制表符折叠成空格,不得拆行。
+    expect(view.lines).toHaveLength(3);
+    expect(view.lines[1]).toBe('[~] 1. step A step B continues');
+    for (const line of view.lines) {
+      expect(line).not.toMatch(/[\r\n\t]/);
+    }
+  });
 });
