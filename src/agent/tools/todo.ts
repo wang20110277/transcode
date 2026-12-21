@@ -2,12 +2,6 @@ import { z } from 'zod';
 import type { AgentTool } from './types.js';
 import type { TodoItem } from './session.js';
 
-const STATUS_MARK: Record<TodoItem['status'], string> = {
-  pending: '[ ]',
-  in_progress: '[~]',
-  completed: '[x]',
-};
-
 export const todoWriteTool: AgentTool = {
   name: 'todo_write',
   description:
@@ -38,10 +32,7 @@ export const todoWriteTool: AgentTool = {
 
     if (todos.length === 0) return 'Todo list cleared.';
 
-    const lines = todos.map(
-      (item, index) => `${STATUS_MARK[item.status]} ${index + 1}. ${item.content}`,
-    );
-    const allDone = todos.every((item) => item.status === 'completed');
-    return `${lines.join('\n')}${allDone ? '\n(all complete)' : ''}`;
+    const done = todos.filter((item) => item.status === 'completed').length;
+    return `Todos updated: ${done}/${todos.length} done`;
   },
 };

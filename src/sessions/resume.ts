@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import type { TodoItem } from '../agent/tools/session.js';
 import {
   listSessions,
   projectDirName,
@@ -90,4 +91,36 @@ export function resolveResumeTarget(
     list.find((session) => session.id === query) ??
     list.find((session) => session.id.includes(query) || session.title.includes(query))
   );
+}
+
+/**
+ * Seed the live todo panel's state from replayed history: the LAST
+ * todo_write tool call in the record decides (later calls replace earlier
+ * lists, so earlier ones are stale). Defensive parse — hand-edited or
+ * older-format records must not break /resume: anything malformed yields
+ * [], and invalid items drop while valid ones stay.
+ */
+export function seedTodosFromMessages(messages: unknown[]): TodoItem[] {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const toolCalls = (messages[i] as { tool_calls?: unknown }).tool_calls;
+    if (!Array.isArray(toolCalls)) continue;
+    for (let j = toolCalls.length - 1; j >= 0; j--) {
+      const call = toolCalls[j] as { name?: unknown; args?: unknown };
+      if (call?.name !== 'todo_write') continue;
+      const todos = (call.args as { todos?: unknown } | undefined)?.todos;
+      if (!Array.isArray(todos)) return [];
+      return todos.filter(
+        (item): item is TodoItem =>
+          !!item &&
+          typeof (item as { content?: unknown }).content === 'string' &&
+          ['pending', 'in_progress', 'completed'].includes(
+            String((item as { status?: unknown }).status),
+          ),
+      ).map((item) => ({
+        content: item.content,
+        status: item.status as TodoItem['status'],
+      }));
+    }
+  }
+  return [];
 }

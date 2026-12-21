@@ -10,7 +10,7 @@ describe('todo_write', () => {
     expect(todoWriteTool.isMutating).toBe(false);
   });
 
-  test('replaces the whole list and returns a status checklist', async () => {
+  test('replaces the whole list and returns a compact receipt', async () => {
     const session = createToolSession('/tmp');
     const todos: TodoItem[] = [
       { content: '调研仓库结构', status: 'completed' },
@@ -24,10 +24,8 @@ describe('todo_write', () => {
     );
 
     expect(session.todos).toEqual(todos);
-    expect(output).toContain('[x]');
-    expect(output).toContain('[~]');
-    expect(output).toContain('[ ]');
-    expect(output).toContain('调研仓库结构');
+    expect(output).toBe('Todos updated: 1/3 done');
+    expect(output).not.toContain('[x]');
   });
 
   test('reports completion when everything is done', async () => {
@@ -36,7 +34,17 @@ describe('todo_write', () => {
       { todos: [{ content: 'a', status: 'completed' }, { content: 'b', status: 'completed' }] },
       { cwd: '/tmp', session },
     );
-    expect(output).toMatch(/all complete/i);
+    expect(output).toBe('Todos updated: 2/2 done');
+  });
+
+  test('empty list keeps the cleared receipt', async () => {
+    const session = createToolSession('/tmp');
+    const output = await todoWriteTool.execute(
+      { todos: [] },
+      { cwd: '/tmp', session },
+    );
+    expect(output).toBe('Todo list cleared.');
+    expect(session.todos).toEqual([]);
   });
 
   test('rejects unknown status values via the schema', () => {
