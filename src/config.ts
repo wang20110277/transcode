@@ -27,6 +27,8 @@ export interface TranscodeConfig {
   autoCompact?: boolean | AutoCompactConfig;
   /** Turn-end / permission-wait terminal bell: `false` disables, an object configures it. Bad values fall back to defaults (never break startup). */
   notifications?: boolean | NotificationsConfig;
+  /** Bg-task monitor (the `monitor` tool): `false` disables backstopping only — the close hook still fires; an object configures it. */
+  monitor?: boolean | MonitorConfig;
   /** Web search vendor + key (user-configured; validated by normalizeWebSearchConfig). */
   webSearch?: unknown;
   /** Permission rules by effect; each entry is `tool` or `tool(object)`. See agent/permission-rules.ts. */
@@ -138,6 +140,45 @@ export function normalizeAutoCompact(raw: unknown): NormalizedAutoCompact {
     thresholdChars: threshold,
     contextTokens,
     keepTurns,
+  };
+}
+
+/** Raw (on-disk) shape of the monitor config block. */
+export interface MonitorConfig {
+  /** Backstop poll cadence for the monitor tool, in seconds (1..3600). */
+  intervalSeconds?: number;
+}
+
+/** Normalized form used by the monitor tool. */
+export interface NormalizedMonitor {
+  intervalSeconds: number;
+}
+
+const DEFAULT_MONITOR: NormalizedMonitor = {
+  intervalSeconds: 180,
+};
+
+/**
+ * Normalizes the raw monitor config value — same lenient contract as the
+ * other blocks: anything unrecognizable falls back to the default, never
+ * throws, a bad config must not break startup. The interval keeps the
+ * tool's 1..3600 range so a value accepted here is one the tool accepts.
+ * `monitor: false` also only re-defaults the interval: the backstop poll is
+ * the only piece this block governs — the spawn close hook (the real exit
+ * detector) and the REPL wake flow are not disableable from here.
+ */
+export function normalizeMonitor(raw: unknown): NormalizedMonitor {
+  if (raw === false) return { ...DEFAULT_MONITOR };
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_MONITOR };
+  }
+  const obj = raw as MonitorConfig;
+  const n = obj.intervalSeconds;
+  return {
+    intervalSeconds:
+      typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 3600
+        ? n
+        : DEFAULT_MONITOR.intervalSeconds,
   };
 }
 

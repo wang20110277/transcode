@@ -165,6 +165,7 @@ REPL 启动时会在后台顺带检查一次更新（默认每次启动都查，
 - `"autoUpdate": { "registry": "http://nexus.example:8081/repository/npm-group" }` 显式指定更新源（内网 Nexus 等），检查与安装全部改走该源；也可用环境变量 `TRANSCODE_NPM_REGISTRY` 覆盖。配置即替换——不会再落回官方源，源的同步与正确性由你负责；装到的版本与目标不符会如实报失败、下次启动重试，不会被“升级”成旧版。
 - `"notifications": { "enabled": true, "minSeconds": 10 }` 回合完成/出错与权限等待时的终端铃通知（OSC 9 系统通知 + BEL 兜底，写 stderr，不污染 `run --format json` 的 stdout）。短于 `minSeconds` 秒的轮不响，`0` 每轮响；Esc 取消与用户中断不响。`"notifications": false` 一键关。ACP 不发铃——宿主经 `stopReason` 自建通知。
 - `"notifications": { "voice": { "enabled": true } }` 同样时机追加**语音播报**（macOS `say` / Windows 系统语音 / Linux `spd-say`→`espeak`，均为系统自带、无需安装）：权限等待念「需要您确认一下，…」，回合结束念「任务完成」加一句简短的小结（小模型生成，失败退回复复首行；简短由提示词约束，仅失控超长才在 200 字符处兜底截断），出错念「任务出错」。语音与铃同门控、**默认关**——只在铃响时发声，短轮与取消照旧静默；`"speaker": "Tingting"` 可指定嗓音名（Windows 如 `Huihui`，缺省用系统默认）。
+- `"monitor": { "intervalSeconds": 300 }` 后台任务监控（`monitor` 工具）的兜底轮询间隔，秒，取值 1–3600，默认 180（3 分钟）。退出检测本身是瞬时的（spawn 的 close 钩子），轮询只在句柄丢失的极端情况下兜底，调大不损失灵敏度、只是兜底更迟。
 
 这几个字段也可以用命令改（免手改 JSON）：
 
@@ -177,7 +178,7 @@ transcode config unset autoUpdate.registry   # 删除字段,恢复默认
 transcode config list                        # 全部配置一览(密钥脱敏)
 ```
 
-`set` 只开放 `autoUpdate.*` / `autoCompact.*` / `notifications.*` 的标量字段（校验后写入，坏值当场拒绝）；`model`、`routing`、`webSearch`、`mcpServers` 等各有专属入口（`/models`、`/route`、`/search`、`transcode mcp`），`apiKeys` 只脱敏查看、不可命令行设置。详见 `transcode config --help`。
+`set` 只开放 `autoUpdate.*` / `autoCompact.*` / `notifications.*` / `monitor.*` 的标量字段（校验后写入，坏值当场拒绝）；`model`、`routing`、`webSearch`、`mcpServers` 等各有专属入口（`/models`、`/route`、`/search`、`transcode mcp`），`apiKeys` 只脱敏查看、不可命令行设置。详见 `transcode config --help`。
 
 不配置时检查和安装都走官方 registry（`registry.npmjs.org`）。镜像的元数据和包是分开同步的，刚发布的版本可能查得到却装不到——这正是默认钉官方源、配置源必须通过"装到版本 === 目标"校验的原因。
 
@@ -313,7 +314,7 @@ ACP 默认权限模式是 `auto`（与 REPL 一致）：变更类操作直接执
 | `grep` | 正则搜索：上下文行（`context`）、跨行匹配（`multiline`）、`.gitignore` 感知 | 否 |
 | `bash` | 用户 shell 执行；**cd 跨调用持久**、登录环境快照、进程组 kill、头尾截断；`run_in_background` 后台运行 | 是（只读命令免确认） |
 | `bash_output` | 读取后台任务输出（`task_id` 可选，`wait: true` 等待最多 5s；无 id 时列出全部任务） | 否 |
-| `monitor` | 后台任务监控：注册"退出时叫我"（`interval_seconds` 兜底轮询，默认 30s）；`wait: true` 阻塞至退出（上限 10 分钟），见「后台任务监控」 | 否 |
+| `monitor` | 后台任务监控：注册"退出时叫我"（`interval_seconds` 兜底轮询，默认 3 分钟；默认值可经 `monitor.intervalSeconds` 配置，见「后台任务监控」）；`wait: true` 阻塞至退出（上限 10 分钟），见「后台任务监控」 | 否 |
 | `todo_write` | 任务清单（`[x]/[~]/[ ]`），多步任务防漂移 | 否 |
 | `ask_model` | 单次问答式分派：把子问题发给某角色的模型，答案回入对话 | 否 |
 | `dispatch_agent` | 派发子 Agent：独立模型 + 工具白名单 + 自己的回合循环，只回传最终报告 | 是 |
@@ -326,7 +327,7 @@ ACP 默认权限模式是 `auto`（与 REPL 一致）：变更类操作直接执
 
 所有路径默认限制在任务 workspace（`cwd`）内；`..` 越界会被拒绝，除非显式设置 `TRANSCODE_ALLOW_OUTSIDE_CWD=1`。
 
-**后台任务监控**：`run_in_background` 起的后台任务退出时不再无人知晓——终端铃（`notifications.enabled` 门控，秒级退出的任务也响）报一声"完成/出错 + 退出码"；Agent 想接棒时调 `monitor(task_id)` 显式注册，任务退出后 REPL 注入一条合成提醒把 Agent 唤醒接续处理（正忙时排队，跑完当前轮自动接上；已切换会话后陈旧注入静默——不串话到新会话，但兜底铃仍报）。`interval_seconds` 只管兜底轮询（退出通常由 spawn 的 close 钩子瞬时检测）；`wait: true` 阻塞至退出（上限 10 分钟、可被取消），是 ACP 宿主下的 turn 内接棒形态——ACP 无自主开轮通道，空闲退出改发 `notice` 更新（宿主须在 initialize 声明 `clientCapabilities.session.notices`，未声明不发）。退出结局（退出码、时长、成败）一并记入会话统计，`transcode stats` 报告多一行"后台任务: N 个 · 失败 M% · 平均 X 分钟"——只有会话存活期观测到的退出才计数（后台任务可能比 CLI 进程活得久）。
+**后台任务监控**：`run_in_background` 起的后台任务退出时不再无人知晓——终端铃（`notifications.enabled` 门控，秒级退出的任务也响）报一声"完成/出错 + 退出码"；Agent 想接棒时调 `monitor(task_id)` 显式注册，任务退出后 REPL 注入一条合成提醒把 Agent 唤醒接续处理（正忙时排队，跑完当前轮自动接上；已切换会话后陈旧注入静默——不串话到新会话，但兜底铃仍报）。`interval_seconds` 只管兜底轮询（退出通常由 spawn 的 close 钩子瞬时检测，兜底轮询的默认间隔为 3 分钟，可用 `transcode config set monitor.intervalSeconds <秒>` 调整，1–3600）；`wait: true` 阻塞至退出（上限 10 分钟、可被取消），是 ACP 宿主下的 turn 内接棒形态——ACP 无自主开轮通道，空闲退出改发 `notice` 更新（宿主须在 initialize 声明 `clientCapabilities.session.notices`，未声明不发）。退出结局（退出码、时长、成败）一并记入会话统计，`transcode stats` 报告多一行"后台任务: N 个 · 失败 M% · 平均 X 分钟"——只有会话存活期观测到的退出才计数（后台任务可能比 CLI 进程活得久）。
 
 上表“是否需要授权”说的是默认行为；命中 allow 规则的调用免问，命中 deny 规则的直接拒绝，见「权限规则」。
 

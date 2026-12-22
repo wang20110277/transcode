@@ -6,14 +6,29 @@
  */
 import { promises as fs } from 'node:fs';
 import { z } from 'zod';
+import { loadConfig, normalizeMonitor } from '../../config.js';
 import { classifyToolObject, type SessionEvent } from '../../sessions/stats.js';
 import { processAlive } from './bash.js';
-import { recordBgExit, type BackgroundTask, type ToolSession } from './session.js';
+import { recordBgExit, consumeMonitor, type BackgroundTask, type ToolSession } from './session.js';
 import type { AgentTool } from './types.js';
 
-/** Default monitor poll cadence (seconds). Backstop only — the spawn's
- * close hook makes most exits instant; the poll covers a lost handle. */
-export const MONITOR_DEFAULT_INTERVAL_SECONDS = 30;
+/** Default monitor poll cadence (seconds): read from ~/.transcode.json
+ * (`monitor.intervalSeconds`) at each call, this is the fallback when the
+ * config is absent/garbage. Backstop only — the spawn's close hook makes
+ * most exits instant; the poll covers a lost handle. */
+export const MONITOR_DEFAULT_INTERVAL_SECONDS = 180;
+
+/** The interval the monitor tool uses when the call passes none: the
+ * user's `monitor.intervalSeconds` config, else the built-in default. The
+ * config is read per call (not cached on the session) so `transcode config
+ * set` + a new call is enough to see it — no restart of a live task needed. */
+export function monitorIntervalSeconds(): number {
+  try {
+    return normalizeMonitor(loadConfig().monitor).intervalSeconds;
+  } catch {
+    return MONITOR_DEFAULT_INTERVAL_SECONDS;
+  }
+}
 
 /** Cap for the monitor tool's wait:true mode (10 minutes): a blocked turn
  * must not hang forever; the host can cancel via the turn's signal. */
@@ -63,7 +78,44 @@ export function syntheticMonitorMessage(
     display: `🔔 ${id} 已退出 (exit ${shown})`,
   };
 }
-/** Remove a monitor entry and stop its backstop timer. */
+
+/** True when a queued/late injection is still wanted: the exit result has
+ * NOT already been consumed in-turn (monitor wait / bash_output / a dead
+ * re-register — see consumeMonitor). The REPL calls this at every delivery
+ * point (direct injection, busy re-queue, queue replay): a wake consumed
+ * between enqueue and delivery would only echo news the model already has,
+ * so it is dropped instead of injected. Judged against the session's
+ * consumed set, NOT the registration entry: entries are garbage-collected
+ * by the backstop tick once the exit is recorded, and a frozen queue
+ * (cancelled/errored turn, resumed by Enter) can deliver long after that
+ * GC — an unconsumed wake must survive it. */
+export function monitorWakeStillWanted(
+  session: ToolSession,
+  injectedText: string,
+): boolean {
+  const id = monitorWakeTaskId(injectedText);
+  if (id === undefined) return true; // not a monitor wake — caller decides
+  return !session.consumedMonitorWakes.has(id);
+}
+
+/** True when text is a synthetic monitor wake prompt in its FULL injected
+ * form (not the one-line display). The REPL's busy queue stores this form:
+ * the replay must hand the model the complete [task-notification]
+ * instruction, and the queue-drain staleness check above matches on it. */
+export function isMonitorWakeText(text: string): boolean {
+  return monitorWakeTaskId(text) !== undefined;
+}
+
+/** Extract the bg task id from a synthetic wake text; undefined when the
+ * text is not one. Kept tight (prefix + exit marker) so arbitrary prompts
+ * never match. */
+function monitorWakeTaskId(text: string): string | undefined {
+  const match = /^\[task-notification\] 后台任务 (bg-\d+) 已退出/.exec(text);
+  return match?.[1];
+}
+/** Remove a monitor entry and stop its backstop timer. Pure cleanup
+ * (register-replace, task gone, tick done): says nothing about whether a
+ * queued wake is still wanted — that is the consumed set's job. */
 function clearMonitor(session: ToolSession, id: string): void {
   const entry = session.bgMonitors.get(id);
   if (entry?.timer) clearInterval(entry.timer);
@@ -109,17 +161,20 @@ export const monitorTool: AgentTool = {
     'Register (default): when the task exits you are woken to read its output ' +
     'and continue the work — use this before ending your turn on long tasks ' +
     '(test suites, builds). interval_seconds only sets the backstop poll ' +
-    'cadence; exits are detected instantly. wait=true instead blocks this call ' +
+    'cadence (default from the user\'s monitor.intervalSeconds config, 180s); ' +
+    'exits are detected instantly. wait=true instead blocks this call ' +
     'until the task exits (up to 10 minutes) and returns its output summary — ' +
-    'use that to get the result within the same turn. If the wait ends while ' +
-    'the task is still running (cap or cancel), the summary says so — register ' +
-    'without wait to be woken on exit instead of waiting again.',
+    'use that to get the result within the same turn; the wait consumes any ' +
+    'prior registration (no wake-up fires on top of a result you just ' +
+    'received). If the wait ends while the task is still running (cap or ' +
+    'cancel), the summary says so — register without wait to be woken on ' +
+    'exit instead of waiting again.',
   kind: 'read',
   isMutating: false,
   schema: z.object({
     task_id: z.string().describe('Background task id (bg-N) to watch'),
     interval_seconds: z.number().int().min(1).max(3600).nullable().optional()
-      .describe('Backstop poll cadence in seconds (default 30)'),
+      .describe('Backstop poll cadence in seconds (default: monitor.intervalSeconds config, else 180)'),
     wait: z.boolean().nullable().optional()
       .describe('Block this call until the task exits (max 10 minutes)'),
   }),
@@ -142,10 +197,20 @@ export const monitorTool: AgentTool = {
       }
       const log = await fs.readFile(task.logPath, 'utf8').catch(() => '');
       const summary = bgTaskSummary(task, log);
-      if (!processAlive(task.pid)) return summary;
-      // Still running at the end of the wait (cap hit, or cancelled): say
-      // WHY and point at the register form — an unexplained "running"
-      // invites another 10-minute round of waiting.
+      if (!processAlive(task.pid)) {
+        // The result is being handed to the model IN this turn: the exit
+        // event has already queued (or is about to fire) the idle wake
+        // injection for any prior registration — consume it so the agent
+        // is not woken again for a result it just received (register-then-
+        // wait echo). The exit itself stays recorded: stats/bell already
+        // fired, one event per task, untouched.
+        consumeMonitor(session, id);
+        return summary;
+      }
+      // Still running at the end of the wait (cap hit, or cancelled): keep
+      // the registration alive — it is exactly what should wake the agent
+      // later. Say WHY and point at the register form — an unexplained
+      // "running" invites another 10-minute round of waiting.
       const why = ctx.signal?.aborted
         ? 'cancelled'
         : `${MONITOR_WAIT_CAP_MS / 60_000}-minute wait cap hit`;
@@ -156,16 +221,20 @@ export const monitorTool: AgentTool = {
     }
 
     // execute sees Record<string, unknown> (the zod schema validates the
-    // model's input upstream): null/absent interval both mean the default.
-    const seconds = Number(input.interval_seconds ?? MONITOR_DEFAULT_INTERVAL_SECONDS);
+    // model's input upstream): null/absent interval both mean the default —
+    // which is the user's monitor.intervalSeconds config, else 180s.
+    const seconds = Number(input.interval_seconds ?? monitorIntervalSeconds());
     const exited = session.bgExits.has(id) || !processAlive(task.pid);
     if (exited) {
       // Registering on a dead task means "wake me now": recordBgExit fires
       // the host handler for an unrecorded exit; an already-recorded one
-      // just returns the summary (no duplicate fire).
+      // just returns the summary (no duplicate fire). Either way the
+      // summary lands IN this turn, so any prior registration is consumed
+      // (same echo rule as the wait branch).
       const log = await fs.readFile(task.logPath, 'utf8').catch(() => '');
       const code = session.bgExits.get(id)?.code ?? parseExitCode(log) ?? null;
       recordBgExit(session, id, code);
+      consumeMonitor(session, id);
       return bgTaskSummary(task, log);
     }
     // Replace any previous registration's timer before starting a new one.

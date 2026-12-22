@@ -396,3 +396,59 @@ describe('config notifications.voice 嵌套字段', () => {
     expect(result.output).toContain('notifications.voice.speaker =');
   });
 });
+
+describe('config monitor 字段', () => {
+  test('set monitor.intervalSeconds 300:落盘数字;get 如实', async () => {
+    const result = await runConfigCommand(['set', 'monitor.intervalSeconds', '300']);
+    expect(result.exitCode).toBe(0);
+    expect(userConfig()).toEqual({ monitor: { intervalSeconds: 300 } });
+    const got = await runConfigCommand(['get', 'monitor.intervalSeconds']);
+    expect(got.output).toContain('monitor.intervalSeconds = 300');
+    expect(got.output).not.toContain('(默认)');
+  });
+
+  test('边界值合法:1 与 3600', async () => {
+    expect((await runConfigCommand(['set', 'monitor.intervalSeconds', '1'])).exitCode).toBe(0);
+    expect(userConfig()).toEqual({ monitor: { intervalSeconds: 1 } });
+    expect((await runConfigCommand(['set', 'monitor.intervalSeconds', '3600'])).exitCode).toBe(0);
+    expect(userConfig()).toEqual({ monitor: { intervalSeconds: 3600 } });
+  });
+
+  test('越界/非整数拒:0、3601、abc、30.5,文件不动', async () => {
+    for (const bad of ['0', '3601', 'abc', '30.5', '-1']) {
+      const result = await runConfigCommand(['set', 'monitor.intervalSeconds', bad]);
+      expect(result.exitCode).toBe(1);
+    }
+    expect(userConfig()).toEqual({});
+  });
+
+  test('未设置时 get 显默认 180 带(默认)标', async () => {
+    const got = await runConfigCommand(['get', 'monitor.intervalSeconds']);
+    expect(got.exitCode).toBe(0);
+    expect(got.output).toContain('monitor.intervalSeconds = 180(默认)');
+  });
+
+  test('list 含 monitor 一节', async () => {
+    const result = await runConfigCommand(['list']);
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('后台任务监控(monitor)');
+    expect(result.output).toContain('monitor.intervalSeconds = 180(默认)');
+  });
+
+  test('unset monitor.intervalSeconds:删后 get 显默认', async () => {
+    await runConfigCommand(['set', 'monitor.intervalSeconds', '300']);
+    const undone = await runConfigCommand(['unset', 'monitor.intervalSeconds']);
+    expect(undone.exitCode).toBe(0);
+    expect(userConfig()).toEqual({ monitor: {} });
+    const got = await runConfigCommand(['get', 'monitor.intervalSeconds']);
+    expect(got.output).toContain('monitor.intervalSeconds = 180(默认)');
+  });
+
+  test('get monitor 整块:单行输出', async () => {
+    await runConfigCommand(['set', 'monitor.intervalSeconds', '300']);
+    const got = await runConfigCommand(['get', 'monitor']);
+    expect(got.exitCode).toBe(0);
+    expect(got.output).toContain('monitor.intervalSeconds = 300');
+    expect(got.output).not.toContain('(默认)');
+  });
+});

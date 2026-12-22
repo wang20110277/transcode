@@ -6,7 +6,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { createProgressEmitter, normalizeTail } from './bash-progress.js';
 import type { AgentTool } from './types.js';
-import { recordBgExit, type ToolSession } from './session.js';
+import { recordBgExit, consumeMonitor, type ToolSession } from './session.js';
 import { isReadOnlyCommand } from './read-only.js';
 import { fromPosixPath, toPosixPath } from './shell-paths.js';
 import { MAX_BASH_OUTPUT, truncateMiddle, TRUNCATE_HEAD, TRUNCATE_TAIL } from './fs-utils.js';
@@ -339,7 +339,16 @@ export const bashOutputTool: AgentTool = {
     const log = await fs.readFile(task.logPath, 'utf8').catch(() => '');
     const lines = log.split('\n');
     const tail = lines.slice(-200).join('\n');
-    return `${processAlive(task.pid) ? 'running' : 'exited'} ${task.id} (pid ${task.pid})\n${tail || '(no output yet)'}`;
+    const exited = !processAlive(task.pid);
+    if (exited) {
+      // The exit summary is being handed to the model IN this turn: a
+      // pending monitor registration's wake injection would only echo a
+      // result the model just read — consume it. The exit record itself
+      // is NOT written here (bash_output is a read path; the close hook
+      // or the monitor tick owns the first-and-only fire).
+      consumeMonitor(ctx.session, id);
+    }
+    return `${exited ? 'exited' : 'running'} ${task.id} (pid ${task.pid})\n${tail || '(no output yet)'}`;
   },
 };
 

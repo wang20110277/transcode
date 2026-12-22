@@ -16,10 +16,12 @@ import {
   loadConfig,
   normalizeAutoCompact,
   normalizeAutoUpdate,
+  normalizeMonitor,
   normalizeNotifications,
   saveConfig,
   type AutoCompactConfig,
   type AutoUpdateConfig,
+  type MonitorConfig,
   type NotificationsConfig,
 } from './config.js';
 import { resolveUpdateRegistry } from './upgrade.js';
@@ -49,6 +51,7 @@ Subcommands:
   notifications.minSeconds       >=0 整数(短于此秒数的轮不响铃;0 = 每轮响)
   notifications.voice.enabled    true | false(语音播报:权限等待/回合结束出声;默认 false)
   notifications.voice.speaker    TTS 嗓音名 1-64 字符(macOS 如 Tingting,Windows 如 Huihui;缺省系统默认)
+  monitor.intervalSeconds        1-3600 整数(monitor 工具兜底轮询间隔秒数;默认 180)
 
 说明:
   其余字段各有专属入口,不走本命令:model / custom / profiles / apiKeys 在
@@ -61,6 +64,7 @@ Examples:
   transcode config get autoUpdate.registry
   transcode config unset autoUpdate.registry
   transcode config set notifications.enabled false
+  transcode config set monitor.intervalSeconds 300
 `;
 
 const usage = (text?: string): ConfigCliResult => ({
@@ -77,7 +81,7 @@ const ok = (output: string): ConfigCliResult => ({ output, exitCode: 0 });
 type ValueType = 'boolean' | 'target' | 'registry' | 'nonnegInt' | 'posInt' | 'string';
 
 interface SettableField {
-  section: 'autoUpdate' | 'autoCompact' | 'notifications';
+  section: 'autoUpdate' | 'autoCompact' | 'notifications' | 'monitor';
   /** Nested sub-object inside the section (one level); leaves live there. */
   sub?: 'voice';
   leaf: string;
@@ -95,6 +99,7 @@ const SETTABLE: Record<string, SettableField> = {
   'notifications.minSeconds': { section: 'notifications', leaf: 'minSeconds', type: 'nonnegInt' },
   'notifications.voice.enabled': { section: 'notifications', sub: 'voice', leaf: 'enabled', type: 'boolean' },
   'notifications.voice.speaker': { section: 'notifications', sub: 'voice', leaf: 'speaker', type: 'string' },
+  'monitor.intervalSeconds': { section: 'monitor', leaf: 'intervalSeconds', type: 'posInt' },
 };
 
 /** Fields that have a dedicated command: set/unset refuses them with a pointer. */
@@ -125,6 +130,9 @@ function refuseSettable(key: string): ConfigCliResult {
 
 const VERSION_RE = /^\d+\.\d+\.\d+(-[\w.]+)?$/;
 
+/** Interval upper bound shared by the CLI and normalizeMonitor (1..3600). */
+const MONITOR_INTERVAL_MAX = 3600;
+
 function parseValue(
   field: SettableField,
   raw: string,
@@ -150,6 +158,11 @@ function parseValue(
       const n = Number(raw);
       const min = field.type === 'nonnegInt' ? 0 : 1;
       if (n < min) return { ok: false, error: `需要 >=${min} 的整数` };
+      // Same bound normalizeMonitor enforces at read time: a value set here
+      // must never be one the monitor tool silently re-defaults.
+      if (field.leaf === 'intervalSeconds' && n > MONITOR_INTERVAL_MAX) {
+        return { ok: false, error: `需要 1-${MONITOR_INTERVAL_MAX} 的整数` };
+      }
       return { ok: true, value: n };
     }
     case 'string': {
@@ -167,7 +180,7 @@ function parseValue(
  * a fresh object, an object a shallow copy. lastCheck may be lost in the
  * fold — it is an internal throttle cache, cheap to refill. */
 function sectionObject(
-  raw: boolean | AutoUpdateConfig | AutoCompactConfig | NotificationsConfig | undefined,
+  raw: boolean | AutoUpdateConfig | AutoCompactConfig | NotificationsConfig | MonitorConfig | undefined,
 ): Record<string, unknown> {
   if (raw === false) return { enabled: false };
   if (raw && typeof raw === 'object') return { ...raw };
@@ -177,7 +190,7 @@ function sectionObject(
 /** True when the leaf is explicitly present on disk (not a normalized default).
  * `sub` first looks one level into that named sub-object (e.g. voice). */
 function leafExplicitlySet(
-  raw: boolean | AutoUpdateConfig | AutoCompactConfig | NotificationsConfig | undefined,
+  raw: boolean | AutoUpdateConfig | AutoCompactConfig | NotificationsConfig | MonitorConfig | undefined,
   leaf: string,
   sub?: string,
 ): boolean {
@@ -190,7 +203,7 @@ function leafExplicitlySet(
 }
 
 function readLeaf(
-  raw: boolean | AutoUpdateConfig | AutoCompactConfig | NotificationsConfig | undefined,
+  raw: boolean | AutoUpdateConfig | AutoCompactConfig | NotificationsConfig | MonitorConfig | undefined,
   leaf: string,
   sub?: string,
 ): unknown {
@@ -254,6 +267,13 @@ function notificationsLines(raw: TranscodeRaw): string[] {
   ];
 }
 
+function monitorLines(raw: TranscodeRaw): string[] {
+  const m = normalizeMonitor(raw.monitor);
+  return [
+    line('monitor.intervalSeconds', String(m.intervalSeconds), !leafExplicitlySet(raw.monitor, 'intervalSeconds')),
+  ];
+}
+
 interface TranscodeRaw {
   model?: unknown;
   apiKeys?: Record<string, string>;
@@ -263,6 +283,7 @@ interface TranscodeRaw {
   autoUpdate?: boolean | AutoUpdateConfig;
   autoCompact?: boolean | AutoCompactConfig;
   notifications?: boolean | NotificationsConfig;
+  monitor?: boolean | MonitorConfig;
   webSearch?: { provider?: string; apiKey?: string };
   permissions?: Record<string, unknown>;
   mcpServers?: Record<string, unknown>;
@@ -357,13 +378,18 @@ function cmdGet(rest: string[]): ConfigCliResult {
     ].indexOf(key);
     return ok(notificationsLines(raw)[index]!.trim());
   }
-  if (key === 'autoUpdate' || key === 'autoCompact' || key === 'notifications') {
+  if (key === 'monitor.intervalSeconds') {
+    return ok(monitorLines(raw)[0]!.trim());
+  }
+  if (key === 'autoUpdate' || key === 'autoCompact' || key === 'notifications' || key === 'monitor') {
     const lines =
       key === 'autoUpdate'
         ? autoUpdateLines(raw, true)
         : key === 'autoCompact'
           ? autoCompactLines(raw)
-          : notificationsLines(raw);
+          : key === 'notifications'
+            ? notificationsLines(raw)
+            : monitorLines(raw);
     return ok(lines.map(l => l.trim()).join('\n'));
   }
   return readOther(key, raw);
@@ -446,6 +472,9 @@ function cmdList(): ConfigCliResult {
     '',
     '回合完成通知(notifications):',
     ...notificationsLines(raw),
+    '',
+    '后台任务监控(monitor):',
+    ...monitorLines(raw),
     '',
     '模型:',
     `  model = ${typeof raw.model === 'string' && raw.model ? raw.model : '(未设置)'}`,

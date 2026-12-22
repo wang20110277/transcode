@@ -1,16 +1,18 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { bashTool } from './bash.js';
 import {
   createReplBgExitHandler,
+  monitorIntervalSeconds,
   monitorTool,
+  monitorWakeStillWanted,
   bgTaskEventFor,
   parseExitCode,
   syntheticMonitorMessage,
 } from './monitor.js';
-import { createToolSession, type BackgroundTask, type ToolSession } from './session.js';
+import { bashOutputTool, bashTool } from './bash.js';
+import { consumeMonitor, createToolSession, type BackgroundTask, type ToolSession } from './session.js';
 import type { ToolContext } from './types.js';
 import type { SessionEvent } from '../../sessions/stats.js';
 
@@ -85,6 +87,45 @@ describe('bgTaskEventFor', () => {
     expect(bgTaskEventFor(task, 0, 105).durationMs).toBe(100);
   });
 });
+describe('monitorIntervalSeconds(配置读取)', () => {
+  const withConfig = (monitor: unknown): void => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'transcode-monitor-cfg-'));
+    cleanups.push(() => {
+      delete process.env.TRANSCODE_CONFIG_PATH;
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const file = path.join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ monitor }));
+    process.env.TRANSCODE_CONFIG_PATH = file;
+  };
+
+  test('未配置 → 默认 180(3 分钟)', () => {
+    withConfig(undefined);
+    expect(monitorIntervalSeconds()).toBe(180);
+  });
+
+  test('monitor.intervalSeconds 300 → 透传', () => {
+    withConfig({ intervalSeconds: 300 });
+    expect(monitorIntervalSeconds()).toBe(300);
+  });
+
+  test('坏值(越界/非数)回默认 180,不抛', () => {
+    withConfig({ intervalSeconds: 9999 });
+    expect(monitorIntervalSeconds()).toBe(180);
+    withConfig({ intervalSeconds: 'fast' });
+    expect(monitorIntervalSeconds()).toBe(180);
+  });
+
+  test('register 不传 interval 时用配置值', async () => {
+    withConfig({ intervalSeconds: 5 });
+    const session = createToolSession(workspace());
+    await bashTool.execute({ command: 'sleep 2', run_in_background: true }, ctx(session));
+    const confirm = await monitorTool.execute({ task_id: 'bg-1' }, ctx(session));
+    expect(String(confirm)).toContain('每隔 5s 检查');
+    expect(session.bgMonitors.get('bg-1')?.intervalMs).toBe(5_000);
+  });
+});
+
 describe('monitorTool', () => {
   test('wait:true returns the exit summary once the task finishes', async () => {
     const session = createToolSession(workspace());
@@ -134,6 +175,87 @@ describe('monitorTool', () => {
     expect(fired).toEqual([['bg-1', 0]]);
     expect(session.bgExits.get('bg-1')?.code).toBe(0);
     await until(() => !session.bgMonitors.has('bg-1'), 'monitor entry cleaned');
+  });
+
+  test('register-then-wait(回声抑制):wait 拿到结果后注册被消费,排队的唤醒注入会被二次校验拦下', async () => {
+    const session = createToolSession(workspace());
+    const fired: Array<[string, number | null]> = [];
+    const queuedInjections: Array<[string, string]> = [];
+    // 模拟 REPL 安装的 dispatch:事件+铃+注入(正忙时注入排队,送达才生效)
+    const handler = createReplBgExitHandler({
+      session,
+      currentSession: () => session,
+      pushEvent: () => {},
+      bell: () => {},
+      inject: (text, display) => queuedInjections.push([text, display]),
+    });
+    session.onBgExit = (id, code) => {
+      fired.push([id, code]);
+      handler(id, code);
+    };
+    await bashTool.execute({ command: 'sleep 0.3', run_in_background: true }, ctx(session));
+
+    // register(挂监控);退出后 handler 把唤醒注入排进队列(正忙中),
+    // wait 随后拿到结果并消费注册——排队的注入在送达时必须被拦下。
+    await monitorTool.execute({ task_id: 'bg-1', interval_seconds: 5 }, ctx(session));
+
+    // wait 轮次:退出后拿到摘要,且消费掉注册(条目与消费记录双落地——
+    // 排空侧的 monitorWakeStillWanted 靠消费记录拦下排队注入)
+    const summary = await monitorTool.execute({ task_id: 'bg-1', wait: true }, ctx(session));
+    expect(String(summary)).toContain('exited bg-1');
+    expect(session.bgMonitors.has('bg-1')).toBe(false);
+    expect(session.consumedMonitorWakes.has('bg-1')).toBe(true);
+
+    // 注入已排队(退出时 handler 发出)——送达时校验注册已没了,拦截
+    await until(() => queuedInjections.length > 0, 'wake injection queued');
+    for (const [text] of queuedInjections) {
+      expect(monitorWakeStillWanted(session, text)).toBe(false);
+    }
+    // 退出事件本身只火一次(统计/铃不受消费影响)
+    expect(fired.filter(([id]) => id === 'bg-1')).toHaveLength(1);
+  });
+
+  test('wait 拿到结果后,对已退出任务再 register 也消费(摘要回本回合,不再挂新监控)', async () => {
+    const session = createToolSession(workspace());
+    await bashTool.execute({ command: 'sleep 0.2', run_in_background: true }, ctx(session));
+    const summary = await monitorTool.execute({ task_id: 'bg-1', wait: true }, ctx(session));
+    expect(String(summary)).toContain('exited bg-1');
+    const again = await monitorTool.execute({ task_id: 'bg-1', interval_seconds: 5 }, ctx(session));
+    expect(String(again)).toContain('exited bg-1');
+    expect(session.bgMonitors.has('bg-1')).toBe(false);
+  });
+
+  test('bash_output 读到已退出任务也消费注册(turn 内拿到结果,唤醒不再回声)', async () => {
+    const session = createToolSession(workspace());
+    await bashTool.execute({ command: 'sleep 0.2', run_in_background: true }, ctx(session));
+    // 先注册(任务还没退出),再等退出,bash_output 读到 exited 摘要
+    await monitorTool.execute({ task_id: 'bg-1', interval_seconds: 5 }, ctx(session));
+    await until(() => session.bgExits.has('bg-1'), 'bg-1 exit observed');
+    const out = await bashOutputTool.execute({ task_id: 'bg-1' }, ctx(session));
+    expect(String(out)).toContain('exited bg-1');
+    expect(session.bgMonitors.has('bg-1')).toBe(false);
+  });
+
+  test('monitorWakeStillWanted:非唤醒文本一律放行(调用方自决)', () => {
+    const session = createToolSession('/tmp');
+    expect(monitorWakeStillWanted(session, '普通提示词')).toBe(true);
+    expect(monitorWakeStillWanted(session, '/undo')).toBe(true);
+    // 形似但非精确前缀的文本也放行(不误拦)
+    expect(monitorWakeStillWanted(session, '之前说 [task-notification] 后台任务 bg-1 已退出过')).toBe(true);
+  });
+
+  test('monitorWakeStillWanted 判据是消费记录,不是注册条目:兜底 tick 清掉条目后未消费的排队唤醒仍放行(冻结队列迟送达不误杀)', () => {
+    const session = createToolSession('/tmp');
+    const wake = '[task-notification] 后台任务 bg-1 已退出（exit 0）。用 bash_output(task_id="bg-1") 读取输出并继续处理。';
+    // 注册条目已被 tick GC(退出记录在案后 tick 清理)——唤醒未被消费,必须放行
+    expect(session.bgMonitors.has('bg-1')).toBe(false);
+    expect(monitorWakeStillWanted(session, wake)).toBe(true);
+    // 消费后(in-turn 读到结果):条目本就没了,唤醒拦截
+    consumeMonitor(session, 'bg-1');
+    expect(monitorWakeStillWanted(session, wake)).toBe(false);
+    // 再注册(条目回来了)不能"复活"已消费的唤醒——判据仍是消费记录
+    session.bgMonitors.set('bg-1', { intervalMs: 1000 });
+    expect(monitorWakeStillWanted(session, wake)).toBe(false);
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { normalizeAutoUpdate, normalizeNotifications } from './config.js';
+import { normalizeAutoUpdate, normalizeMonitor, normalizeNotifications } from './config.js';
 
 describe('normalizeAutoUpdate', () => {
   test('false disables auto-update, keeping default target and lastCheck', () => {
@@ -235,5 +235,30 @@ describe('normalizeNotifications', () => {
     expect(normalizeNotifications({ voice: 'yes' }).voice).toEqual({ enabled: false });
     expect(normalizeNotifications({ voice: { enabled: 'true' } }).voice).toEqual({ enabled: false });
     expect(normalizeNotifications({ voice: null }).voice).toEqual({ enabled: false });
+  });
+});
+
+describe('normalizeMonitor', () => {
+  test('缺省 → 默认 180s(3 分钟)', () => {
+    expect(normalizeMonitor(undefined)).toEqual({ intervalSeconds: 180 });
+  });
+  test('合法对象透传;边界 1 与 3600 都收', () => {
+    expect(normalizeMonitor({ intervalSeconds: 300 })).toEqual({ intervalSeconds: 300 });
+    expect(normalizeMonitor({ intervalSeconds: 1 })).toEqual({ intervalSeconds: 1 });
+    expect(normalizeMonitor({ intervalSeconds: 3600 })).toEqual({ intervalSeconds: 3600 });
+  });
+  test('坏值回默认:越界、非整数、非数字、未知键不扩大配置', () => {
+    expect(normalizeMonitor({ intervalSeconds: 0 })).toEqual({ intervalSeconds: 180 });
+    expect(normalizeMonitor({ intervalSeconds: 3601 })).toEqual({ intervalSeconds: 180 });
+    expect(normalizeMonitor({ intervalSeconds: 30.5 })).toEqual({ intervalSeconds: 180 });
+    expect(normalizeMonitor({ intervalSeconds: '60' })).toEqual({ intervalSeconds: 180 });
+    expect(normalizeMonitor({ somethingElse: true })).toEqual({ intervalSeconds: 180 });
+  });
+  test('垃圾形态(null/数组/字符串/false)整体回默认', () => {
+    expect(normalizeMonitor(null)).toEqual({ intervalSeconds: 180 });
+    expect(normalizeMonitor([60])).toEqual({ intervalSeconds: 180 });
+    expect(normalizeMonitor('fast')).toEqual({ intervalSeconds: 180 });
+    // monitor:false 不携带额外语义(兜底轮询不可关,只是回默认间隔)
+    expect(normalizeMonitor(false)).toEqual({ intervalSeconds: 180 });
   });
 });

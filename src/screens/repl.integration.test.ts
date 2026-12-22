@@ -15,6 +15,10 @@ let titlePrompt = '';
 /** Captured monitor-wake stream input: the bg-monitor test asserts the
  * injected [task-notification] prompt actually reached the model. */
 let bgWakeInput = '';
+/** BG-ECHO coverage: stays '' when the queued wake is correctly dropped
+ * (register-then-wait consumed it in-turn); anything else means the echo
+ * leaked into an extra turn. */
+let bgEchoWakeInput = '';
 let real: typeof import('../provider/provider.js');
 
 beforeAll(async () => {
@@ -30,6 +34,12 @@ beforeAll(async () => {
   // BG-MON coverage: same per-scenario reason as permCall — this branch
   // runs its own three-round script (bg spawn + register, ack, wake).
   let bgMonCall = 0;
+  // BG-ECHO coverage (register-then-wait echo suppression): round 1 spawns
+  // a bg task, registers a monitor, then WAITS in the same turn; the exit
+  // queues a wake while busy, the wait consumes the registration and hands
+  // the model the summary, round 2 closes — the queued wake must be
+  // dropped at queue replay, never reaching the model.
+  let bgEchoCall = 0;
   // TODO-PANEL coverage: round 1 writes a 6-item todo list (1 completed,
   // item 5 in progress), round 2 closes with text. The folded panel must
   // show only the header + active step; the old full-list render would put
@@ -124,6 +134,40 @@ beforeAll(async () => {
             const ackChunks = [new AIMessageChunk({ content: '监控已挂,等它退出叫我。' })];
             return (async function* () {
               for (const chunk of ackChunks) yield chunk;
+            })();
+          }
+          if (JSON.stringify(input).includes('BG-ECHO')) {
+            bgEchoCall += 1;
+            const history = JSON.stringify(input);
+            if (history.includes('[task-notification]')) {
+              bgEchoWakeInput = history;
+              const echoChunks = [new AIMessageChunk({ content: '不该被唤醒:回声漏进来了。' })];
+              return (async function* () {
+                for (const chunk of echoChunks) yield chunk;
+              })();
+            }
+            if (bgEchoCall === 1) {
+              const spawnChunks = [
+                new AIMessageChunk({ content: '注册后原地等待结果。' }),
+                new AIMessageChunk({
+                  content: '',
+                  tool_call_chunks: [
+                    {
+                      id: 'be1', name: 'bash',
+                      args: '{"command":"sleep 0.5","run_in_background":true}', index: 0,
+                    },
+                    { id: 'be2', name: 'monitor', args: '{"task_id":"bg-1"}', index: 1 },
+                    { id: 'be3', name: 'monitor', args: '{"task_id":"bg-1","wait":true}', index: 2 },
+                  ],
+                }),
+              ];
+              return (async function* () {
+                for (const chunk of spawnChunks) yield chunk;
+              })();
+            }
+            const closeChunks = [new AIMessageChunk({ content: '等到结果了,回合收尾。' })];
+            return (async function* () {
+              for (const chunk of closeChunks) yield chunk;
             })();
           }
           if (JSON.stringify(input).includes('TODO-PANEL')) {
@@ -795,7 +839,47 @@ describe('回合完成通知(notifications config)', () => {
       delete process.env.TRANSCODE_STATS_DIR;
     }
   }, 20_000);
-});
+
+  test('回声抑制:register 后同回合 wait 拿到结果,排队的唤醒在队列重放时被拦下,不再多跑一轮', async () => {
+    process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-bgecho-config.json';
+    process.env.TRANSCODE_SESSIONS_DIR = '/tmp/transcode-repl-it-bgecho-sessions';
+    process.env.TRANSCODE_STATS_DIR = '/tmp/transcode-repl-it-bgecho-stats';
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-bgecho-config.json', '{}');
+    const { default: REPL } = await import('./REPL.js');
+    const { setPermissionMode } = await import('../agent/permission.js');
+    setPermissionMode('auto');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    try {
+      pressEnter(instance, '注册后原地等它 BG-ECHO');
+      // 全链路:spawn → register → wait(0.5s 后退出,退出时唤醒被排队、
+      // wait 随即消费注册并把摘要交给模型)→ 收尾落地。排队的唤醒在
+      // turn 结束的队列重放入口被消费记录拦下——不该有第三个回合。
+      const frame = await waitFor(instance, '等到结果了,回合收尾。', 10_000);
+      expect(frame).toContain('等到结果了,回合收尾。');
+      // 给潜在的错误重放留出落地窗口:若回声未被拦下,脚本模型会流出
+      // '不该被唤醒' 并把捕获变量置上。
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      const last = stripAnsi(instance);
+      expect(bgEchoWakeInput).toBe('');
+      expect(last).not.toContain('不该被唤醒');
+      expect(last).not.toContain('🔔 bg-1 已退出');
+    } finally {
+      bgEchoWakeInput = '';
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-bgecho-config.json', { force: true });
+      rmSync('/tmp/transcode-repl-it-bgecho-sessions', { recursive: true, force: true });
+      rmSync('/tmp/transcode-repl-it-bgecho-stats', { recursive: true, force: true });
+      delete process.env.TRANSCODE_CONFIG_PATH;
+      delete process.env.TRANSCODE_SESSIONS_DIR;
+      delete process.env.TRANSCODE_STATS_DIR;
+    }
+  }, 20_000);
 
   test('todo 清单:转录只留事件行,输入框上方固定面板折叠展示(不再全量刷屏)', async () => {
     process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-todo-config.json';
@@ -843,3 +927,4 @@ describe('回合完成通知(notifications config)', () => {
       delete process.env.TRANSCODE_CONFIG_PATH;
     }
   });
+});

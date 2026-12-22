@@ -83,7 +83,7 @@ import { runAgentLoop, type PermissionRequest } from '../agent/loop.js';
 import { lastCwdPath } from '../agent/memory.js';
 import { withPlanMode } from '../agent/system-prompt.js';
 import { AGENT_TOOL_NAMES, AGENT_TOOLS, createToolSession } from '../agent/tools/index.js';
-import { createReplBgExitHandler } from '../agent/tools/monitor.js';
+import { createReplBgExitHandler, isMonitorWakeText, monitorWakeStillWanted } from '../agent/tools/monitor.js';
 import { getPermissionMode, nextPermissionMode, setPermissionMode, subscribePermissionMode, type PermissionMode } from '../agent/permission.js';
 import { loadMcpSources, mergeMcpSources } from '../mcp/config.js';
 import { McpManager, setMcpManager } from '../mcp/manager.js';
@@ -1279,12 +1279,21 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       // both reach here across an await boundary; this is the single choke
       // point, so re-queue instead of running a second concurrent turn.
       if (busyRef.current) {
+        // A wake prompt whose result was consumed while it waited is stale:
+        // the model already saw the exit in the running turn (monitor wait /
+        // bash_output). Drop it — queueing it would replay the echo one turn
+        // later.
+        if (!monitorWakeStillWanted(toolSessionRef.current, text)) return;
         // Queue the DISPLAY form: pasted turns hold only their token, and
         // a queued /skill re-enters handleSubmit as "/name args" to be
         // re-resolved fresh (not its expanded 16k body). A slash-form
         // display was already recorded at handleSubmit entry — mark it so
         // the replay does not count the dispatch twice (#61).
-        const queuedForm = display ?? text;
+        // EXCEPTION — a monitor wake queues its FULL text: the replay must
+        // hand the model the complete [task-notification] instruction (the
+        // one-line display carries no "read the output" directive), and the
+        // queue-drain staleness check matches on this form.
+        const queuedForm = isMonitorWakeText(text) ? text : (display ?? text);
         applyQueue({
           type: 'enqueue',
           text: queuedForm,
@@ -1912,6 +1921,14 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     const trimmed = resolveSubmitInput(phase, raw);
     if (trimmed === null) return;
 
+    // Queue REPLAY of a monitor wake whose result the turn that queued it
+    // already delivered (monitor wait / bash_output consumed it): replaying
+    // would echo the exit one turn later. The staleness re-check belongs
+    // HERE — the queue can also be frozen (cancel/error) and resumed much
+    // later, long past the enqueue-time check. Only queue replays are
+    // screened; a live user Enter is never dropped by this guard.
+    if (fromQueue && !monitorWakeStillWanted(toolSessionRef.current, trimmed)) return;
+
     if (phase === 'vendor_apikey' || phase === 'model_apikey' || phase === 'model_check') {
       // This submit never reaches runChat, so paste tokens expand here:
       // a pasted blob's full text is what the key handler gets (degenerate
@@ -2440,7 +2457,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // Same render-time late-binding for the bg monitor's wake-up: the exit
   // handler injects through this ref, so an injected prompt runs through
   // the CURRENT runChat — busy re-queues it, the finally auto-continues.
+  // A wake prompt whose result has since been consumed (the turn read it
+  // via monitor wait / bash_output between enqueue and delivery) is dropped
+  // whole: it would only echo news the model just received. register-then-
+  // wait is the canonical echo case.
   bgInjectRef.current = (text, display) => {
+    if (!monitorWakeStillWanted(toolSessionRef.current, text)) return;
     void runChat(text, display);
   };
 
