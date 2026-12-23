@@ -7,10 +7,18 @@ import { promisify } from 'node:util';
 
 const execAsync = promisify(exec);
 
-/** 沙箱通用执行器:不抛异常,返回 code/stdout/stderr,由调用方裁决。 */
-export async function sh(cmd: string, opts?: { cwd?: string }): Promise<{ code: number; stdout: string; stderr: string }> {
+/** 沙箱通用执行器:不抛异常,返回 code/stdout/stderr,由调用方裁决。
+ * opts.env 整体替换子进程环境(child_process 语义):PATH/HOME 从当前进程
+ * 补底后再叠加注入项;不传 env 则与既往完全一致(继承父环境)。 */
+export async function sh(cmd: string, opts?: { cwd?: string; env?: Record<string, string> }): Promise<{ code: number; stdout: string; stderr: string }> {
   try {
-    const { stdout, stderr } = await execAsync(cmd, { cwd: opts?.cwd, maxBuffer: 32 * 1024 * 1024 });
+    const { stdout, stderr } = await execAsync(cmd, {
+      cwd: opts?.cwd,
+      maxBuffer: 32 * 1024 * 1024,
+      ...(opts?.env
+        ? { env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', ...opts.env } }
+        : {}),
+    });
     return { code: 0, stdout, stderr };
   } catch (e) {
     const err = e as { code?: number; stdout?: string; stderr?: string };
