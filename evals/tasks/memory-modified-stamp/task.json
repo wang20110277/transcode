@@ -1,0 +1,21 @@
+{
+  "id": "memory-modified-stamp",
+  "title": "feat(memory): 条目带 modified 时间戳,旧文件 mtime 回退",
+  "base": "459ebdba210f46ef471835ba9a722f821032d7ee",
+  "fix": "9254b93fd8aa98c2afe6a2362489f4211ec7fd31",
+  "judge": {
+    "accept": {
+      "files": [
+        "src/agent/memory.test.ts"
+      ]
+    },
+    "exclude": [
+      "src/agent/context-files.test.ts"
+    ]
+  },
+  "limits": {
+    "timeoutMin": 15,
+    "maxTokens": 300000
+  },
+  "card": "task.md"
+}

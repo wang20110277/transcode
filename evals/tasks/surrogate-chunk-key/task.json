@@ -1,0 +1,22 @@
+{
+  "id": "surrogate-chunk-key",
+  "title": "fix(tui): 评审修复 — 非 BMP 键入字符整体成键(评审 Minor #1)",
+  "base": "beaf3277a3108d943ecbac6a6b246afe0d9bd249",
+  "fix": "d6f4652e9870a96cac86cd91de66c2ffa477ca1b",
+  "judge": {
+    "accept": {
+      "files": [
+        "src/tui/chunk-parser.test.ts"
+      ]
+    },
+    "exclude": [
+      "src/provider/model-list.test.ts",
+      "src/agent/context-files.test.ts"
+    ]
+  },
+  "limits": {
+    "timeoutMin": 15,
+    "maxTokens": 300000
+  },
+  "card": "task.md"
+}
