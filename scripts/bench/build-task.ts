@@ -9,20 +9,23 @@ const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 export async function buildTask(opts: {
   repoRoot: string; base: string; fix: string; id: string; title?: string; outRoot: string;
 }): Promise<{ taskDir: string; acceptFiles: string[]; parentIsBase: boolean }> {
+  const shas = { base: '', fix: '' };
   for (const [name, sha] of [['base', opts.base], ['fix', opts.fix]] as const) {
     const v = await sh(`git -C ${q(opts.repoRoot)} rev-parse --verify ${q(`${sha}^{commit}`)}`);
     if (v.code !== 0) throw new Error(`${name} 不是有效提交:${sha}`);
+    shas[name] = v.stdout.trim();   // 归一为全量 SHA,下游一律使用
   }
-  const parent = (await sh(`git -C ${q(opts.repoRoot)} rev-parse ${q(`${opts.fix}^`)}`)).stdout.trim();
-  const parentIsBase = parent === opts.base;
-  const changed = (await sh(`git -C ${q(opts.repoRoot)} diff-tree --no-commit-id --name-only -r ${q(opts.fix)}`))
+  const { base: baseSha, fix: fixSha } = shas;
+  const parent = (await sh(`git -C ${q(opts.repoRoot)} rev-parse ${q(`${fixSha}^`)}`)).stdout.trim();
+  const parentIsBase = parent === baseSha;
+  const changed = (await sh(`git -C ${q(opts.repoRoot)} diff-tree --no-commit-id --name-only -r ${q(fixSha)}`))
     .stdout.trim().split('\n').filter(Boolean);
   const acceptFiles = changed.filter((f) => f.endsWith('.test.ts'));
   if (acceptFiles.length === 0) throw new Error('fix 提交没有触及任何 .test.ts,不能当复放任务');
-  const subject = (await sh(`git -C ${q(opts.repoRoot)} log -1 --format=%s ${q(opts.fix)}`)).stdout.trim();
-  const body = (await sh(`git -C ${q(opts.repoRoot)} log -1 --format=%b ${q(opts.fix)}`)).stdout.trim();
+  const subject = (await sh(`git -C ${q(opts.repoRoot)} log -1 --format=%s ${q(fixSha)}`)).stdout.trim();
+  const body = (await sh(`git -C ${q(opts.repoRoot)} log -1 --format=%b ${q(fixSha)}`)).stdout.trim();
   const manifest = TaskManifestSchema.parse({
-    id: opts.id, title: opts.title ?? subject, base: opts.base, fix: opts.fix,
+    id: opts.id, title: opts.title ?? subject, base: baseSha, fix: fixSha,
     judge: { accept: { files: acceptFiles } },   // exclude 由人工按 base 年代补
   });
   const taskDir = path.join(opts.outRoot, opts.id);
