@@ -20,6 +20,13 @@ describe('prepareSandbox', () => {
     await cleanupSandbox(sb);
     rmSync(parent, { recursive: true, force: true });
   });
+
+  test('坏 base 抛错而非静默空树', async () => {
+    const parent = mkdtempSync(path.join(tmpdir(), 'bench-sbx-'));
+    const toy = await makeToyRepo(parent);
+    await expect(prepareSandbox({ base: '0'.repeat(40), repoRoot: toy.repoRoot, install: async () => {} })).rejects.toThrow(/archive/);
+    rmSync(parent, { recursive: true, force: true });
+  });
 });
 
 describe('restoreBaseTests / copyFixTestFiles', () => {

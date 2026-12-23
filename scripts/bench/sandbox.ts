@@ -25,17 +25,24 @@ const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 export async function prepareSandbox(opts: {
   base: string; repoRoot: string; install?: (treeDir: string) => Promise<void>;
 }): Promise<Sandbox> {
-  const root = await mkdtempSync(path.join(tmpdir(), 'bench-cell-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'bench-cell-'));
   const treeDir = path.join(root, 'tree');
   const pristineDir = path.join(root, 'pristine');
   mkdirSync(treeDir, { recursive: true });
-  const archive = await sh(`git -C ${q(opts.repoRoot)} archive ${q(opts.base)} | tar -x -C ${q(treeDir)}`);
+  const tarPath = path.join(root, 'base.tar');
+  const archive = await sh(`git -C ${q(opts.repoRoot)} archive --format=tar --output=${q(tarPath)} ${q(opts.base)}`);
   if (archive.code !== 0) throw new Error(`git archive 失败(base=${opts.base}):${archive.stderr}`);
+  const extract = await sh(`tar -x -f ${q(tarPath)} -C ${q(treeDir)}`);
+  if (extract.code !== 0) throw new Error(`tar 解包失败:${extract.stderr}`);
+  rmSync(tarPath, { force: true });
   cpSync(treeDir, pristineDir, { recursive: true });
   const ls = await sh(`git -C ${q(opts.repoRoot)} ls-tree -r --name-only ${q(opts.base)}`);
   if (ls.code !== 0) throw new Error(`git ls-tree 失败:${ls.stderr}`);
   const baseTestFiles = ls.stdout.trim().split('\n').filter((f) => f.endsWith('.test.ts'));
-  const install = opts.install ?? ((dir: string) => sh('bun install --frozen-lockfile', { cwd: dir }).then(() => undefined));
+  const install = opts.install ?? (async (dir: string) => {
+    const r = await sh('bun install --frozen-lockfile', { cwd: dir });
+    if (r.code !== 0) throw new Error(`bun install 失败(${dir}):${r.stderr}`);
+  });
   await install(treeDir);
   return { root, treeDir, pristineDir, baseTestFiles };
 }
