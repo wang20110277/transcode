@@ -49,6 +49,9 @@ export function shTimeout(cmd: string, o: { cwd: string; env: Record<string, str
   return new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve) => {
     const child = spawn('/bin/sh', ['-c', cmd], { cwd: o.cwd, env: o.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '', timedOut = false, settled = false;
+    // setEncoding:'data' 事件直接给已解码字符串(StringDecoder 跨块拼半字符),否则 Buffer 逐块独立解码会把跨块多字节字符拆成 U+FFFD
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
     child.stdout?.on('data', (d) => { stdout += d; });
     child.stderr?.on('data', (d) => { stderr += d; });
     let termTimer: ReturnType<typeof setTimeout> | null = null;

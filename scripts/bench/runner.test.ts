@@ -77,4 +77,10 @@ describe('shTimeout', () => {
     expect(r.code).toBe(0);
     expect(r.stdout.trim()).toBe('ok');
   });
+  test('shTimeout 多字节跨块不损坏 stdout', async () => {
+    const cmd = `node -e "const b = Buffer.from('中中中'); process.stdout.write(b.subarray(0, 4)); setTimeout(() => process.stdout.write(b.subarray(4)), 150)"`;
+    const r = await shTimeout(cmd, { cwd: process.cwd(), env: process.env as Record<string, string>, timeoutMs: 5000 });
+    expect(r.timedOut).toBe(false);
+    expect(r.stdout).toBe('中中中');
+  });
 });
