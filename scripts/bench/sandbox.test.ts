@@ -27,6 +27,20 @@ describe('prepareSandbox', () => {
     await expect(prepareSandbox({ base: '0'.repeat(40), repoRoot: toy.repoRoot, install: async () => {} })).rejects.toThrow(/archive/);
     rmSync(parent, { recursive: true, force: true });
   });
+
+  test('pristine 快照在 install 之后(node_modules 不进 diff 基线)', async () => {
+    const parent = mkdtempSync(path.join(tmpdir(), 'bench-sbx-'));
+    const toy = await makeToyRepo(parent);
+    const fakeInstall = async (treeDir: string) => {
+      const { mkdirSync, writeFileSync } = await import('node:fs');
+      mkdirSync(`${treeDir}/node_modules/pkg`, { recursive: true });
+      writeFileSync(`${treeDir}/node_modules/pkg/marker.txt`, 'installed');
+    };
+    const sb = await prepareSandbox({ base: toy.base, repoRoot: toy.repoRoot, install: fakeInstall });
+    expect(existsSync(path.join(sb.pristineDir, 'node_modules', 'pkg', 'marker.txt'))).toBe(true);
+    await cleanupSandbox(sb);
+    rmSync(parent, { recursive: true, force: true });
+  });
 });
 
 describe('restoreBaseTests / copyFixTestFiles', () => {

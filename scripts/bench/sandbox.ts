@@ -35,7 +35,6 @@ export async function prepareSandbox(opts: {
   const extract = await sh(`tar -x -f ${q(tarPath)} -C ${q(treeDir)}`);
   if (extract.code !== 0) throw new Error(`tar 解包失败:${extract.stderr}`);
   rmSync(tarPath, { force: true });
-  cpSync(treeDir, pristineDir, { recursive: true });
   const ls = await sh(`git -C ${q(opts.repoRoot)} ls-tree -r --name-only ${q(opts.base)}`);
   if (ls.code !== 0) throw new Error(`git ls-tree 失败:${ls.stderr}`);
   const baseTestFiles = ls.stdout.trim().split('\n').filter((f) => f.endsWith('.test.ts'));
@@ -44,6 +43,9 @@ export async function prepareSandbox(opts: {
     if (r.code !== 0) throw new Error(`bun install 失败(${dir}):${r.stderr}`);
   });
   await install(treeDir);
+  // pristine 快照取 install 之后:diff/patch/similarity 基线不含 node_modules(两侧同有即相消);
+  // restoreBaseTests 只回拷 *.test.ts,install 不会触碰,顺序无碍
+  cpSync(treeDir, pristineDir, { recursive: true });
   return { root, treeDir, pristineDir, baseTestFiles };
 }
 
