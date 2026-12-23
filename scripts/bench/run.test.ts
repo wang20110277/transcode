@@ -32,9 +32,24 @@ describe('runCli', () => {
     const toy = await makeToyRepo(parent);
     const variantFile = path.join(parent, 'v.json');
     writeFileSync(variantFile, JSON.stringify({ label: 'x', bin: '/nonexistent' }));
-    const code = await runCli(['--task', 'toy', '--variant', variantFile],
-      { repoRoot: toy.repoRoot, tasksRoot: path.join(parent, 't'), resultsRoot: path.join(parent, 'o') });
+    // 可加载的任务:让 runCli 走过 loadTaskManifest,命中 --yes 门而非加载失败分支
+    mkdirSync(path.join(parent, 't', 'toy'), { recursive: true });
+    writeFileSync(path.join(parent, 't', 'toy', 'task.json'), JSON.stringify({
+      id: 'toy', title: '玩具', base: 'a'.repeat(40), fix: 'b'.repeat(40),
+      judge: { accept: { files: ['src/add.test.ts'] } },
+    }));
+    const errs: string[] = [];
+    const origErr = console.error;
+    console.error = (...a: unknown[]) => { errs.push(a.join(' ')); };
+    let code: number;
+    try {
+      code = await runCli(['--task', 'toy', '--variant', variantFile],
+        { repoRoot: toy.repoRoot, tasksRoot: path.join(parent, 't'), resultsRoot: path.join(parent, 'o') });
+    } finally {
+      console.error = origErr;
+    }
     expect(code).toBe(2);
+    expect(errs.join('\n')).toContain('--yes');   // 钉住拒跑来自 --yes 门
     rmSync(parent, { recursive: true, force: true });
   });
 });
