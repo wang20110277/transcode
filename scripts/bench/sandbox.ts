@@ -1,0 +1,64 @@
+// scripts/bench/sandbox.ts
+import { exec } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+const execAsync = promisify(exec);
+
+/** 沙箱通用执行器:不抛异常,返回 code/stdout/stderr,由调用方裁决。 */
+export async function sh(cmd: string, opts?: { cwd?: string }): Promise<{ code: number; stdout: string; stderr: string }> {
+  try {
+    const { stdout, stderr } = await execAsync(cmd, { cwd: opts?.cwd, maxBuffer: 32 * 1024 * 1024 });
+    return { code: 0, stdout, stderr };
+  } catch (e) {
+    const err = e as { code?: number; stdout?: string; stderr?: string };
+    return { code: err.code ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' };
+  }
+}
+
+export interface Sandbox { root: string; treeDir: string; pristineDir: string; baseTestFiles: string[]; }
+
+const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+export async function prepareSandbox(opts: {
+  base: string; repoRoot: string; install?: (treeDir: string) => Promise<void>;
+}): Promise<Sandbox> {
+  const root = await mkdtempSync(path.join(tmpdir(), 'bench-cell-'));
+  const treeDir = path.join(root, 'tree');
+  const pristineDir = path.join(root, 'pristine');
+  mkdirSync(treeDir, { recursive: true });
+  const archive = await sh(`git -C ${q(opts.repoRoot)} archive ${q(opts.base)} | tar -x -C ${q(treeDir)}`);
+  if (archive.code !== 0) throw new Error(`git archive 失败(base=${opts.base}):${archive.stderr}`);
+  cpSync(treeDir, pristineDir, { recursive: true });
+  const ls = await sh(`git -C ${q(opts.repoRoot)} ls-tree -r --name-only ${q(opts.base)}`);
+  if (ls.code !== 0) throw new Error(`git ls-tree 失败:${ls.stderr}`);
+  const baseTestFiles = ls.stdout.trim().split('\n').filter((f) => f.endsWith('.test.ts'));
+  const install = opts.install ?? ((dir: string) => sh('bun install --frozen-lockfile', { cwd: dir }).then(() => undefined));
+  await install(treeDir);
+  return { root, treeDir, pristineDir, baseTestFiles };
+}
+
+export async function restoreBaseTests(sb: Sandbox): Promise<void> {
+  for (const file of sb.baseTestFiles) {
+    const from = path.join(sb.pristineDir, file);
+    const to = path.join(sb.treeDir, file);
+    mkdirSync(path.dirname(to), { recursive: true });
+    cpSync(from, to);
+  }
+}
+
+export async function copyFixTestFiles(sb: Sandbox, repoRoot: string, fix: string, files: string[]): Promise<void> {
+  for (const file of files) {
+    const out = await sh(`git -C ${q(repoRoot)} show ${q(`${fix}:${file}`)}`);
+    if (out.code !== 0) throw new Error(`git show ${fix}:${file} 失败:${out.stderr}`);
+    const to = path.join(sb.treeDir, file);
+    mkdirSync(path.dirname(to), { recursive: true });
+    writeFileSync(to, out.stdout);
+  }
+}
+
+export async function cleanupSandbox(sb: Sandbox): Promise<void> {
+  rmSync(sb.root, { recursive: true, force: true });
+}
