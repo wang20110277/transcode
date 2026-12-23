@@ -1,0 +1,22 @@
+{
+  "id": "surrogate-echo-cut",
+  "title": "fix(screens): 回显截断切界避开代理对(#62)",
+  "base": "5a9d9662f968026e4bb04df501a9c8ff641a31d6",
+  "fix": "da164dbbed6414e4344980ace2fd0a7561856898",
+  "judge": {
+    "accept": {
+      "files": [
+        "src/screens/paste-token.test.ts"
+      ]
+    },
+    "exclude": [
+      "src/provider/model-list.test.ts",
+      "src/agent/context-files.test.ts"
+    ]
+  },
+  "limits": {
+    "timeoutMin": 15,
+    "maxTokens": 300000
+  },
+  "card": "task.md"
+}

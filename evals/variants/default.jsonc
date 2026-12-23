@@ -1,0 +1,11 @@
+// 模板(勿直接使用):复制一份、去掉注释行(loadVariant 走 JSON.parse,不认 //)、填实际值。
+// model 填 provider 前缀规格(如 "glm:glm-4.6")或配置里的 profile 名;bin 用绝对路径最稳。
+// config 指向一份脱 key 的配置副本;keyId 配合 TRANSCODE_BENCH_KEY 环境变量在运行时注入该 key,避免 key 落盘。
+{
+  "label": "default",
+  "bin": "dist/cli.js",
+  "runner": "node",
+  "model": "<provider>:<model>",
+  "config": "<path to a keyless copy of your config>",
+  "keyId": "<config.apiKeys 里的槽位名,可选>"
+}
