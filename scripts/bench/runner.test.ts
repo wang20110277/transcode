@@ -1,10 +1,10 @@
 // scripts/bench/runner.test.ts
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { makeToyRepo } from './fixtures/make-toy-repo.js';
-import { runCell, shTimeout } from './runner.js';
+import { runCell, shTimeout, spawnVariantAgent } from './runner.js';
 import type { TaskManifest, Variant } from './types.js';
 
 const manifest = (toy: { base: string; fix: string }): TaskManifest => ({
@@ -19,14 +19,19 @@ const fakeVariant: Variant = {
 };
 
 describe('runCell', () => {
-  test('agent=none:空跑 → agent-fail,通过闸红', async () => {
+  test('agent=none:空跑 → agent-fail,通过闸红;取证不被判定写入污染(F1)', async () => {
     const parent = mkdtempSync(path.join(tmpdir(), 'bench-run-'));
     const toy = await makeToyRepo(parent);
+    const resultsRoot = mkdtempSync(path.join(tmpdir(), 'bench-res-'));
     const r = await runCell({ task: manifest(toy), variant: fakeVariant, repoRoot: toy.repoRoot,
-      resultsRoot: mkdtempSync(path.join(tmpdir(), 'bench-res-')), agent: 'none' });
+      resultsRoot, agent: 'none' });
     expect(r.outcome).toBe('agent-fail');
     expect(r.accept?.passed).toBe(false);
     expect(r.regression?.passed).toBe(true);
+    // F1:取证先于判定——空跑不得把判定回拷/复制的测试文件算到 agent 头上
+    expect(r.changedFiles).toEqual([]);                 // 旧顺序此处会混入 src/add.test.ts
+    expect(r.similarity).toBe(0);                       // 空 vs 非空 Jaccard = 0
+    expect(readFileSync(path.join(resultsRoot, 'toy.patch'), 'utf8')).toBe('');
     rmSync(parent, { recursive: true, force: true });
   });
 
@@ -54,12 +59,74 @@ describe('runCell', () => {
   test('agent=real + 不修任何东西的假 bin → agent-fail', async () => {
     const parent = mkdtempSync(path.join(tmpdir(), 'bench-run-'));
     const toy = await makeToyRepo(parent);
-    const lazy = { ...fakeVariant, bin: path.join(path.dirname(fakeVariant.bin), 'fake-lazy.mjs') };
-    const { writeFileSync } = await import('node:fs');
+    // F5:假 bin 写进测试自己的 mkdtemp 目录,不再污染仓库 fixtures 目录
+    const lazy = { ...fakeVariant, bin: path.join(parent, 'fake-lazy.mjs') };
     writeFileSync(lazy.bin, `console.log(JSON.stringify({ exitCode: 0, stopReason: 'end_turn', reply: '没干活', sessionId: 'l', model: 'm', mode: 'auto', cwd: process.cwd(), usage: { input: 1, output: 1, cacheRead: 0, unknownCalls: 0 }, toolCalls: [] }));\n`);
     const r = await runCell({ task: manifest(toy), variant: lazy, repoRoot: toy.repoRoot,
       resultsRoot: mkdtempSync(path.join(tmpdir(), 'bench-res-')), agent: 'real' });
     expect(r.outcome).toBe('agent-fail');
+    expect(existsSync(path.join(path.dirname(fakeVariant.bin), 'fake-lazy.mjs'))).toBe(false); // F5:fixtures 目录无残留
+    rmSync(parent, { recursive: true, force: true });
+  });
+
+  test('F3a:base 本底不绿 → infra-fail,agent 阶段不启动', async () => {
+    const parent = mkdtempSync(path.join(tmpdir(), 'bench-run-'));
+    const toy = await makeToyRepo(parent, { redBase: true });
+    let agentRan = false;
+    const r = await runCell({ task: manifest(toy), variant: fakeVariant, repoRoot: toy.repoRoot,
+      resultsRoot: mkdtempSync(path.join(tmpdir(), 'bench-res-')), agent: 'real',
+      runAgent: async () => { agentRan = true; return { code: 0, stdout: '', stderr: '', timedOut: false }; } });
+    expect(r.outcome).toBe('infra-fail');
+    expect(r.notes.some((n) => n.includes('base 本底不绿,任务无效'))).toBe(true);
+    expect(agentRan).toBe(false);
+    rmSync(parent, { recursive: true, force: true });
+  });
+
+  test('F3b:坏 bin(agent 根本没跑起来)→ infra-fail 而非 agent-fail', async () => {
+    const parent = mkdtempSync(path.join(tmpdir(), 'bench-run-'));
+    const toy = await makeToyRepo(parent);
+    const badBin: Variant = { label: 'bad', bin: '/nonexistent', runner: 'node' };
+    const r = await runCell({ task: manifest(toy), variant: badBin, repoRoot: toy.repoRoot,
+      resultsRoot: mkdtempSync(path.join(tmpdir(), 'bench-res-')), agent: 'real' });   // 默认 runAgent
+    expect(r.outcome).toBe('infra-fail');
+    expect(r.notes.some((n) => n.includes('agent 启动失败'))).toBe(true);
+    rmSync(parent, { recursive: true, force: true });
+  });
+
+  test('F7:keyId 无 config → infra-fail,agent 不启动', async () => {
+    const parent = mkdtempSync(path.join(tmpdir(), 'bench-run-'));
+    const toy = await makeToyRepo(parent);
+    const keyless: Variant = { ...fakeVariant, keyId: 'k' };   // 有 keyId 无 config
+    let agentRan = false;
+    const r = await runCell({ task: manifest(toy), variant: keyless, repoRoot: toy.repoRoot,
+      resultsRoot: mkdtempSync(path.join(tmpdir(), 'bench-res-')), agent: 'real',
+      runAgent: async () => { agentRan = true; return { code: 0, stdout: '', stderr: '', timedOut: false }; } });
+    expect(r.outcome).toBe('infra-fail');
+    expect(r.notes.some((n) => n.includes('变体声明 keyId 但未提供 config'))).toBe(true);
+    expect(agentRan).toBe(false);
+    rmSync(parent, { recursive: true, force: true });
+  });
+
+  test('F4:agent 进程的 HOME 落在沙箱根下', async () => {
+    const parent = mkdtempSync(path.join(tmpdir(), 'bench-run-'));
+    const toy = await makeToyRepo(parent);
+    const base = spawnVariantAgent(fakeVariant);
+    let envHome = '', spawnedHome = '', homeExisted = false;
+    const r = await runCell({ task: manifest(toy), variant: fakeVariant, repoRoot: toy.repoRoot,
+      resultsRoot: mkdtempSync(path.join(tmpdir(), 'bench-res-')), agent: 'real',
+      runAgent: async (args) => {
+        envHome = args.env.HOME;
+        homeExisted = existsSync(args.env.HOME);          // runAgent 时沙箱仍存活
+        const out = await base(args);
+        spawnedHome = (JSON.parse(out.stdout) as { home?: string }).home ?? '';
+        return out;
+      } });
+    expect(r.outcome).toBe('success');
+    expect(envHome).toContain('bench-cell-');             // 沙箱根前缀
+    expect(envHome.endsWith(`${path.sep}home`)).toBe(true);
+    expect(envHome).not.toBe(process.env.HOME);           // 不再透传真实 HOME
+    expect(spawnedHome).toBe(envHome);                    // agent 进程实际拿到的也是它
+    expect(homeExisted).toBe(true);
     rmSync(parent, { recursive: true, force: true });
   });
 });

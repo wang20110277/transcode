@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { runJudge, applyOracle } from './judge.js';
+import { runJudge, applyOracle, checkBaseGreen } from './judge.js';
 import { prepareSandbox, cleanupSandbox, sh, type Sandbox } from './sandbox.js';
 import { buildTaskPrompt, type CellResult, type CellUsage, type TaskManifest, type Variant } from './types.js';
 
@@ -17,11 +17,15 @@ export interface RunCellOptions {
   keepSandbox?: boolean;      // 调试时保留沙箱
 }
 
-/** 沙箱环境:五个 TRANSCODE_* 后门 + 关自动更新,其余最小透传。 */
+/** 沙箱环境:五个 TRANSCODE_* 后门 + 关自动更新,其余最小透传。
+ *  HOME 指向沙箱根下 home/(终审 F4):agent 及其子进程对 ~ 的读写(如 shell 配置、
+ *  工具缓存)不再渗入真实用户主目录。代理类 env 的透传是 P2 项,本期不做。 */
 export function sandboxEnv(sb: Sandbox, configPath: string): Record<string, string> {
+  const home = path.join(sb.root, 'home');
+  mkdirSync(home, { recursive: true });
   return {
     PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-    HOME: process.env.HOME ?? '',
+    HOME: home,
     TRANSCODE_CONFIG_PATH: configPath,
     TRANSCODE_USER_DIR: path.join(sb.root, 'user'),
     TRANSCODE_PROJECTS_DIR: path.join(sb.root, 'projects'),
@@ -34,6 +38,11 @@ export function sandboxEnv(sb: Sandbox, configPath: string): Record<string, stri
 /** 默认 agent 执行器:spawn 变体 bin,超时 SIGTERM→SIGKILL。 */
 export function spawnVariantAgent(variant: Variant): RunAgent {
   return async ({ prompt, env, cwd, timeoutMs }) => {
+    // 坏 bin 前置(终审 F3b):node/bun 对缺失脚本只 exit 1,与"agent 真跑了但挂了"
+    // 无法区分;绝对路径缺失在此归一为 code:null(= 启动失败面),由 runCell 分类 infra-fail。
+    // 相对路径 bin(相对 treeDir 解析)不在此列,维持原行为。
+    if (path.isAbsolute(variant.bin) && !existsSync(variant.bin))
+      return { code: null, stdout: '', stderr: `bin 不存在:${variant.bin}`, timedOut: false };
     const args = [variant.bin, 'run', prompt, '--format', 'json', '--mode', 'auto',
       ...(variant.model ? ['--model', variant.model] : [])];
     const cmd = `${variant.runner === 'bun' ? 'bun' : 'node'} ${args.map((a) => `'${a.replaceAll("'", `'\\''`)}'`).join(' ')}`;
@@ -92,6 +101,14 @@ export async function runCell(opts: RunCellOptions): Promise<CellResult> {
   let sb: Sandbox | null = null;
   try {
     sb = await prepareSandbox({ base: opts.task.base, repoRoot: opts.repoRoot });
+    // 本底检查(终审 F3a):agent 动手前先证明 base 自身是绿的——base 就红说明任务/环境
+    // 本身无效,归 infra-fail 而非 agent-fail。代价是每格多跑一次回归套件,可接受。
+    const base = await checkBaseGreen(sb, opts.task);
+    if (!base.passed) {
+      notes.push('base 本底不绿,任务无效(负载噪声见改进项)');
+      notes.push(`本底输出尾:\n${base.outputTail}`);
+      return result({});
+    }
     const agent = opts.agent ?? 'real';
     let usage: CellUsage | null = null;
     let stopReason: string | null = null;
@@ -99,6 +116,9 @@ export async function runCell(opts: RunCellOptions): Promise<CellResult> {
     let timedOut = false;
 
     if (agent === 'real') {
+      // keyId 必须落在 config 里(终审 F7):声明了 keyId 却没有 config,静默跑成无 key
+      // 沙箱会把配置错误伪装成 agent 失败——直接抛,走 infra-fail catch 路径
+      if (opts.variant.keyId && !opts.variant.config) throw new Error('变体声明 keyId 但未提供 config');
       // 沙箱 config:变体配置 + key 注入
       const configPath = path.join(sb.root, 'transcode.json');
       if (opts.variant.config) {
@@ -121,6 +141,12 @@ export async function runCell(opts: RunCellOptions): Promise<CellResult> {
       const r = await run({ prompt: buildTaskPrompt(card), env: sandboxEnv(sb, configPath),
         cwd: sb.treeDir, timeoutMs: opts.task.limits.timeoutMin * 60_000 });
       timedOut = r.timedOut;
+      // 启动失败分类(终审 F3b):exitCode null 且未超时 = 进程根本没跑起来(坏 bin、
+      // env 缺失、cwd 不存在等 spawn error 面),归 infra-fail,不落闸门
+      if (r.code === null && !timedOut) {
+        notes.push(`agent 启动失败(exitCode null 且未超时,疑似坏 bin/环境问题);stderr 尾:${r.stderr.trimEnd().split('\n').slice(-5).join('\n')}`);
+        return result({});
+      }
       const trimmed = r.stdout.trim();
       try {
         const j = JSON.parse(trimmed) as { usage?: CellUsage; stopReason?: string; sessionId?: string };
@@ -135,7 +161,9 @@ export async function runCell(opts: RunCellOptions): Promise<CellResult> {
       await applyOracle(sb, opts.repoRoot, opts.task.fix, changed);
     } // 'none':什么都不做
 
-    const judged = await runJudge({ sb, repoRoot: opts.repoRoot, task: opts.task });
+    // 取证先于判定(终审 F1):diff/changedFiles/similarity/patch 必须取 agent 改动后的树。
+    // runJudge 会回拷 base 测试并复制 fix 通过测试文件,若在其后取证,空跑也会被记成
+    // changedFiles=[测试文件]、patch 里混入判定写入。闸门仍跑判定后的树,只动取证顺序。
     // cwd=沙箱根 + 相对目录。实测(git 2.54.0):--name-only 对删除文件只打 /dev/null(路径丢失),
     // --name-status 形如 M\tpristine/src/x、A\ttree/new、D\tpristine/old——取第 2 列再剥前缀,删除路径得以保留
     const diffOut = await sh('git diff --no-index --name-status pristine tree', { cwd: sb.root });
@@ -146,13 +174,17 @@ export async function runCell(opts: RunCellOptions): Promise<CellResult> {
     const fixFiles = (await sh(`git -C '${opts.repoRoot.replaceAll("'", `'\\''`)}' diff-tree --no-commit-id --name-only -r ${opts.task.fix}`))
       .stdout.trim().split('\n').filter(Boolean);
     const similarity = jaccard(changedFiles, fixFiles);
-    const tokenOverCap = usage ? usage.input + usage.output > opts.task.limits.maxTokens : false;
     // agent diff 留痕
     mkdirSync(opts.resultsRoot, { recursive: true });
     const patch = await sh('git diff --no-index pristine tree', { cwd: sb.root });
     writeFileSync(path.join(opts.resultsRoot, `${opts.task.id}.patch`), patch.stdout);
+
+    const judged = await runJudge({ sb, repoRoot: opts.repoRoot, task: opts.task });
+    notes.push(...judged.notes);
+    const tokenOverCap = usage ? usage.input + usage.output > opts.task.limits.maxTokens : false;
     const success = judged.regression.passed && judged.accept.passed && !tokenOverCap && !timedOut;
-    return result({ outcome: success ? 'success' : 'agent-fail', ...judged, usage,
+    return result({ outcome: success ? 'success' : 'agent-fail', regression: judged.regression,
+      accept: judged.accept, usage,
       stopReason, sessionId, timeout: timedOut, tokenOverCap, changedFiles, similarity });
   } catch (e) {
     notes.push(`infra 错误:${(e as Error).message}`);

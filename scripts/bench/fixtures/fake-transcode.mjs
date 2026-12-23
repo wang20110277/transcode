@@ -12,5 +12,6 @@ writeFileSync(path.join(process.cwd(), 'src', 'add.ts'),
 console.log(JSON.stringify({
   exitCode: 0, stopReason: 'end_turn', reply: '已扩展为可变参数。', permissionBlocked: false,
   sessionId: 'fake-session', model: 'fake/model', mode: 'auto', cwd: process.cwd(),
+  home: process.env.HOME, // F4 探针:回显 agent 进程实际拿到的 HOME
   usage: { input: 1234, output: 567, cacheRead: 0, unknownCalls: 0 }, toolCalls: [],
 }));

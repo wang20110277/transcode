@@ -11,10 +11,16 @@ export async function runCli(argv: string[], dirs?: { repoRoot?: string; tasksRo
     return i >= 0 ? argv[i + 1] : undefined;
   };
   const taskId = arg('task'); const variantFile = arg('variant');
-  const agent = (arg('agent') ?? 'real') as 'real' | 'none' | 'oracle';
+  const agentArg = arg('agent');
+  const agent = (agentArg ?? 'real') as 'real' | 'none' | 'oracle';
   const yes = argv.includes('--yes');
   if (!taskId || !variantFile) {
     console.error('用法:bun scripts/bench/run.ts --task <id> --variant <file> [--agent real|none|oracle] [--yes] [--out <dir>]');
+    return 2;
+  }
+  // 枚举校验(终审 F6):非法 --agent 值此前被 as 强转静默吞掉,按 real 跑
+  if (agentArg !== undefined && !['real', 'none', 'oracle'].includes(agentArg)) {
+    console.error(`--agent 取值非法:${agentArg}(合法值:real|none|oracle)`);
     return 2;
   }
   const repoRoot = dirs?.repoRoot ?? (await sh('git rev-parse --show-toplevel')).stdout.trim();

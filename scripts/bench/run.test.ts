@@ -52,4 +52,29 @@ describe('runCli', () => {
     expect(errs.join('\n')).toContain('--yes');   // 钉住拒跑来自 --yes 门
     rmSync(parent, { recursive: true, force: true });
   });
+
+  test('F6:--agent 非法值 → exit 2 并提示合法值', async () => {
+    const parent = mkdtempSync(path.join(tmpdir(), 'bench-cli-'));
+    const toy = await makeToyRepo(parent);
+    const variantFile = path.join(parent, 'v.json');
+    writeFileSync(variantFile, JSON.stringify({ label: 'x', bin: '/nonexistent' }));
+    mkdirSync(path.join(parent, 't', 'toy'), { recursive: true });
+    writeFileSync(path.join(parent, 't', 'toy', 'task.json'), JSON.stringify({
+      id: 'toy', title: '玩具', base: toy.base, fix: toy.fix,
+      judge: { accept: { files: ['src/add.test.ts'] } },
+    }));
+    const errs: string[] = [];
+    const origErr = console.error;
+    console.error = (...a: unknown[]) => { errs.push(a.join(' ')); };
+    let code: number;
+    try {
+      code = await runCli(['--task', 'toy', '--variant', variantFile, '--agent', 'bogus'],
+        { repoRoot: toy.repoRoot, tasksRoot: path.join(parent, 't'), resultsRoot: path.join(parent, 'o') });
+    } finally {
+      console.error = origErr;
+    }
+    expect(code).toBe(2);
+    expect(errs.join('\n')).toContain('real|none|oracle');   // 提示合法取值
+    rmSync(parent, { recursive: true, force: true });
+  });
 });
