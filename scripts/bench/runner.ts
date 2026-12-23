@@ -1,5 +1,5 @@
 // scripts/bench/runner.ts
-import { exec } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { runJudge, applyOracle } from './judge.js';
@@ -41,14 +41,32 @@ export function spawnVariantAgent(variant: Variant): RunAgent {
   };
 }
 
-function shTimeout(cmd: string, o: { cwd: string; env: Record<string, string>; timeoutMs: number }) {
+/** 变体执行器底层:进程组终止 + 自管缓冲。
+ *  detached 使 /bin/sh 成为进程组长(macOS 上 pid===pgid),超时对 -pgid 发 SIGTERM(5s 后升级 SIGKILL),
+ *  继承了 stdio 管道的孙进程一并收尾,'close' 不被拖住;缓冲由 'data' 事件自行拼接(无 maxBuffer 自动击杀,
+ *  timedOut 只由真实超时置位,不会误标);close 时清理两个定时器(KILL 兜底不空跑)。 */
+export function shTimeout(cmd: string, o: { cwd: string; env: Record<string, string>; timeoutMs: number }) {
   return new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve) => {
-    const child = exec(cmd, { cwd: o.cwd, env: o.env, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
-      const timedOut = child.killed;
-      resolve({ code: err && typeof err.code === 'number' ? err.code : child.exitCode, stdout: String(stdout), stderr: String(stderr), timedOut });
-    });
-    const t = setTimeout(() => { child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 5000); }, o.timeoutMs);
-    child.on('close', () => clearTimeout(t));
+    const child = spawn('/bin/sh', ['-c', cmd], { cwd: o.cwd, env: o.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '', timedOut = false, settled = false;
+    child.stdout?.on('data', (d) => { stdout += d; });
+    child.stderr?.on('data', (d) => { stderr += d; });
+    let termTimer: ReturnType<typeof setTimeout> | null = null;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (termTimer) clearTimeout(termTimer);
+      if (killTimer) clearTimeout(killTimer);
+      resolve({ code: child.exitCode, stdout, stderr, timedOut });
+    };
+    termTimer = setTimeout(() => {
+      timedOut = true;
+      try { if (child.pid) process.kill(-child.pid, 'SIGTERM'); } catch {}
+      killTimer = setTimeout(() => { try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch {} }, 5000);
+    }, o.timeoutMs);
+    child.on('close', finish);
+    child.on('error', finish);   // spawn 失败(如 cwd 不存在)也要落定,不能悬置
   });
 }
 

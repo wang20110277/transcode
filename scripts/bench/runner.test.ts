@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { makeToyRepo } from './fixtures/make-toy-repo.js';
-import { runCell } from './runner.js';
+import { runCell, shTimeout } from './runner.js';
 import type { TaskManifest, Variant } from './types.js';
 
 const manifest = (toy: { base: string; fix: string }): TaskManifest => ({
@@ -61,5 +61,20 @@ describe('runCell', () => {
       resultsRoot: mkdtempSync(path.join(tmpdir(), 'bench-res-')), agent: 'real' });
     expect(r.outcome).toBe('agent-fail');
     rmSync(parent, { recursive: true, force: true });
+  });
+});
+
+describe('shTimeout', () => {
+  test('shTimeout 超时杀整个进程组(孙进程不拖尾)', async () => {
+    const start = Date.now();
+    const r = await shTimeout(`node -e "const {spawn}=require('node:child_process'); spawn('sleep', ['60'], { stdio: ['ignore', 1, 2] }); setTimeout(() => {}, 60000)"`, { cwd: process.cwd(), env: process.env as Record<string, string>, timeoutMs: 1500 });
+    expect(r.timedOut).toBe(true);
+    expect(Date.now() - start).toBeLessThan(15000);   // 1.5s 超时 + 5s KILL 余量,远小于孙进程的 60s
+  });
+  test('shTimeout 正常完成不误标 timeout', async () => {
+    const r = await shTimeout(`node -e "console.log('ok')"`, { cwd: process.cwd(), env: process.env as Record<string, string>, timeoutMs: 5000 });
+    expect(r.timedOut).toBe(false);
+    expect(r.code).toBe(0);
+    expect(r.stdout.trim()).toBe('ok');
   });
 });
