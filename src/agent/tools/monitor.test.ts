@@ -6,6 +6,7 @@ import {
   createReplBgExitHandler,
   monitorIntervalSeconds,
   monitorTool,
+  monitorWakeDisplay,
   monitorWakeStillWanted,
   bgTaskEventFor,
   parseExitCode,
@@ -57,13 +58,40 @@ describe('parseExitCode', () => {
 describe('syntheticMonitorMessage', () => {
   test('wake text enters the conversation; display is the one-line terminal echo', () => {
     expect(syntheticMonitorMessage('bg-1', 0)).toEqual({
-      text: '[task-notification] 后台任务 bg-1 已退出（exit 0）。用 bash_output(task_id="bg-1") 读取输出并继续处理。',
+      text: '[系统通告] 后台任务 bg-1 已退出（exit 0）。用 bash_output(task_id="bg-1") 读取输出并继续处理。',
       display: '🔔 bg-1 已退出 (exit 0)',
     });
   });
 
   test('null exit code shows as exit null, not 0', () => {
     expect(syntheticMonitorMessage('bg-2', null).display).toBe('🔔 bg-2 已退出 (exit null)');
+  });
+
+  test('文本以 [系统通告] 打头:注入的唤醒不是用户输入,转录不得读成用户敲的', () => {
+    // 判别特征:前缀与本仓库其它系统通告(/undo、/cd)同族,而不是
+    // [task-notification] 这种看起来像协议/用户消息的标记。
+    expect(syntheticMonitorMessage('bg-1', 0).text.startsWith('[系统通告] ')).toBe(true);
+  });
+});
+
+describe('monitorWakeDisplay(从完整唤醒文本还原单行通告)', () => {
+  test('还原与 syntheticMonitorMessage 的 display 同形', () => {
+    for (const code of [0, 1, null] as const) {
+      const { text, display } = syntheticMonitorMessage('bg-7', code);
+      expect(monitorWakeDisplay(text)).toBe(display);
+    }
+  });
+
+  test('旧版 [task-notification] 形态同样可还原(队列冻结后重放的兼容面)', () => {
+    expect(
+      monitorWakeDisplay('[task-notification] 后台任务 bg-2 已退出（exit 0）。用 bash_output(task_id="bg-2") 读取输出并继续处理。'),
+    ).toBe('🔔 bg-2 已退出 (exit 0)');
+  });
+
+  test('非唤醒文本返回 undefined(调用方据此判定它不是注入轮)', () => {
+    expect(monitorWakeDisplay('普通提示词')).toBeUndefined();
+    expect(monitorWakeDisplay('🔔 bg-1 已退出 (exit 0)')).toBeUndefined(); // display 形不是唤醒文本
+    expect(monitorWakeDisplay('之前说 [系统通告] 后台任务 bg-1 已退出过')).toBeUndefined();
   });
 });
 
@@ -246,16 +274,110 @@ describe('monitorTool', () => {
 
   test('monitorWakeStillWanted 判据是消费记录,不是注册条目:兜底 tick 清掉条目后未消费的排队唤醒仍放行(冻结队列迟送达不误杀)', () => {
     const session = createToolSession('/tmp');
-    const wake = '[task-notification] 后台任务 bg-1 已退出（exit 0）。用 bash_output(task_id="bg-1") 读取输出并继续处理。';
+    const wake = syntheticMonitorMessage('bg-1', 0).text;
     // 注册条目已被 tick GC(退出记录在案后 tick 清理)——唤醒未被消费,必须放行
     expect(session.bgMonitors.has('bg-1')).toBe(false);
     expect(monitorWakeStillWanted(session, wake)).toBe(true);
     // 消费后(in-turn 读到结果):条目本就没了,唤醒拦截
     consumeMonitor(session, 'bg-1');
     expect(monitorWakeStillWanted(session, wake)).toBe(false);
-    // 再注册(条目回来了)不能"复活"已消费的唤醒——判据仍是消费记录
+    // 再注册(条目回来了)不能"复活"已消费的唤醒——判据仍是消费记录。
+    // 注意:这测的是 monitorWakeStillWanted 这个纯函数;注册工具自己的
+    // re-arm 见下面「cancel 后重新注册」用例(它走的是真注册路径)。
     session.bgMonitors.set('bg-1', { intervalMs: 1000 });
     expect(monitorWakeStillWanted(session, wake)).toBe(false);
+  });
+
+  test('旧版 [task-notification] 形态仍被识别为唤醒(排队文本跨构建兼容)', () => {
+    const session = createToolSession('/tmp');
+    const old = '[task-notification] 后台任务 bg-1 已退出（exit 0）。用 bash_output(task_id="bg-1") 读取输出并继续处理。';
+    expect(monitorWakeStillWanted(session, old)).toBe(true);
+    consumeMonitor(session, 'bg-1');
+    expect(monitorWakeStillWanted(session, old)).toBe(false);
+  });
+});
+
+describe('monitor cancel(撤注册:结果已另有来路,退出时不再唤醒)', () => {
+  test('cancel 消费注册:条目清除 + 已排队的唤醒在送达时被拦下', async () => {
+    const session = createToolSession(workspace());
+    const queuedInjections: Array<[string, string]> = [];
+    const handler = createReplBgExitHandler({
+      session,
+      currentSession: () => session,
+      pushEvent: () => {},
+      bell: () => {},
+      inject: (text, display) => queuedInjections.push([text, display]),
+    });
+    session.onBgExit = (id, code) => handler(id, code);
+    await bashTool.execute({ command: 'sleep 0.3', run_in_background: true }, ctx(session));
+    await monitorTool.execute({ task_id: 'bg-1', interval_seconds: 5 }, ctx(session));
+
+    const out = await monitorTool.execute({ task_id: 'bg-1', cancel: true }, ctx(session));
+    expect(String(out)).toContain('已撤监控：bg-1');
+    expect(session.bgMonitors.has('bg-1')).toBe(false);
+    expect(session.consumedMonitorWakes.has('bg-1')).toBe(true);
+
+    // 退出后:铃照响、统计事件照记,但注入必须被拦(结果已另有来路)
+    await until(() => session.bgExits.has('bg-1'), 'bg-1 exit observed');
+    for (const [text] of queuedInjections) {
+      expect(monitorWakeStillWanted(session, text)).toBe(false);
+    }
+  });
+
+  test('cancel 时已排队的唤醒同样被拦(退出先发生、cancel 后到)', async () => {
+    const session = createToolSession(workspace());
+    const queuedInjections: Array<[string, string]> = [];
+    const handler = createReplBgExitHandler({
+      session,
+      currentSession: () => session,
+      pushEvent: () => {},
+      bell: () => {},
+      inject: (text, display) => queuedInjections.push([text, display]),
+    });
+    session.onBgExit = (id, code) => handler(id, code);
+    await bashTool.execute({ command: 'sleep 0.2', run_in_background: true }, ctx(session));
+    await monitorTool.execute({ task_id: 'bg-1', interval_seconds: 5 }, ctx(session));
+    // 退出先发生:唤醒已排队;随后 cancel(读到结果后撤)——排队的必须被拦
+    await until(() => queuedInjections.length > 0, 'wake injection queued');
+    const out = await monitorTool.execute({ task_id: 'bg-1', cancel: true }, ctx(session));
+    expect(String(out)).toContain('已撤监控：bg-1');
+    for (const [text] of queuedInjections) {
+      expect(monitorWakeStillWanted(session, text)).toBe(false);
+    }
+  });
+
+  test('没挂监控时 cancel 如实说明,不是假装撤了', async () => {
+    const session = createToolSession(workspace());
+    await bashTool.execute({ command: 'sleep 5', run_in_background: true }, ctx(session));
+    const out = await monitorTool.execute({ task_id: 'bg-1', cancel: true }, ctx(session));
+    expect(String(out)).toContain('没有挂着的监控');
+  });
+
+  test('cancel 后对仍在跑的任务重新注册会 re-arm(取消不是单向门)', async () => {
+    const session = createToolSession(workspace());
+    await bashTool.execute({ command: 'sleep 3', run_in_background: true }, ctx(session));
+    await monitorTool.execute({ task_id: 'bg-1', interval_seconds: 5 }, ctx(session));
+    await monitorTool.execute({ task_id: 'bg-1', cancel: true }, ctx(session));
+    expect(session.consumedMonitorWakes.has('bg-1')).toBe(true);
+
+    // 重新注册:监控必须重新可用,消费标记不能把它钉聋
+    const again = await monitorTool.execute({ task_id: 'bg-1', interval_seconds: 5 }, ctx(session));
+    expect(String(again)).toContain('已挂监控：bg-1');
+    expect(session.bgMonitors.has('bg-1')).toBe(true);
+    expect(session.consumedMonitorWakes.has('bg-1')).toBe(false);
+    const wake = syntheticMonitorMessage('bg-1', 0).text;
+    expect(monitorWakeStillWanted(session, wake)).toBe(true);
+  });
+
+  test('cancel 对已退出任务不复活唤醒(退出记录在案,重新注册走摘要分支)', async () => {
+    const session = createToolSession(workspace());
+    await bashTool.execute({ command: 'sleep 0.2', run_in_background: true }, ctx(session));
+    await until(() => session.bgExits.has('bg-1'), 'bg-1 exit observed');
+    await monitorTool.execute({ task_id: 'bg-1', cancel: true }, ctx(session));
+    // 已退出:重新注册只回摘要(turn 内拿到结果),不挂新监控、不 re-arm
+    const again = await monitorTool.execute({ task_id: 'bg-1', interval_seconds: 5 }, ctx(session));
+    expect(String(again)).toContain('exited bg-1');
+    expect(session.bgMonitors.has('bg-1')).toBe(false);
   });
 });
 

@@ -67,28 +67,33 @@ export function bgTaskEventFor(
 
 /** The synthetic prompt that wakes the agent when a monitored task exits.
  * `text` enters the conversation (model-facing instruction); `display` is
- * the terminal's one-line echo for the injected turn. */
+ * the terminal's one-line echo for the injected turn. The text is prefixed
+ * `[系统通告]` — an injected wake is NOT something the user typed, and the
+ * transcript must not read as if it were (the REPL renders the display form
+ * without the `> ` user-input gutter for the same reason). */
 export function syntheticMonitorMessage(
   id: string,
   code: number | null,
 ): { text: string; display: string } {
   const shown = code === null ? 'null' : String(code);
   return {
-    text: `[task-notification] 后台任务 ${id} 已退出（exit ${shown}）。用 bash_output(task_id="${id}") 读取输出并继续处理。`,
+    text:
+      `[系统通告] 后台任务 ${id} 已退出（exit ${shown}）。` +
+      `用 bash_output(task_id="${id}") 读取输出并继续处理。`,
     display: `🔔 ${id} 已退出 (exit ${shown})`,
   };
 }
 
 /** True when a queued/late injection is still wanted: the exit result has
  * NOT already been consumed in-turn (monitor wait / bash_output / a dead
- * re-register — see consumeMonitor). The REPL calls this at every delivery
- * point (direct injection, busy re-queue, queue replay): a wake consumed
- * between enqueue and delivery would only echo news the model already has,
- * so it is dropped instead of injected. Judged against the session's
- * consumed set, NOT the registration entry: entries are garbage-collected
- * by the backstop tick once the exit is recorded, and a frozen queue
- * (cancelled/errored turn, resumed by Enter) can deliver long after that
- * GC — an unconsumed wake must survive it. */
+ * re-register / an explicit cancel — see consumeMonitor). The REPL calls
+ * this at every delivery point (direct injection, busy re-queue, queue
+ * replay): a wake consumed between enqueue and delivery would only echo
+ * news the model already has, so it is dropped instead of injected. Judged
+ * against the session's consumed set, NOT the registration entry: entries
+ * are garbage-collected by the backstop tick once the exit is recorded, and
+ * a frozen queue (cancelled/errored turn, resumed by Enter) can deliver
+ * long after that GC — an unconsumed wake must survive it. */
 export function monitorWakeStillWanted(
   session: ToolSession,
   injectedText: string,
@@ -100,17 +105,35 @@ export function monitorWakeStillWanted(
 
 /** True when text is a synthetic monitor wake prompt in its FULL injected
  * form (not the one-line display). The REPL's busy queue stores this form:
- * the replay must hand the model the complete [task-notification]
- * instruction, and the queue-drain staleness check above matches on it. */
+ * the replay must hand the model the complete wake instruction, and the
+ * queue-drain staleness check above matches on it. */
 export function isMonitorWakeText(text: string): boolean {
   return monitorWakeTaskId(text) !== undefined;
 }
 
+/**
+ * The terminal's one-line notice for an injected wake, recovered FROM the
+ * full wake text. The busy-queue replay path carries only the full text (the
+ * display form is dropped so the model gets the complete instruction), so the
+ * replay needs this to land the same one-line echo a direct injection lands
+ * — otherwise a replayed wake would print the raw instruction as if the user
+ * had typed it. undefined when `text` is not a wake.
+ */
+export function monitorWakeDisplay(text: string): string | undefined {
+  const match = /^(?:\[系统通告\]|\[task-notification\]) 后台任务 (bg-\d+) 已退出（exit ([^）]+)）/.exec(text);
+  if (!match) return undefined;
+  return `🔔 ${match[1]} 已退出 (exit ${match[2]})`;
+}
+
 /** Extract the bg task id from a synthetic wake text; undefined when the
  * text is not one. Kept tight (prefix + exit marker) so arbitrary prompts
- * never match. */
+ * never match. Both the current `[系统通告]` prefix and the pre-0.40
+ * `[task-notification]` one are recognized: a queue is in-memory, so a text
+ * minted by an older build can only reach the matcher through a test
+ * fixture, but accepting both costs nothing and keeps the staleness screen
+ * from silently passing an old-form wake through as a plain prompt. */
 function monitorWakeTaskId(text: string): string | undefined {
-  const match = /^\[task-notification\] 后台任务 (bg-\d+) 已退出/.exec(text);
+  const match = /^(?:\[系统通告\]|\[task-notification\]) 后台任务 (bg-\d+) 已退出/.exec(text);
   return match?.[1];
 }
 /** Remove a monitor entry and stop its backstop timer. Pure cleanup
@@ -168,7 +191,10 @@ export const monitorTool: AgentTool = {
     'prior registration (no wake-up fires on top of a result you just ' +
     'received). If the wait ends while the task is still running (cap or ' +
     'cancel), the summary says so — register without wait to be woken on ' +
-    'exit instead of waiting again.',
+    'exit instead of waiting again. cancel=true withdraws your registration: ' +
+    'no wake-up will fire when the task exits. Use it when you already have ' +
+    'the result by another route (you read the log yourself, the task was ' +
+    'superseded) and would otherwise be woken for news you already have.',
   kind: 'read',
   isMutating: false,
   schema: z.object({
@@ -177,9 +203,11 @@ export const monitorTool: AgentTool = {
       .describe('Backstop poll cadence in seconds (default: monitor.intervalSeconds config, else 180)'),
     wait: z.boolean().nullable().optional()
       .describe('Block this call until the task exits (max 10 minutes)'),
+    cancel: z.boolean().nullable().optional()
+      .describe('Withdraw the registration: no wake-up fires on exit'),
   }),
   title: (input) =>
-    `monitor: ${String(input.task_id)}${input.wait === true ? ' (wait)' : ''}`,
+    `monitor: ${String(input.task_id)}${input.wait === true ? ' (wait)' : ''}${input.cancel === true ? ' (cancel)' : ''}`,
   async execute(input, ctx) {
     const session = ctx.session;
     const id = String(input.task_id);
@@ -188,6 +216,18 @@ export const monitorTool: AgentTool = {
       throw new Error(
         `Unknown task_id ${id}. Known: ${[...session.bgTasks.keys()].join(', ') || '(none)'}`,
       );
+    }
+
+    if (input.cancel === true) {
+      // Withdraw: consume rather than merely clear, so a wake already QUEUED
+      // by the exit (or one that would fire later) is dropped at delivery —
+      // clearMonitor alone would leave an enqueued injection standing, which
+      // is exactly the noise this form exists to stop.
+      const had = session.bgMonitors.has(id);
+      consumeMonitor(session, id);
+      return had
+        ? `已撤监控：${id} 退出时不再唤醒你。`
+        : `${id} 没有挂着的监控（本就无需取消）。`;
     }
 
     if (input.wait === true) {
@@ -239,6 +279,13 @@ export const monitorTool: AgentTool = {
     }
     // Replace any previous registration's timer before starting a new one.
     clearMonitor(session, id);
+    // A FRESH registration on a still-running task re-arms the wake: drop any
+    // consumed mark for it, or a prior `cancel` (or wait/bash_output on a
+    // task that has since been restarted under the same id) would leave the
+    // new monitor permanently deaf. Safe against the echo case: an exit is
+    // recorded in bgExits, which routes a re-register to the branch above —
+    // so no queued echo wake can be resurrected here.
+    session.consumedMonitorWakes.delete(id);
     const timer = setInterval(() => void monitorTick(session, id), seconds * 1000);
     timer.unref?.();
     session.bgMonitors.set(id, { intervalMs: seconds * 1000, timer });

@@ -83,7 +83,7 @@ import { runAgentLoop, type PermissionRequest } from '../agent/loop.js';
 import { lastCwdPath } from '../agent/memory.js';
 import { withPlanMode } from '../agent/system-prompt.js';
 import { AGENT_TOOL_NAMES, AGENT_TOOLS, createToolSession } from '../agent/tools/index.js';
-import { createReplBgExitHandler, isMonitorWakeText, monitorWakeStillWanted } from '../agent/tools/monitor.js';
+import { createReplBgExitHandler, isMonitorWakeText, monitorWakeDisplay, monitorWakeStillWanted } from '../agent/tools/monitor.js';
 import { getPermissionMode, nextPermissionMode, setPermissionMode, subscribePermissionMode, type PermissionMode } from '../agent/permission.js';
 import { loadMcpSources, mergeMcpSources } from '../mcp/config.js';
 import { McpManager, setMcpManager } from '../mcp/manager.js';
@@ -168,6 +168,13 @@ interface HistoryEntry {
    * (first entry) and the entry that lands a model switch.
    */
   banner?: BannerData;
+  /**
+   * True when this turn was NOT typed by the user — a monitor wake injected
+   * by a background task's exit. Rendered without the `> ` input gutter (the
+   * transcript must not read as if the human had typed it) and left out of
+   * up-arrow input recall.
+   */
+  notice?: boolean;
 }
 
 /** Key-input phases echo asterisks, never the typed secret (#4). */
@@ -322,6 +329,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     liveOutput: string;
     /** Input echo shown at the top of the live region while a turn runs. */
     turnInput: string;
+    /** The running turn is an injected wake (not user-typed): the live echo
+     * is rendered as a dimmed notice without the `> ` gutter. */
+    turnNotice: boolean;
   }
   // The banner for the model in use right now. /clear prints it again, so it
   // must be read from the current prop, never from a copy kept at mount: the
@@ -355,6 +365,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     generation: 0,
     liveOutput: '',
     turnInput: '',
+    turnNotice: false,
   }));
   const liveOutputRef = useRef('');
   const turnDisplayRef = useRef('');
@@ -1098,9 +1109,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   };
 
   /** Show the input echo at the top of the live region while a turn runs. */
-  const beginTurnLive = useCallback((display: string) => {
+  const beginTurnLive = useCallback((display: string, notice = false) => {
     turnDisplayRef.current = display;
-    setChat(prev => ({ ...prev, turnInput: display }));
+    setChat(prev => ({ ...prev, turnInput: display, turnNotice: notice }));
   }, []);
 
   /**
@@ -1117,6 +1128,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       prefix?: string;
       suffix?: string;
       hiddenLines?: string[];
+      /** Injected (not user-typed) turn — see HistoryEntry.notice. */
+      notice?: boolean;
     }) => {
       streamAppendRef.current?.flush();
       const output = `${entry.prefix ?? ''}${liveOutputRef.current}${entry.suffix ?? ''}`;
@@ -1132,9 +1145,16 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         entry.inputEcho && entry.inputEcho !== entry.input ? entry.inputEcho : undefined;
       setChat(prev => ({
         ...prev,
-        history: [...prev.history, { input: entry.input, inputEcho, output, hiddenLines: entry.hiddenLines }],
+        history: [...prev.history, {
+          input: entry.input,
+          inputEcho,
+          output,
+          hiddenLines: entry.hiddenLines,
+          ...(entry.notice ? { notice: true } : {}),
+        }],
         liveOutput: '',
         turnInput: '',
+        turnNotice: false,
       }));
     },
     [],
@@ -1283,6 +1303,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
   const runChat = useCallback(
     async (text: string, display?: string) => {
+      // An injected monitor wake is not something the user typed: the landed
+      // entry is marked so the transcript renders it without the `> ` input
+      // gutter. Detected from the text itself, which covers BOTH delivery
+      // paths — direct injection (bgInjectRef) and a busy-queue replay (which
+      // carries the full wake text through handleSubmit → runChat).
+      const injected = isMonitorWakeText(text);
       // Concurrency guard (#9): the queue continuation and a user Enter can
       // both reach here across an await boundary; this is the single choke
       // point, so re-queue instead of running a second concurrent turn.
@@ -1298,9 +1324,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         // display was already recorded at handleSubmit entry — mark it so
         // the replay does not count the dispatch twice (#61).
         // EXCEPTION — a monitor wake queues its FULL text: the replay must
-        // hand the model the complete [task-notification] instruction (the
-        // one-line display carries no "read the output" directive), and the
-        // queue-drain staleness check matches on this form.
+        // hand the model the complete wake instruction (the one-line display
+        // carries no "read the output" directive), and the queue-drain
+        // staleness check matches on this form.
         const queuedForm = isMonitorWakeText(text) ? text : (display ?? text);
         applyQueue({
           type: 'enqueue',
@@ -1320,7 +1346,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       // Landed-echo form: the display text with its tokens expanded against
       // the same map — the landed record shows what was sent, while the busy
       // echo above stays compact (live-region tail budget).
-      const echoText = expandPasteTokens(display ?? text, pasteContents).text;
+      // An injected wake lands its ONE-LINE notice form, never the raw
+      // instruction: a busy-queue replay arrives here with no `display` (the
+      // queue stores the full text), so recover the notice line from it.
+      const echoText = injected
+        ? (display ?? monitorWakeDisplay(text) ?? text)
+        : expandPasteTokens(display ?? text, pasteContents).text;
       turnEchoRef.current = echoText;
       const modelText = pasteExpansion.text;
       setBusyBoth(true);
@@ -1331,7 +1362,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       abortRef.current = controller;
       // Set BEFORE the try (#5 follow-up): a pre-turn throw must land under
       // THIS turn's echo, not the previous turn's stale display ref.
-      turnDisplayRef.current = display ?? text;
+      // `input` keeps the SUBMITTED form (paste tokens intact) — up-arrow
+      // recall re-expands it against the session-lifetime content map (#63);
+      // `inputEcho` carries the expanded form separately. An injected wake
+      // stores its notice line in both.
+      turnDisplayRef.current = injected ? echoText : (display ?? text);
 
       let endedNaturally = false;
       let turnHiddenLines: string[] | undefined;
@@ -1370,8 +1405,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         // live-region setup) must still clear busy in the finally below.
         await autoCompactIfNeeded();
         // No host entry: the input echo lives in the live region and the whole
-        // turn lands in <Static> as one immutable entry when it ends.
-        beginTurnLive(display ?? text);
+        // turn lands in <Static> as one immutable entry when it ends. Pass the
+        // SUBMITTED form (turnDisplayRef, paste tokens intact) — NOT echoText:
+        // the live echo stays compact, and the landed entry's `input` keeps the
+        // token form up-arrow recall needs (#63).
+        beginTurnLive(turnDisplayRef.current, injected);
         // Fixed for the turn: the mode may be switched while the agent runs.
         const planMode = getPermissionMode() === 'plan';
 
@@ -1614,6 +1652,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           input: turnDisplayRef.current,
           inputEcho: turnEchoRef.current,
           hiddenLines: turnHiddenLines,
+          ...(injected ? { notice: true } : {}),
         });
         setBusyBoth(false);
         abortRef.current = undefined;
@@ -3229,7 +3268,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     }
 
     if (phase === 'idle' && key.upArrow) {
-      const inputs = chat.history.map(h => h.input);
+      // Only user-typed turns are recallable: an injected monitor wake is not
+      // something the human wrote, and up-arrow must never hand them its raw
+      // [系统通告] instruction as if they had.
+      const inputs = chat.history.filter(h => !h.notice).map(h => h.input);
       if (inputs.length === 0) return;
 
       if (historyIndex === -1) {
@@ -3248,7 +3290,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     if (phase === 'idle' && key.downArrow) {
       if (historyIndex === -1) return;
 
-      const inputs = chat.history.map(h => h.input);
+      const inputs = chat.history.filter(h => !h.notice).map(h => h.input);
       const newIndex = historyIndex + 1;
 
       if (newIndex >= inputs.length) {
@@ -3385,10 +3427,17 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             {entry.input && (
               <Box flexDirection="column">
                 <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
-                <Box>
-                  <Text color="green" bold>&gt; </Text>
-                  <Text color={BRAND_GREEN} bold>{truncateEchoDisplay(entry.inputEcho ?? entry.input)}</Text>
-                </Box>
+                {entry.notice ? (
+                  // An injected monitor wake, not something the user typed:
+                  // no `> ` gutter, dimmed, so the transcript never reads as
+                  // if the human had entered it.
+                  <Text color="gray" dimColor>{truncateEchoDisplay(entry.inputEcho ?? entry.input)}</Text>
+                ) : (
+                  <Box>
+                    <Text color="green" bold>&gt; </Text>
+                    <Text color={BRAND_GREEN} bold>{truncateEchoDisplay(entry.inputEcho ?? entry.input)}</Text>
+                  </Box>
+                )}
                 <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
               </Box>
             )}
@@ -3424,10 +3473,15 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       {busy && chat.turnInput && (
         <Box flexDirection="column">
           <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
-          <Box>
-            <Text color="green" bold>&gt; </Text>
-            <Text color={BRAND_GREEN} bold>{chat.turnInput}</Text>
-          </Box>
+          {chat.turnNotice ? (
+            // Injected wake running: dimmed, no `> ` gutter (see HistoryEntry.notice).
+            <Text color="gray" dimColor>{chat.turnInput}</Text>
+          ) : (
+            <Box>
+              <Text color="green" bold>&gt; </Text>
+              <Text color={BRAND_GREEN} bold>{chat.turnInput}</Text>
+            </Box>
+          )}
           <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
         </Box>
       )}

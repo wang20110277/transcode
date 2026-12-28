@@ -13,7 +13,7 @@ const textEvents: string[] = [];
 /** Captured generateTitle prompt: pins WHICH form the title model receives. */
 let titlePrompt = '';
 /** Captured monitor-wake stream input: the bg-monitor test asserts the
- * injected [task-notification] prompt actually reached the model. */
+ * injected [系统通告] wake prompt actually reached the model. */
 let bgWakeInput = '';
 /** BG-ECHO coverage: stays '' when the queued wake is correctly dropped
  * (register-then-wait consumed it in-turn); anything else means the echo
@@ -106,7 +106,7 @@ beforeAll(async () => {
           if (JSON.stringify(input).includes('BG-MON')) {
             bgMonCall += 1;
             const history = JSON.stringify(input);
-            if (history.includes('[task-notification]')) {
+            if (history.includes('[系统通告] 后台任务')) {
               bgWakeInput = history;
               const wakeChunks = [new AIMessageChunk({ content: '收到退出通知,我来看看结果。' })];
               return (async function* () {
@@ -139,7 +139,7 @@ beforeAll(async () => {
           if (JSON.stringify(input).includes('BG-ECHO')) {
             bgEchoCall += 1;
             const history = JSON.stringify(input);
-            if (history.includes('[task-notification]')) {
+            if (history.includes('[系统通告] 后台任务')) {
               bgEchoWakeInput = history;
               const echoChunks = [new AIMessageChunk({ content: '不该被唤醒:回声漏进来了。' })];
               return (async function* () {
@@ -799,7 +799,7 @@ describe('回合完成通知(notifications config)', () => {
     }
   }, 20_000);
 
-  test('监控接棒:后台任务退出注入合成提醒,唤醒轮的模型收到 [task-notification]', async () => {
+  test('监控接棒:后台任务退出注入合成提醒,唤醒轮的模型收到 [系统通告]', async () => {
     process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-bg-config.json';
     process.env.TRANSCODE_SESSIONS_DIR = '/tmp/transcode-repl-it-bg-sessions';
     process.env.TRANSCODE_STATS_DIR = '/tmp/transcode-repl-it-bg-stats';
@@ -825,9 +825,13 @@ describe('回合完成通知(notifications config)', () => {
       expect(frame).toContain('🔔 bg-1 已退出 (exit 0)');
       expect(frame).toContain('收到退出通知,我来看看结果。');
       // 注入文本真正抵达模型(脚本模型捕获的唤醒轮输入)
-      expect(bgWakeInput).toContain('[task-notification]');
+      expect(bgWakeInput).toContain('[系统通告]');
       expect(bgWakeInput).toContain('bash_output');
       expect(bgWakeInput).toContain('exit 0');
+      // 注入的唤醒不是用户输入:落地行不得带 `> ` 输入符,且是 dim 通告形。
+      const landed = frame.split('\n').find((l) => l.includes('🔔 bg-1 已退出'));
+      expect(landed).toBeDefined();
+      expect(landed!.trimStart().startsWith('> ')).toBe(false);
     } finally {
       bgWakeInput = '';
       instance.unmount();
