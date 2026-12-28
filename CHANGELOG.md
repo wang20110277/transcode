@@ -2,6 +2,14 @@
 
 从 0.18.0 起记录每个用户可见的变更,更早版本见 git log。遵循语义化版本;行为变化以 **变更** 标注。
 
+## [0.40.2] - 2026-12-28
+
+### 修复
+
+- **Kimi 会话一旦失败过就永久卡死(每轮 `400 the message at position N with role 'assistant' must not be empty`)**:Kimi/Moonshot 拒绝**无内容的 assistant 消息**,而 agent 循环在连接失败与空响应耗尽重试时都会往历史里写一条 `new AIMessage({ content: '' })`。这条消息**一旦落盘,之后每一轮都会重发它**,于是每一轮都拿到同一个 400——重试两轮后照样失败,会话在 Kimi 上彻底不能用(切到别的模型能继续,只是因为对方不挑;这也是它看上去像"偶发"的原因)。实测 `kimi-k3.1-pro`:空 content 的 assistant(`''` / `null` / `[]` / `[{text:''}]`,带 `name` 或 `refusal` 也一样)与空的 user / system 均 400;**带 tool_calls**、带 `reasoning_content`、纯空白字符串、空 tool 结果则合法——所以工具轮不受影响,只有失败轮的哨兵消息会踩雷。现改为失败轮**不再写空 assistant**(连接失败仅在确有半截文本时记录,空响应耗尽重试后什么都不写,结局由 `stopReason` 与 ⚠ 事件承载),并在出站请求边界新增 `dropContentlessMessagesInBody`,**剔除无内容消息以救已落盘的旧会话**(不必改写会话文件)。带 `tool_calls` / `reasoning_content` / `function_call` / `audio` 的一律保留,不会让 tool 结果变成孤儿;无空消息的请求逐字节透传;全部消息都空时不改写(不把 400 换成 `messages must not be empty`)。连续同角色消息两侧都合法(Moonshot 接受;Anthropic 文档写明会合并为单轮)。
+- **子代理报告可能取到上一轮的导语**:`dispatch_agent` 用"最后一条 AI 消息"当子代理报告,而失败轮不再留下哨兵消息后,这个位置会落到**更早一轮**的文本上——把"我先看看这个项目……"当成调查报告交回给主模型。现改为**只有 `end_turn` 才交付报告**,失败轮(连接失败 / 空响应 / 轮次上限 / 停滞)一律按"未产出报告"报错。
+- **`run` 在连接失败时的回复可能取到工具轮的导语**:同上原因,非交互 `run` 在 `stream_error` 时改用流式文本(半截输出 + ⚠ 警告)作为证据,不再从历史里回捞一条更早的 AI 消息充当回复。
+
 ## [0.40.1] - 2026-12-28
 
 ### 修复
