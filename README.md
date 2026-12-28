@@ -314,7 +314,7 @@ ACP 默认权限模式是 `auto`（与 REPL 一致）：变更类操作直接执
 | `grep` | 正则搜索：上下文行（`context`）、跨行匹配（`multiline`）、`.gitignore` 感知 | 否 |
 | `bash` | 用户 shell 执行；**cd 跨调用持久**、登录环境快照、进程组 kill、头尾截断；`run_in_background` 后台运行 | 是（只读命令免确认） |
 | `bash_output` | 读取后台任务输出（`task_id` 可选，`wait: true` 等待最多 5s；无 id 时列出全部任务） | 否 |
-| `monitor` | 后台任务监控：注册"退出时叫我"（`interval_seconds` 兜底轮询，默认 3 分钟；默认值可经 `monitor.intervalSeconds` 配置，见「后台任务监控」）；`wait: true` 阻塞至退出（上限 10 分钟），见「后台任务监控」 | 否 |
+| `monitor` | 后台任务监控：注册"退出时叫我"（`interval_seconds` 兜底轮询，默认 3 分钟；默认值可经 `monitor.intervalSeconds` 配置，见「后台任务监控」）；`wait: true` 阻塞至退出（上限 10 分钟）；`cancel: true` 撤注册——结果已另有来路时用，见「后台任务监控」 | 否 |
 | `todo_write` | 任务清单（`[x]/[~]/[ ]`），多步任务防漂移；清单由输入框上方的常驻面板实时展示，回执只报一行计数（见「渲染与交互」） | 否 |
 | `ask_model` | 单次问答式分派：把子问题发给某角色的模型，答案回入对话 | 否 |
 | `dispatch_agent` | 派发子 Agent：独立模型 + 工具白名单 + 自己的回合循环，只回传最终报告 | 是 |
@@ -328,6 +328,10 @@ ACP 默认权限模式是 `auto`（与 REPL 一致）：变更类操作直接执
 所有路径默认限制在任务 workspace（`cwd`）内；`..` 越界会被拒绝，除非显式设置 `TRANSCODE_ALLOW_OUTSIDE_CWD=1`。
 
 **后台任务监控**：`run_in_background` 起的后台任务退出时不再无人知晓——终端铃（`notifications.enabled` 门控，秒级退出的任务也响）报一声"完成/出错 + 退出码"；Agent 想接棒时调 `monitor(task_id)` 显式注册，任务退出后 REPL 注入一条合成提醒把 Agent 唤醒接续处理（正忙时排队，跑完当前轮自动接上；已切换会话后陈旧注入静默——不串话到新会话，但兜底铃仍报）。`interval_seconds` 只管兜底轮询（退出通常由 spawn 的 close 钩子瞬时检测，兜底轮询的默认间隔为 3 分钟，可用 `transcode config set monitor.intervalSeconds <秒>` 调整，1–3600）；`wait: true` 阻塞至退出（上限 10 分钟、可被取消），是 ACP 宿主下的 turn 内接棒形态——ACP 无自主开轮通道，空闲退出改发 `notice` 更新（宿主须在 initialize 声明 `clientCapabilities.session.notices`，未声明不发）。退出结局（退出码、时长、成败）一并记入会话统计，`transcode stats` 报告多一行"后台任务: N 个 · 失败 M% · 平均 X 分钟"——只有会话存活期观测到的退出才计数（后台任务可能比 CLI 进程活得久）。
+
+**`cancel: true` 撤注册**：结果已经另有来路（自己 `tail` 了日志、任务已被取代）时调 `monitor(task_id, cancel: true)`，退出时就不再唤醒——包括**已经排队**的那条（撤注册走消费语义，不只是清条目）。它不是单向门：对仍在跑的任务重新 `monitor(task_id)` 会重新挂上，唤醒照常。
+
+**唤醒不是用户输入**：注入的唤醒文本以 `[系统通告]` 打头（与 `/undo`、`/cd` 的系统通告同族），在转录里渲染为**不带 `> ` 输入符的 dim 通告行**，也不进 ↑/↓ 输入回溯——你看到的 `🔔 bg-N 已退出 (exit N)` 不会被读成自己敲的话。模型收到的仍是完整指令（含 `bash_output` 该怎么读），只是不再冒充用户消息。
 
 上表“是否需要授权”说的是默认行为；命中 allow 规则的调用免问，命中 deny 规则的直接拒绝，见「权限规则」。
 
