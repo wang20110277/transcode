@@ -2,6 +2,13 @@
 
 从 0.18.0 起记录每个用户可见的变更,更早版本见 git log。遵循语义化版本;行为变化以 **变更** 标注。
 
+## [0.40.1] - 2026-12-28
+
+### 修复
+
+- **Kimi 通道连通必败(`400 invalid temperature: only 1 is allowed for this model`)**:所有 OpenAI 兼容通道的客户端都硬编码 `temperature: 0`,而 Kimi 现役模型把采样参数全部钉死——官方参数参考写着 K3 系列 `temperature` 固定 `1.0`、`top_p` 固定 `0.95`、`n` 固定 `1`、两个 penalty 固定 `0`("传入其他值会报错,请勿显式传入";其 OpenAPI 的 chat 请求体里干脆不声明这几个字段)。于是第一个请求(`/models` 的连通性 ping)就被 400 顶回,界面提示"请重新输入 key"——**key 本身是好的**,用户只会反复换 key 而永远连不上。现改为在出站请求边界(与 GLM 1210 同一处 `toolCallArgsSafeFetch`)剔除这几个被钉死的参数,由厂商套用自己的固定默认值;判定依据是**目标端点为 Moonshot**(含国际站 `api.moonshot.ai`)或**模型名形如 `kimi-…`/`moonshot-…`**(转发网关的 host 说明不了什么)。其余网关逐字节透传,第三方主机上的开源权重 id(如 SiliconFlow 的 `moonshotai/Kimi-K2-Instruct`)照旧带 `temperature: 0`。
+- **kimi 通道精选模型列表全是退役 id**:`moonshot-v1-128k` / `moonshot-v1-8k` 均已下线,live `/models` 拉取失败时回退到这份列表只会继续 404。现默认模型与精选列表换成现役的 `kimi-k3.1-pro` / `kimi-k3.1-pro-highspeed` / `kimi-k3`(K2 系列 2026-12 底下线、新用户不可用,故不收)。
+
 ## [0.40.0] - 2026-12-28
 
 ### 变更
