@@ -40,6 +40,74 @@ export function serializeToolCallArgsInBody(body: string): string {
   return changed ? JSON.stringify(record) : body;
 }
 
+/**
+ * Kimi (Moonshot) pins the sampling parameters of every live model: the
+ * parameter reference lists `temperature` as 固定 1.0 (K2: 1.0 with thinking,
+ * 0.6 without), `top_p` 固定 0.95, `n` 固定 1 and both penalties 固定 0 —
+ * "传入其他值会报错，请勿显式传入". Every OpenAI-compatible client here is
+ * built with `temperature: 0`, so the very first request — the /models
+ * connectivity ping included — comes back as
+ * `400 invalid temperature: only 1 is allowed for this model`.
+ *
+ * Fix at the same request boundary: drop those keys from the outbound body
+ * when the endpoint is Moonshot's or the model is a Kimi one, and let the
+ * vendor apply its own pinned default. Requests to every other gateway keep
+ * their explicit temperature (byte-identical passthrough), and a body that
+ * carries none of the keys is returned untouched.
+ */
+const PINNED_SAMPLING_KEYS = [
+  'temperature',
+  'top_p',
+  'n',
+  'presence_penalty',
+  'frequency_penalty',
+] as const;
+
+function isMoonshotEndpoint(endpoint: string | URL | Request | undefined): boolean {
+  if (!endpoint) return false;
+  const raw = typeof endpoint === 'string' ? endpoint : endpoint instanceof URL ? endpoint.href : endpoint.url;
+  try {
+    return /(^|\.)moonshot\.(cn|ai)$/i.test(new URL(raw).hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function stripPinnedSamplingParamsInBody(
+  body: string,
+  endpoint?: string | URL | Request,
+): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return body;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return body;
+  const record = parsed as Record<string, unknown>;
+  // The model name catches Kimi ids relayed by a custom gateway, whose host
+  // says nothing about what answers the request. Only the platform's own id
+  // shape counts (kimi-… / moonshot-…): an HF-style open-weight id on a
+  // third-party host (SiliconFlow's moonshotai/Kimi-K2-Instruct) accepts
+  // temperature 0 like any other model and keeps it.
+  const model = typeof record.model === 'string' ? record.model : '';
+  if (!isMoonshotEndpoint(endpoint) && !/^(kimi|moonshot)-/i.test(model)) return body;
+
+  let changed = false;
+  for (const key of PINNED_SAMPLING_KEYS) {
+    if (key in record) {
+      delete record[key];
+      changed = true;
+    }
+  }
+  return changed ? JSON.stringify(record) : body;
+}
+
+/** Every outbound-body rewrite, in one place (see toolCallArgsSafeFetch). */
+export function applyRequestBodyFixes(body: string, endpoint?: string | URL | Request): string {
+  return stripPinnedSamplingParamsInBody(serializeToolCallArgsInBody(body), endpoint);
+}
+
 
 /**
  * Completion cap: default UNLIMITED. Thinking models count reasoning tokens
@@ -131,7 +199,7 @@ export async function toolCallArgsSafeFetch(
   input: string | URL | Request,
   init?: RequestInit,
 ): Promise<Response> {
-  const body = typeof init?.body === 'string' ? serializeToolCallArgsInBody(init.body) : init?.body;
+  const body = typeof init?.body === 'string' ? applyRequestBodyFixes(init.body, input) : init?.body;
   const res = await globalThis.fetch(input, body === init?.body ? init : { ...init, body });
   // SSE role 注入只对事件流生效;注入会改变字节长度,必须剔掉陈旧的
   // content-length,否则消费端可能按旧长度截断。其他响应类型原样返回。

@@ -4,6 +4,7 @@ import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import {
   ensureAssistantRoleInSSE,
   serializeToolCallArgsInBody,
+  stripPinnedSamplingParamsInBody,
   toolCallArgsSafeFetch,
 } from './openai-compat.js';
 
@@ -238,6 +239,132 @@ describe('出站 wire:assistant 历史 tool_calls arguments 字符串化', () =>
       const args = captured.messages[1].tool_calls[0].function.arguments;
       expect(typeof args).toBe('string'); // wire 断言,版本无关
       expect(JSON.parse(args)).toEqual({ pattern: 'src/**/*.ts' });
+    } finally {
+      await server.stop();
+    }
+  });
+});
+
+/** 2026-12-28 真实捕获:选 kimi 后 /models 连通测试报错(见 kimi 回归)。 */
+const KIMI_PINNED = {
+  model: 'kimi-k3.1-pro',
+  messages: [{ role: 'user', content: 'ping' }],
+  temperature: 0,
+  top_p: 1,
+  n: 1,
+  presence_penalty: 0,
+  frequency_penalty: 0,
+  stream: false,
+};
+
+describe('stripPinnedSamplingParamsInBody(Kimi 固定采样参数)', () => {
+  test('Moonshot 端点 → 固定参数全部剔除,其余字段不动', () => {
+    const fixed = JSON.parse(
+      stripPinnedSamplingParamsInBody(
+        JSON.stringify(KIMI_PINNED),
+        'https://api.moonshot.cn/v1/chat/completions',
+      ),
+    );
+    expect(fixed).toEqual({
+      model: 'kimi-k3.1-pro',
+      messages: [{ role: 'user', content: 'ping' }],
+      stream: false,
+    });
+  });
+
+  test('国际站 api.moonshot.ai 同样剔除;子域与大小写不误伤', () => {
+    for (const url of ['https://api.moonshot.ai/v1/chat/completions', 'https://API.MOONSHOT.CN/v1/chat/completions']) {
+      expect(JSON.parse(stripPinnedSamplingParamsInBody(JSON.stringify(KIMI_PINNED), url)).temperature).toBeUndefined();
+    }
+    // 相似但非 Moonshot 的主机不受影响
+    const lookalike = stripPinnedSamplingParamsInBody(
+      JSON.stringify({ model: 'gpt-4o', temperature: 0 }),
+      'https://api.moonshot.cn.evil.example/v1/chat/completions',
+    );
+    expect(JSON.parse(lookalike).temperature).toBe(0);
+  });
+
+  test('非 Moonshot 网关转发 kimi-… id → 按模型名剔除', () => {
+    const fixed = JSON.parse(
+      stripPinnedSamplingParamsInBody(JSON.stringify(KIMI_PINNED), 'https://relay.example.com/v1/chat/completions'),
+    );
+    expect(fixed.temperature).toBeUndefined();
+    expect(fixed.top_p).toBeUndefined();
+  });
+
+  test('第三方主机上的开源权重 id(moonshotai/Kimi-…)不受影响', () => {
+    const body = JSON.stringify({ model: 'moonshotai/Kimi-K2-Instruct', temperature: 0 });
+    expect(stripPinnedSamplingParamsInBody(body, 'https://api.siliconflow.cn/v1/chat/completions')).toBe(body);
+  });
+
+  test('其余网关逐字节透传;坏 JSON 与无固定参数的请求不动', () => {
+    const body = JSON.stringify({ model: 'gpt-4o', messages: [], temperature: 0 });
+    expect(stripPinnedSamplingParamsInBody(body, 'https://api.openai.com/v1/chat/completions')).toBe(body);
+    expect(stripPinnedSamplingParamsInBody('not json', 'https://api.moonshot.cn/v1/chat/completions')).toBe('not json');
+    const clean = JSON.stringify({ model: 'kimi-k3.1-pro', messages: [] });
+    expect(stripPinnedSamplingParamsInBody(clean, 'https://api.moonshot.cn/v1/chat/completions')).toBe(clean);
+  });
+});
+
+describe('kimi 出站 wire:固定采样参数不出站(400 invalid temperature 修复)', () => {
+  test('穿透真实 ChatOpenAI:服务端看到的请求体里没有 temperature', async () => {
+    let captured: any;
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        captured = await request.json();
+        return Response.json({
+          id: 'c1',
+          object: 'chat.completion',
+          model: 'kimi-k3.1-pro',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }],
+        });
+      },
+    });
+    try {
+      const model = new ChatOpenAI({
+        modelName: 'kimi-k3.1-pro',
+        apiKey: 'test-key',
+        temperature: 0, // buildChatModel 的固定构造参数
+        configuration: {
+          baseURL: `http://localhost:${server.port}/v1`,
+          fetch: toolCallArgsSafeFetch,
+        },
+      });
+      await model.invoke([new HumanMessage('ping')]);
+      expect(captured.model).toBe('kimi-k3.1-pro');
+      expect(captured.temperature).toBeUndefined();
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test('非 kimi 模型仍带 temperature: 0(合规网关零影响)', async () => {
+    let captured: any;
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        captured = await request.json();
+        return Response.json({
+          id: 'c1',
+          object: 'chat.completion',
+          model: 'gpt-4o',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }],
+        });
+      },
+    });
+    try {
+      const model = new ChatOpenAI({
+        modelName: 'gpt-4o',
+        apiKey: 'test-key',
+        temperature: 0,
+        configuration: {
+          baseURL: `http://localhost:${server.port}/v1`,
+          fetch: toolCallArgsSafeFetch,
+        },
+      });
+      await model.invoke([new HumanMessage('ping')]);
+      expect(captured.temperature).toBe(0);
     } finally {
       await server.stop();
     }

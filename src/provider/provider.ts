@@ -73,7 +73,9 @@ const MODEL_REGISTRY: Record<ModelId, ModelConfig> = {
   kimi: {
     name: 'Kimi',
     provider: 'openai',
-    model: 'moonshot-v1-128k',
+    // Current flagship. The old moonshot-v1-* ids are 已下线 (2026), and every
+    // live Kimi model pins its sampling params — see openai-compat.ts.
+    model: 'kimi-k3.1-pro',
     baseUrl: 'https://api.moonshot.cn/v1',
     envKey: 'KIMI_API_KEY',
   },
@@ -94,7 +96,8 @@ const VENDOR_MODELS: Partial<Record<ModelId, string[]>> = {
   glm: ['glm-5.3', 'glm-5.3-flash', 'glm-5.2', 'glm-5.1', 'glm-4.6', 'glm-4.5', 'glm-4.5-air'],
   glmc: ['glm-5.3', 'glm-5.3-flash', 'glm-5.2', 'glm-4.6', 'glm-4.5'],
   minimax: ['MiniMax-Text-01'],
-  kimi: ['moonshot-v1-128k', 'moonshot-v1-8k'],
+  // moonshot-v1-8k/128k 已下线;K2 系列 2026-12 底下线,新用户不可用。
+  kimi: ['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3'],
 };
 
 /** Registry id → spec prefix understood by resolveModel. */

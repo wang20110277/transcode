@@ -212,7 +212,7 @@ bun bin/transcode.ts acp
 `session/new` / `session/set_model` / `TRANSCODE_MODEL` 使用同一套解析：
 
 1. 注册表 id：`opus`、`gpt`、`deepseek`、`glm`、`minimax`、`kimi`
-2. `provider:model`：`openai:gpt-4o`、`anthropic:claude-sonnet-4-20250514`、`deepseek:deepseek-chat`、`kimi:moonshot-v1-128k` 等
+2. `provider:model`：`openai:gpt-4o`、`anthropic:claude-sonnet-4-20250514`、`deepseek:deepseek-chat`、`kimi:kimi-k3.1-pro` 等
 3. 裸模型名：按名字推断 provider（`claude*` / `deepseek*` / `glm*` / `kimi*` / `minimax*`），否则走 `TRANSCODE_DEFAULT_PROVIDER`（默认 `openai`）
 4. 空值：`TRANSCODE_MODEL` → `ANTHROPIC_DEFAULT_FABLE_MODEL_NAME` / `ANTHROPIC_DEFAULT_FABLE_MODEL` / `ANTHROPIC_MODEL`（当配置了 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_BASE_URL`）→ `opus`
 
