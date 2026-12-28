@@ -275,6 +275,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // Pinned todo panel: todos live on the tool session (a ref target), so a
   // counter bumped on every todo_write landing is what re-renders the panel.
   const [todoSeq, setTodoSeq] = useState(0);
+  // Round-tail efficiency line (Σ in … tokens · 耗时 … · 完成 …): rendered in
+  // the live region UNDER the todo panel (任务 above 效率统计), not baked into
+  // the static history — the latest round's usage stays visible above the
+  // input without scrolling. Cleared at the next turn start.
+  const [lastTokenLine, setLastTokenLine] = useState<string | null>(null);
   // Multiple keystrokes can be handled in one React batch before a
   // re-render; closures over `input` would see stale values (e.g. the
   // Enter after a fast paste would submit without the last characters).
@@ -702,6 +707,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       // record's LAST todo_write call is the list the session left off on.
       toolSessionRef.current.todos = seedTodosFromMessages(record.messages);
       setTodoSeq(s => s + 1);
+      // The resumed transcript re-derives its own state; the previous turn's
+      // efficiency line (if any) does not carry over to a fresh resume.
+      setLastTokenLine(null);
       // A fresh session carries no bg-exit handler — re-install (the old
       // session's stale timers self-drop via the currentSession guard).
       installBgExitHandler();
@@ -1413,6 +1421,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           toolSessionRef.current.todos = [];
           setTodoSeq(s => s + 1);
         }
+        // A new turn supersedes the previous round's efficiency line — it
+        // stays only until the next submit, mirroring the todo panel's
+        // turn-start clear.
+        setLastTokenLine(null);
         const result = await runAgentLoop({
           model: provider?.model,
           modelSpec: ctx.modelId,
@@ -1529,7 +1541,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           turnEndedAt,
           streamMs,
         );
-        if (line) streamAppend(`\n${line}`);
+        // Efficiency line lives in the live region under the todo panel, not
+        // in the static history (任务 above 效率统计): set it as state here.
+        setLastTokenLine(line || null);
         const conversation = conversationRef.current;
         const persist = () =>
           saveSession(
@@ -1898,6 +1912,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     // Fresh session carries no todos: bump so the panel memo drops the old
     // conversation's list instead of rendering a stale view (review I-1).
     setTodoSeq(s => s + 1);
+    // The previous round's efficiency line is gone with the conversation too.
+    setLastTokenLine(null);
     // Fresh session: re-install the bg-exit handler (stale old-session
     // timers self-drop via the currentSession guard).
     installBgExitHandler();
@@ -2423,6 +2439,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           generation: prev.generation + 1,
           history: bannerEntry ? [bannerEntry] : [],
         }));
+        // The screen cleared, so the round-tail line goes with the scrolled
+        // transcript (it is re-set at the next turn's end anyway).
+        setLastTokenLine(null);
       } else if (result.output) {
         addHistory({ input: trimmed, output: result.output });
       }
@@ -3680,6 +3699,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
                 </Text>
               ))}
             </Box>
+          )}
+          {lastTokenLine && (
+            <Text color="gray" dimColor>{lastTokenLine}</Text>
           )}
           <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
           <Box>
