@@ -3785,7 +3785,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             </Box>
           )}
           {lastTokenLine && (
-            <Text color="gray" dimColor>{lastTokenLine}</Text>
+            // Same 2-column indent as the todo panel above and the landed
+            // history copy below — a bare Text here sits flush-left and the
+            // line visibly jumps left vs. its landed sibling (0.41.0 follow-up).
+            <Box marginLeft={2}>
+              <Text color="gray" dimColor>{lastTokenLine}</Text>
+            </Box>
           )}
           <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
           <Box>
