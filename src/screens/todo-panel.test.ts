@@ -50,6 +50,40 @@ describe('todoPanelView', () => {
     expect(view.activeLine).toBe(1);
   });
 
+  test('其余项全完成时不报 ○0(避免读成「0 项剩余」)', () => {
+    const todos: TodoItem[] = [
+      { content: 's1', status: 'completed' },
+      { content: 's2', status: 'completed' },
+      { content: 's3', status: 'completed' },
+      { content: 's4', status: 'completed' },
+      { content: 's5-干活', status: 'in_progress' },
+    ];
+    const view = todoPanelView(todos, 80)!;
+    expect(view.lines).toEqual([
+      '▸ 任务 4/5 完成',
+      '[~] 5. s5-干活',
+      '… 其余 4 项已完成',
+    ]);
+    expect(view.activeLine).toBe(1);
+  });
+
+  test('无进行中项、焦点为待办且其余全完成时同样不报 ○0', () => {
+    const todos: TodoItem[] = [
+      { content: 's1', status: 'completed' },
+      { content: 's2', status: 'completed' },
+      { content: 's3', status: 'completed' },
+      { content: 's4', status: 'completed' },
+      { content: 's5-下一步', status: 'pending' },
+    ];
+    const view = todoPanelView(todos, 80)!;
+    expect(view.lines).toEqual([
+      '▸ 任务 4/5 完成',
+      '[ ] 5. s5-下一步',
+      '… 其余 4 项已完成',
+    ]);
+    expect(view.activeLine).toBeUndefined();
+  });
+
   test('clips long content to columns', () => {
     const todos: TodoItem[] = [
       { content: '很'.repeat(200), status: 'in_progress' },

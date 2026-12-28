@@ -67,11 +67,14 @@ export function todoPanelView(todos: TodoItem[], columns: number): TodoPanelView
       : todos.findIndex((item) => item.status !== 'completed');
   const focus = todos[focusIndex];
   const rest = todos.length - 1;
-  const lines = [
-    header,
-    itemLine(focus, focusIndex),
-    `… 其余 ${rest} 项(✓${done} ○${rest - done})`,
-  ];
+  const pending = rest - done;
+  // 其余项全完成、只剩当前步(进行中/待办)时,`○0` 会读成「0 项剩余」
+  // 与上方的 `[~]`/`[ ]` 自相矛盾——此时改述为「其余 N 项已完成」,不再报 ○0。
+  const countLine =
+    pending > 0
+      ? `… 其余 ${rest} 项(✓${done} ○${pending})`
+      : `… 其余 ${rest} 项已完成`;
+  const lines = [header, itemLine(focus, focusIndex), countLine];
   return {
     lines,
     activeLine: focus.status === 'in_progress' ? 1 : undefined,
