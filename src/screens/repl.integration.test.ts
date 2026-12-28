@@ -586,6 +586,54 @@ describe('generating 心跳(REPL.tsx:2849)', () => {
       delete process.env.TRANSCODE_CONFIG_PATH;
     }
   }, 20_000);
+
+  test('上一轮统计行在下一轮开始时落进滚动历史(0.41.0)', async () => {
+    process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-tokenline-config.json';
+    const { writeFileSync, rmSync } = await import('node:fs');
+    writeFileSync('/tmp/transcode-repl-it-tokenline-config.json', '{}');
+    const { default: REPL } = await import('./REPL.js');
+    const instance = render(
+      React.createElement(REPL, {
+        ctx: { modelId: 'stub', setModelId: () => {} },
+        banner: { logo: 'LOGO', model: 'stub', dir: '/tmp' },
+      }),
+    );
+    const waitFrame = async (needle: string): Promise<string> => {
+      const deadline = Date.now() + 8000;
+      let frame = instance.lastFrame() ?? '';
+      while (Date.now() < deadline && !frame.includes(needle)) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        frame = instance.lastFrame() ?? '';
+      }
+      return frame;
+    };
+    try {
+      // 第一轮:存根模型无 usage_metadata → 诚实缺数的 Σ ? 行,轮末进活动区
+      pressEnter(instance, '帮我看下框架');
+      const first = await waitFrame('Vite + React,是一个示例应用。');
+      expect(first).toMatch(/Σ \? tokens · 耗时 \d+(s|m \d+s) · 完成 \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
+      // 第二轮:开始时第一轮的统计行落进静态历史;轮末新统计行进活动区。
+      // 两轮的存根回复文本相同,不能拿文本当第二轮信号——轮询到 Σ 行出现
+      // 两次(历史一份 + 活动区一份)即第二轮已结束且第一轮的行已落地。
+      pressEnter(instance, '继续');
+      const deadline = Date.now() + 8000;
+      let second = instance.lastFrame() ?? '';
+      while (
+        Date.now() < deadline &&
+        occurrences(second, 'Σ ? tokens') < 2
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        second = instance.lastFrame() ?? '';
+      }
+      expect(occurrences(second, 'Σ ? tokens')).toBe(2);
+      // 落地那份带耗时与完成时刻,格式与活动区一致
+      expect(second).toMatch(/Σ \? tokens · 耗时 \d+(s|m \d+s) · 完成 \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
+    } finally {
+      instance.unmount();
+      rmSync('/tmp/transcode-repl-it-tokenline-config.json', { force: true });
+      delete process.env.TRANSCODE_CONFIG_PATH;
+    }
+  }, 20_000);
 });
 
 describe('回合完成通知(notifications config)', () => {

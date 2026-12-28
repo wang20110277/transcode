@@ -175,6 +175,14 @@ interface HistoryEntry {
    * up-arrow input recall.
    */
   notice?: boolean;
+  /**
+   * Round-tail efficiency line (Σ in … tokens · … tok/s · 耗时 … · 完成 …)
+   * of the PREVIOUS round, landed into the static history when the next turn
+   * starts (0.41.0): the live-region copy stays pinned above the input, so
+   * the transcript keeps every round's usage without ever showing two copies.
+   * Rendered dimmed with no input gutter; absent on entries without one.
+   */
+  tokenLine?: string;
 }
 
 /** Key-input phases echo asterisks, never the typed secret (#4). */
@@ -285,8 +293,15 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // Round-tail efficiency line (Σ in … tokens · 耗时 … · 完成 …): rendered in
   // the live region UNDER the todo panel (任务 above 效率统计), not baked into
   // the static history — the latest round's usage stays visible above the
-  // input without scrolling. Cleared at the next turn start.
+  // input without scrolling. When the NEXT turn starts, the ref-mirrored line
+  // lands into the static history (dimmed, no gutter) instead of being
+  // dropped — the transcript keeps every round's usage (0.41.0).
   const [lastTokenLine, setLastTokenLine] = useState<string | null>(null);
+  const lastTokenLineRef = useRef<string | null>(null);
+  const setTokenLine = useCallback((line: string | null) => {
+    lastTokenLineRef.current = line;
+    setLastTokenLine(line);
+  }, []);
   // Multiple keystrokes can be handled in one React batch before a
   // re-render; closures over `input` would see stale values (e.g. the
   // Enter after a fast paste would submit without the last characters).
@@ -720,7 +735,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       setTodoSeq(s => s + 1);
       // The resumed transcript re-derives its own state; the previous turn's
       // efficiency line (if any) does not carry over to a fresh resume.
-      setLastTokenLine(null);
+      setTokenLine(null);
       // A fresh session carries no bg-exit handler — re-install (the old
       // session's stale timers self-drop via the currentSession guard).
       installBgExitHandler();
@@ -1459,10 +1474,15 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           toolSessionRef.current.todos = [];
           setTodoSeq(s => s + 1);
         }
-        // A new turn supersedes the previous round's efficiency line — it
-        // stays only until the next submit, mirroring the todo panel's
-        // turn-start clear.
-        setLastTokenLine(null);
+        // A new turn supersedes the previous round's efficiency line in the
+        // live region — but the line lands into the static history first
+        // (dimmed, no gutter) so the transcript keeps every round's usage
+        // (0.41.0). Empty line (no usage events) lands nothing.
+        const prevTokenLine = lastTokenLineRef.current;
+        if (prevTokenLine) {
+          addHistory({ input: '', output: '', tokenLine: prevTokenLine });
+        }
+        setTokenLine(null);
         const result = await runAgentLoop({
           model: provider?.model,
           modelSpec: ctx.modelId,
@@ -1581,7 +1601,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         );
         // Efficiency line lives in the live region under the todo panel, not
         // in the static history (任务 above 效率统计): set it as state here.
-        setLastTokenLine(line || null);
+        // The ref mirror lets the NEXT turn's start land it into history.
+        setTokenLine(line || null);
         const conversation = conversationRef.current;
         const persist = () =>
           saveSession(
@@ -1952,7 +1973,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     // conversation's list instead of rendering a stale view (review I-1).
     setTodoSeq(s => s + 1);
     // The previous round's efficiency line is gone with the conversation too.
-    setLastTokenLine(null);
+    setTokenLine(null);
     // Fresh session: re-install the bg-exit handler (stale old-session
     // timers self-drop via the currentSession guard).
     installBgExitHandler();
@@ -2480,7 +2501,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         }));
         // The screen cleared, so the round-tail line goes with the scrolled
         // transcript (it is re-set at the next turn's end anyway).
-        setLastTokenLine(null);
+        setTokenLine(null);
       } else if (result.output) {
         addHistory({ input: trimmed, output: result.output });
       }
@@ -3270,8 +3291,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     if (phase === 'idle' && key.upArrow) {
       // Only user-typed turns are recallable: an injected monitor wake is not
       // something the human wrote, and up-arrow must never hand them its raw
-      // [系统通告] instruction as if they had.
-      const inputs = chat.history.filter(h => !h.notice).map(h => h.input);
+      // [系统通告] instruction as if they had. Landed token-line carriers
+      // (input: '') are bookkeeping, not input — excluded the same way.
+      const inputs = chat.history.filter(h => !h.notice && !h.tokenLine).map(h => h.input);
       if (inputs.length === 0) return;
 
       if (historyIndex === -1) {
@@ -3439,6 +3461,14 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
                   </Box>
                 )}
                 <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
+              </Box>
+            )}
+            {entry.tokenLine && (
+              // A previous round's efficiency line landed at the next turn's
+              // start (0.41.0): dimmed, no `> ` gutter — it is bookkeeping,
+              // not something the user typed.
+              <Box marginLeft={2}>
+                <Text color="gray" dimColor>{entry.tokenLine}</Text>
               </Box>
             )}
             {entry.output && (
