@@ -112,7 +112,14 @@ export async function executeRun(options: {
     },
   });
   const events = result.events;
-  const reply = replyText(result.messages) || streamedText;
+  // A stream_error round records no final assistant message (a contentless one
+  // would be refused by gateways on every later turn), so "the last AI
+  // message" can be an earlier tool round's preamble. The streamed text —
+  // partial output plus the ⚠ warning — is the honest evidence there.
+  const reply =
+    result.stopReason === 'stream_error'
+      ? streamedText || replyText(result.messages)
+      : replyText(result.messages) || streamedText;
   const outcome = deriveRunOutcome({ stopReason: result.stopReason, reply, events, mode });
   const sessionId = newSessionId();
   const record = buildSessionRecord({

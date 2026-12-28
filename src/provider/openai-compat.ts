@@ -10,6 +10,95 @@
  * spec-compliant gateways (string arguments pass through untouched).
  */
 
+/**
+ * Contentless messages must never reach a gateway. Moonshot (Kimi) answers
+ * `400 Invalid request: the message at position N with role 'assistant' must
+ * not be empty` when an assistant message has no content and no tool calls
+ * (probed 2026-12-28 against api.moonshot.cn, kimi-k3.1-pro):
+ *
+ *   rejected  assistant content '' / null / [] / [{text:''}] with no tool calls
+ *              (also with a `name` or a `refusal` — neither makes it legal)
+ *   rejected  the same shapes for user and system messages
+ *   accepted  empty assistant content WITH tool_calls, with reasoning_content,
+ *              or a whitespace-only string; an empty tool result
+ *
+ * The agent loop used to record a failed round as `new AIMessage({ content: '' })`,
+ * which poisoned the persisted history: every later turn re-sent it and got
+ * the same 400, so the session could never be resumed on Kimi. The loop no
+ * longer writes such messages (agent/loop.ts); this rewrite heals the sessions
+ * already on disk.
+ *
+ * Dropping is information-preserving — a message with neither content nor tool
+ * calls says nothing — and cannot orphan a tool result: an assistant message
+ * carrying tool_calls is always kept and tool messages are never touched.
+ * Consecutive same-role messages are legal on both paths (Moonshot accepts
+ * them; Anthropic's Messages API documents that "consecutive user or
+ * assistant turns in your request will be combined into a single turn").
+ * Bodies with no contentless message are returned byte-identical.
+ */
+type WireMessage = {
+  role?: unknown;
+  content?: unknown;
+  tool_calls?: unknown;
+  function_call?: unknown;
+  reasoning_content?: unknown;
+  audio?: unknown;
+};
+
+function hasOnlyEmptyTextBlocks(content: unknown[]): boolean {
+  return content.every((block) => {
+    if (!block || typeof block !== 'object') return false;
+    const part = block as { type?: unknown; text?: unknown };
+    return part.type === 'text' && (part.text === '' || part.text === undefined);
+  });
+}
+
+/** True when a wire message carries neither content nor anything that makes it meaningful. */
+export function isContentlessMessage(message: unknown): boolean {
+  if (!message || typeof message !== 'object') return false;
+  const wire = message as WireMessage;
+  // Tool results are legal when empty (probed) — never dropped.
+  if (wire.role !== 'assistant' && wire.role !== 'user' && wire.role !== 'system') return false;
+  const content = wire.content;
+  const empty =
+    content === null ||
+    content === undefined ||
+    content === '' ||
+    (Array.isArray(content) && hasOnlyEmptyTextBlocks(content));
+  if (!empty) return false;
+  if (wire.role === 'assistant') {
+    // A tool-call round is meaningful without text, and dropping it would
+    // orphan the tool results that follow it.
+    if (Array.isArray(wire.tool_calls) && wire.tool_calls.length > 0) return false;
+    if (wire.function_call != null) return false;
+    if (typeof wire.reasoning_content === 'string' && wire.reasoning_content !== '') return false;
+    // An audio replay turn carries its payload outside `content`.
+    if (wire.audio != null) return false;
+  }
+  return true;
+}
+
+export function dropContentlessMessagesInBody(body: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return body;
+  }
+  if (!parsed || typeof parsed !== 'object') return body;
+  const record = parsed as { messages?: unknown[] };
+  if (!Array.isArray(record.messages)) return body;
+
+  const kept = record.messages.filter((message) => !isContentlessMessage(message));
+  if (kept.length === record.messages.length) return body;
+  // Never hand a gateway an empty message list ("messages must not be empty"):
+  // a request whose every message is contentless is doomed either way, and
+  // rewriting it would only swap one vendor error for another.
+  if (kept.length === 0) return body;
+  record.messages = kept;
+  return JSON.stringify(record);
+}
+
 export function serializeToolCallArgsInBody(body: string): string {
   let parsed: unknown;
   try {
@@ -105,7 +194,9 @@ export function stripPinnedSamplingParamsInBody(
 
 /** Every outbound-body rewrite, in one place (see toolCallArgsSafeFetch). */
 export function applyRequestBodyFixes(body: string, endpoint?: string | URL | Request): string {
-  return stripPinnedSamplingParamsInBody(serializeToolCallArgsInBody(body), endpoint);
+  return dropContentlessMessagesInBody(
+    stripPinnedSamplingParamsInBody(serializeToolCallArgsInBody(body), endpoint),
+  );
 }
 
 

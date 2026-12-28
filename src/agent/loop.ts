@@ -601,7 +601,12 @@ async function runAgentLoopInner(
             type: 'text',
             text: `\n⚠ 模型连接失败(已重试 ${STREAM_ERROR_RETRIES} 轮):${error instanceof Error ? error.message : String(error)}`,
           });
-          messages.push(new AIMessage({ content: text, tool_calls: [] }));
+          // Only text that actually streamed may enter the history. A
+          // contentless assistant message is rejected by gateways (Moonshot:
+          // 400 "the message at position N with role 'assistant' must not be
+          // empty") and, once persisted, breaks EVERY later turn of the
+          // session — the round failed, so it must leave no trace.
+          if (text.trim()) messages.push(new AIMessage({ content: text }));
           return { stopReason: 'stream_error', messages };
         }
         await options.onEvent({
@@ -628,15 +633,17 @@ async function runAgentLoopInner(
         });
         continue; // re-request the same messages; push nothing
       }
+      // Nothing was produced, so nothing is recorded: an empty assistant
+      // message says nothing to the model and is refused by gateways
+      // (see the stream_error path above). The turn's stop reason and the
+      // ⚠ event carry the outcome instead.
       if (sawToolRound) {
         await options.onEvent({
           type: 'text',
           text: `\n⚠ 模型连续 ${EMPTY_RESPONSE_RETRIES + 1} 次返回空响应(重试后仍为空)——请重发本轮或换个问法。`,
         });
-        messages.push(new AIMessage({ content: '', tool_calls: [] }));
         return { stopReason: 'stream_error', messages };
       }
-      messages.push(new AIMessage({ content: '', tool_calls: [] }));
       return { stopReason: 'end_turn', messages };
     }
 

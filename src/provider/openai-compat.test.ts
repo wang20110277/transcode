@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { ChatOpenAI } from '@langchain/openai';
-import { AIMessage, HumanMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import {
+  dropContentlessMessagesInBody,
   ensureAssistantRoleInSSE,
   serializeToolCallArgsInBody,
   stripPinnedSamplingParamsInBody,
@@ -365,6 +366,192 @@ describe('kimi 出站 wire:固定采样参数不出站(400 invalid temperature �
       });
       await model.invoke([new HumanMessage('ping')]);
       expect(captured.temperature).toBe(0);
+    } finally {
+      await server.stop();
+    }
+  });
+});
+
+/**
+ * 2026-12-28 真实捕获:切到 kimi 后每轮必 400 `the message at position N with
+ * role 'assistant' must not be empty` —— 历史里存着失败轮留下的空 assistant。
+ * 下列形状均对 api.moonshot.cn / kimi-k3.1-pro 实测过。
+ */
+describe('dropContentlessMessagesInBody(Moonshot 400 空 assistant 修复)', () => {
+  const poisoned = {
+    model: 'kimi-k3.1-pro',
+    messages: [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: '继续' },
+      { role: 'assistant', content: '' },
+      { role: 'user', content: '继续' },
+      { role: 'assistant', content: '' },
+    ],
+  };
+
+  test('空 assistant 被剔除;其余消息与字段不动', () => {
+    const fixed = JSON.parse(dropContentlessMessagesInBody(JSON.stringify(poisoned)));
+    expect(fixed.model).toBe('kimi-k3.1-pro');
+    expect(fixed.messages).toEqual([
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: '继续' },
+      { role: 'user', content: '继续' },
+    ]);
+  });
+
+  test('null / [] / [{text:""}] / 缺 content 的 assistant 同样剔除(实测均 400)', () => {
+    for (const content of [null, [], [{ type: 'text', text: '' }]]) {
+      const body = JSON.stringify({
+        messages: [
+          { role: 'user', content: 'a' },
+          { role: 'assistant', content },
+          { role: 'user', content: 'b' },
+        ],
+      });
+      expect(JSON.parse(dropContentlessMessagesInBody(body)).messages).toEqual([
+        { role: 'user', content: 'a' },
+        { role: 'user', content: 'b' },
+      ]);
+    }
+    const missing = JSON.stringify({
+      messages: [{ role: 'user', content: 'a' }, { role: 'assistant' }, { role: 'user', content: 'b' }],
+    });
+    expect(JSON.parse(dropContentlessMessagesInBody(missing)).messages).toHaveLength(2);
+  });
+
+  test('空 user / 空 system 同样剔除(实测同样 400)', () => {
+    const body = JSON.stringify({
+      messages: [
+        { role: 'system', content: '' },
+        { role: 'user', content: '' },
+        { role: 'user', content: 'real' },
+      ],
+    });
+    expect(JSON.parse(dropContentlessMessagesInBody(body)).messages).toEqual([
+      { role: 'user', content: 'real' },
+    ]);
+  });
+
+  test('带 tool_calls / reasoning_content / function_call / audio 的空 assistant 保留', () => {
+    // 剔除任何一条都会让紧随其后的 tool 结果变成孤儿。
+    const call = { id: 'c1', type: 'function', function: { name: 'glob', arguments: '{}' } };
+    const body = JSON.stringify({
+      messages: [
+        { role: 'user', content: 'a' },
+        { role: 'assistant', content: '', tool_calls: [call] },
+        { role: 'tool', tool_call_id: 'c1', content: '' },
+        { role: 'assistant', content: '', reasoning_content: 'think' },
+        { role: 'assistant', content: '', function_call: { name: 'f', arguments: '{}' } },
+        { role: 'assistant', content: '', audio: { id: 'a1' } },
+      ],
+    });
+    expect(dropContentlessMessagesInBody(body)).toBe(body);
+  });
+
+  test('空 tool 结果与空白字符串 content 不动(实测合法)', () => {
+    const call = { id: 'c1', type: 'function', function: { name: 'glob', arguments: '{}' } };
+    const body = JSON.stringify({
+      messages: [
+        { role: 'user', content: 'a' },
+        { role: 'assistant', content: '', tool_calls: [call] },
+        { role: 'tool', tool_call_id: 'c1', content: '' },
+        { role: 'assistant', content: ' ' },
+      ],
+    });
+    expect(dropContentlessMessagesInBody(body)).toBe(body);
+  });
+
+  test('合规请求逐字节透传;坏 JSON 与无 messages 原样返回', () => {
+    const body = JSON.stringify({
+      model: 'gpt-4o',
+      messages: [
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: 'hello' },
+      ],
+      temperature: 0,
+    });
+    expect(dropContentlessMessagesInBody(body)).toBe(body);
+    expect(dropContentlessMessagesInBody('not json')).toBe('not json');
+    expect(dropContentlessMessagesInBody(JSON.stringify({ model: 'm' }))).toBe(JSON.stringify({ model: 'm' }));
+  });
+
+  test('全部消息都空 → 原样返回(不把 400 换成 messages must not be empty)', () => {
+    const body = JSON.stringify({ messages: [{ role: 'assistant', content: '' }] });
+    expect(dropContentlessMessagesInBody(body)).toBe(body);
+  });
+});
+
+describe('kimi 出站 wire:空 assistant 历史不出站(400 must not be empty 修复)', () => {
+  test('穿透真实 ChatOpenAI:服务端看到的请求体里没有空 assistant', async () => {
+    let captured: any;
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        captured = await request.json();
+        return Response.json({
+          id: 'c1',
+          object: 'chat.completion',
+          model: 'kimi-k3.1-pro',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }],
+        });
+      },
+    });
+    try {
+      const model = new ChatOpenAI({
+        modelName: 'kimi-k3.1-pro',
+        apiKey: 'test-key',
+        temperature: 0,
+        configuration: {
+          baseURL: `http://localhost:${server.port}/v1`,
+          fetch: toolCallArgsSafeFetch,
+        },
+      });
+      await model.invoke([
+        new HumanMessage('继续'),
+        new AIMessage({ content: '' }),
+        new HumanMessage('继续'),
+        new AIMessage({ content: '' }),
+        new HumanMessage('继续'),
+      ]);
+      expect(captured.messages.map((m: { role: string }) => m.role)).toEqual(['user', 'user', 'user']);
+      expect(captured.temperature).toBeUndefined(); // 与既有 kimi 修复叠加,互不干扰
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test('带 tool_calls 的空 assistant 仍出站(工具轮不被误删)', async () => {
+    let captured: any;
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        captured = await request.json();
+        return Response.json({
+          id: 'c1',
+          object: 'chat.completion',
+          model: 'kimi-k3.1-pro',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }],
+        });
+      },
+    });
+    try {
+      const model = new ChatOpenAI({
+        modelName: 'kimi-k3.1-pro',
+        apiKey: 'test-key',
+        temperature: 0,
+        configuration: {
+          baseURL: `http://localhost:${server.port}/v1`,
+          fetch: toolCallArgsSafeFetch,
+        },
+      });
+      await model.invoke([
+        new HumanMessage('list files'),
+        new AIMessage({ content: '', tool_calls: [{ id: 'c1', name: 'glob', args: { pattern: '**/*' } }] }),
+        new ToolMessage({ content: 'file-a', tool_call_id: 'c1', name: 'glob' }),
+      ]);
+      expect(captured.messages).toHaveLength(3);
+      expect(captured.messages[1].tool_calls).toHaveLength(1);
+      expect(typeof captured.messages[1].tool_calls[0].function.arguments).toBe('string');
     } finally {
       await server.stop();
     }

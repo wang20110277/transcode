@@ -230,7 +230,14 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
       // roundEnd (pushed by the runAgentLoop shell) already covers this turn.
       ctx.collectEvents?.(result.events?.filter((event) => event.type !== 'roundEnd') ?? []);
 
-      const lastAi = [...result.messages].reverse().find((message) => message.getType() === 'ai');
+      // Only a FINISHED round delivers a report. A round that failed (stream
+      // error, repeated empty response, turn cap, stall) records nothing for
+      // its last attempt, so "the last AI message" would be an EARLIER round's
+      // text — passing a preamble off as the sub-agent's findings.
+      const lastAi =
+        result.stopReason === 'end_turn'
+          ? [...result.messages].reverse().find((message) => message.getType() === 'ai')
+          : undefined;
       const content = lastAi?.content;
       const report =
         typeof content === 'string'

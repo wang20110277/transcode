@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AIMessage, AIMessageChunk, HumanMessage } from '@langchain/core/messages';
+import type { BaseMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { AgentEvent } from './loop.js';
 import { compactMessages, runAgentLoop } from './loop.js';
@@ -845,6 +846,128 @@ describe('empty-response recovery', () => {
     });
     expect(result.stopReason).toBe('end_turn');
     expect(events.some((e) => e.type === 'text')).toBe(false);
+  });
+});
+
+/**
+ * Moonshot/Kimi 400 `the message at position N with role 'assistant' must not
+ * be empty` — a contentless assistant message in the history breaks EVERY
+ * later turn once persisted (2026-12-28, kimi-k3.1-pro). No failure path may
+ * write one.
+ */
+describe('失败轮不留空 assistant 消息', () => {
+  const contentlessAi = (messages: BaseMessage[]) =>
+    messages.filter(
+      (message) =>
+        message.getType() === 'ai' &&
+        textFromContentOf(message.content) === '' &&
+        !(message as AIMessage).tool_calls?.length,
+    );
+
+  function textFromContentOf(content: unknown): string {
+    if (typeof content === 'string') return content;
+    if (!Array.isArray(content)) return '';
+    return content
+      .map((block) =>
+        block && typeof block === 'object' && typeof (block as { text?: unknown }).text === 'string'
+          ? (block as { text: string }).text
+          : '',
+      )
+      .join('');
+  }
+
+  test('空响应重试耗尽 → stream_error,历史里没有空 assistant', async () => {
+    const result = await runAgentLoop({
+      model: scriptedModel([{ tool: 'fake', args: '{"a":1}' }, { text: '' }, { text: '' }, { text: '' }]),
+      cwd: '/tmp',
+      messages: [],
+      systemPrompt: 'test',
+      tools: [fakeTool],
+      onEvent: () => {},
+    });
+    expect(result.stopReason).toBe('stream_error');
+    expect(contentlessAi(result.messages)).toHaveLength(0);
+  });
+
+  test('首轮就空 → end_turn,历史里没有空 assistant', async () => {
+    const result = await runAgentLoop({
+      model: scriptedModel([{ text: '' }]),
+      cwd: '/tmp',
+      messages: [],
+      systemPrompt: 'test',
+      tools: [fakeTool],
+      onEvent: () => {},
+    });
+    expect(result.stopReason).toBe('end_turn');
+    expect(contentlessAi(result.messages)).toHaveLength(0);
+  });
+
+  test('连接失败(无半截文本)→ stream_error,历史里没有空 assistant', async () => {
+    const dead = {
+      bindTools: () => ({
+        async stream() {
+          throw new Error('400 Invalid request: the message at position 3 with role \'assistant\' must not be empty');
+        },
+      }),
+    };
+    const result = await runAgentLoop({
+      model: dead as never,
+      cwd: '/tmp',
+      messages: [],
+      systemPrompt: 'test',
+      tools: [fakeTool],
+      onEvent: () => {},
+    });
+    expect(result.stopReason).toBe('stream_error');
+    expect(contentlessAi(result.messages)).toHaveLength(0);
+  });
+
+  test('连接失败但已有半截文本 → 半截保留(非空),不产生空 assistant', async () => {
+    const flaky = {
+      bindTools: () => ({
+        async stream() {
+          return (async function* () {
+            yield new AIMessageChunk({ content: '半截' });
+            throw new Error('connection reset');
+          })();
+        },
+      }),
+    };
+    const result = await runAgentLoop({
+      model: flaky as never,
+      cwd: '/tmp',
+      messages: [],
+      systemPrompt: 'test',
+      tools: [fakeTool],
+      onEvent: () => {},
+    });
+    expect(result.stopReason).toBe('stream_error');
+    expect(contentlessAi(result.messages)).toHaveLength(0);
+    const ai = result.messages.filter((m) => m.getType() === 'ai');
+    expect(ai).toHaveLength(1);
+    expect(textFromContentOf(ai[0]!.content)).toBe('半截');
+  });
+
+  test('失败轮之后再发一轮:请求里不存在空 assistant(Kimi 会话可继续)', async () => {
+    // 第一轮失败 → 第二轮重新提交:历史必须能直接出站。
+    const first = await runAgentLoop({
+      model: scriptedModel([{ text: '' }]),
+      cwd: '/tmp',
+      messages: [],
+      systemPrompt: 'test',
+      tools: [fakeTool],
+      onEvent: () => {},
+    });
+    const second = await runAgentLoop({
+      model: scriptedModel([{ text: '恢复了' }]),
+      cwd: '/tmp',
+      messages: [...first.messages, new HumanMessage('继续')],
+      systemPrompt: 'test',
+      tools: [fakeTool],
+      onEvent: () => {},
+    });
+    expect(second.stopReason).toBe('end_turn');
+    expect(contentlessAi(second.messages)).toHaveLength(0);
   });
 });
 

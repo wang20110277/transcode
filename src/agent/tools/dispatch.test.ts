@@ -175,6 +175,40 @@ describe('dispatch_agent', () => {
       tool.execute({ role: 'research', task: 'x' }, { cwd: '/tmp', session }),
     ).rejects.toThrow(/报告|report/i);
   });
+
+  test('失败轮不把更早一轮的文本当成报告(stream_error 记录不了末轮消息)', async () => {
+    // 失败轮不再写空 assistant 消息,"最后一条 AI 消息"会是上一轮的导语——
+    // 绝不能把它当作子代理的调查报告交出去。
+    const tool = createDispatchAgentTool({
+      runLoop: async () => ({
+        stopReason: 'stream_error' as const,
+        messages: [new HumanMessage('t'), new AIMessage('我先看看这个项目……')],
+        events: [],
+      }),
+      tools: pool,
+      model: noopModel,
+    });
+    const session = createToolSession('/tmp');
+    await expect(
+      tool.execute({ role: 'research', task: 'x' }, { cwd: '/tmp', session }),
+    ).rejects.toThrow(/报告|report/i);
+  });
+
+  test('达到轮次上限同样不算交付报告', async () => {
+    const tool = createDispatchAgentTool({
+      runLoop: async () => ({
+        stopReason: 'max_turn_requests' as const,
+        messages: [new HumanMessage('t'), new AIMessage('还在排查中')],
+        events: [],
+      }),
+      tools: pool,
+      model: noopModel,
+    });
+    const session = createToolSession('/tmp');
+    await expect(
+      tool.execute({ role: 'research', task: 'x' }, { cwd: '/tmp', session }),
+    ).rejects.toThrow(/报告|report/i);
+  });
 });
 
 describe('dispatch_agent 文件式角色', () => {
