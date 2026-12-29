@@ -85,7 +85,7 @@ const scriptedModel = {
             content: 'probe',
           });
         } else if (user.includes('SCRIPT_RISK') && step < 2) {
-          // Harmless even if accidentally run: an inline interpreter still requires review.
+          // Harmless inline interpreter call, flagged for review in Ask mode.
           chunk = call(`risk${step}`, 'bash', { command: `node -e 'console.log("${'x'.repeat(90)}review-${step}")'` });
         } else if (step === 0 && user.includes('SCRIPT_BASH')) {
           chunk = call('b1', 'bash', { command: 'npm test' });
@@ -96,8 +96,6 @@ const scriptedModel = {
             path: 'docs/roadmap.md',
             edits: [{ old_string: '# x', new_string: '# y' }],
           });
-        } else if (step === 0 && user.includes('SUB_BASH')) {
-          chunk = call('s1', 'bash', { command: 'bun --version' });
         }
         return (async function* () {
           yield chunk;
@@ -314,21 +312,21 @@ describe('permission rules in the agent loop', () => {
     expect(plan.results[0]!.output).toBe(PLAN_DENIAL);
   });
 
-  turnTest('a nested agent cannot use auto or an allow rule to skip confirmation', async () => {
-    writeConfig({ routing: { research: 'stub' }, permissions: { allow: ['bash'] } });
+  turnTest('in ask mode a nested agent cannot use an allow rule to skip risk confirmation', async () => {
+    writeConfig({ routing: { research: 'stub' }, permissions: { allow: ['dispatch_agent(research)', 'bash'] } });
     const { asks } = await replay([{
       tool: 'dispatch_agent',
       args: JSON.stringify({ role: 'research', task: 'SCRIPT_RISK', tools: ['bash'] }),
-    }], { mode: 'auto' });
+    }], { mode: 'ask' });
     expect(asks).toHaveLength(2);
     expect(asks.every(r => r.danger && !r.alwaysRule)).toBe(true);
   });
 
   turnTest('the mode reaches sub-agents: in auto mode a sub-agent command is not asked about', async () => {
-    writeConfig({ routing: { research: 'stub' } });
+    writeConfig({ routing: { research: 'stub' }, permissions: { ask: ['bash'] } });
     const dispatch = {
       tool: 'dispatch_agent',
-      args: JSON.stringify({ role: 'research', task: 'run SUB_BASH', tools: ['bash'] }),
+      args: JSON.stringify({ role: 'research', task: 'SCRIPT_RISK', tools: ['bash'] }),
     };
 
     const { asks, results } = await replay([dispatch], { mode: 'auto' });
@@ -360,8 +358,7 @@ describe('permission answers over ACP', () => {
     return { requests, result };
   }
 
-  turnTest('auto ACP requires the exact single-use option; a remembered or stale answer is refused', async () => {
-    setPermissionMode('auto');
+  turnTest('ask ACP requires the exact single-use option; a remembered or stale answer is refused', async () => {
     writeConfig({ permissions: { allow: ['bash'] } });
     const ids: string[] = [];
     const statuses: unknown[] = [];
@@ -379,12 +376,13 @@ describe('permission answers over ACP', () => {
     expect(getSessionRules()).toEqual([]);
   });
 
-  turnTest('auto ACP cannot turn an explicit ask into an always grant', async () => {
+  turnTest('auto ACP executes calls without asking the host or recording a grant', async () => {
     setPermissionMode('auto');
-    writeConfig({ permissions: { ask: ['memory_save'] } });
-    const { requests } = await promptWith('allow_always');
-    expect(requests).toHaveLength(2);
-    expect(memories()).toEqual([]);
+    writeConfig({ permissions: { ask: ['memory_save', 'bash'] } });
+    const { requests } = await promptWith('reject_once');
+    expect(requests).toEqual([]);
+    expect(memories()).toEqual(['probe-one', 'probe-two']);
+    expect((await promptWith('reject_once', 'SCRIPT_RISK')).requests).toEqual([]);
     expect(getSessionRules()).toEqual([]);
   });
 
@@ -430,8 +428,7 @@ describe('the permission question in the REPL', () => {
   const memories = (): string[] =>
     ['probe-one', 'probe-two'].filter((name) => existsSync(path.join(root, 'user', 'memory', `${name}.md`)));
 
-  turnTest('auto shows the full command and requires y again after each approval', async () => {
-    setPermissionMode('auto');
+  turnTest('ask shows the full command and requires y again after each approval', async () => {
     writeConfig({ permissions: { allow: ['bash'] } });
     const instance = await mount();
     await submit(instance, 'SCRIPT_RISK');
@@ -521,8 +518,18 @@ describe('the permission question in the REPL', () => {
     expect(getSessionRules()).toEqual([]);
   });
 
-  turnTest('auto honors a configured ask rule with no "always" line', async () => {
+  turnTest('auto finishes risky commands without waiting for input even with an ask rule', async () => {
     setPermissionMode('auto');
+    writeConfig({ permissions: { ask: ['bash'] } });
+    const instance = await mount();
+    await submit(instance, 'SCRIPT_RISK');
+    await until(() => frame(instance).includes('scripted reply'));
+    expect(frame(instance)).toContain('scripted reply');
+    expect(instance.frames.some(f => f.includes('allow?'))).toBe(false);
+    expect(getSessionRules()).toEqual([]);
+  });
+
+  turnTest('ask honors a configured ask rule with no "always" line', async () => {
     writeConfig({ permissions: { ask: ['bash(npm test*)'] } });
     const instance = await mount();
     await submit(instance, 'SCRIPT_BASH');

@@ -346,10 +346,9 @@ const denialFor = (rule: PermissionRule): string =>
   'or tell the user if it is required.';
 
 /**
- * One decision for every tool call, in this order: the mode, deny rules,
- * mandatory risk checks, ask rules, read-only calls, allow rules, then the mode
- * again. Rules remembered in this session count as allow or deny rules,
- * but a configured deny or ask outranks them.
+ * Plan blocks mutations first. Configured and session denies apply in every
+ * mode. Auto then allows without prompting; other modes check risk, ask rules,
+ * read-only calls and allow rules in that order.
  */
 export function evaluatePermission(
   call: PermissionCall & PermissionGates,
@@ -369,6 +368,7 @@ export function evaluatePermission(
       ? deniedPathInCommand(String(call.input.command ?? ''), denies, call)
       : undefined);
   if (denied) return { action: 'deny', rule: denied, message: denialFor(denied) };
+  if (mode === 'auto') return { action: 'allow' };
 
   const danger = dangerReason(call);
   if (danger) {
@@ -390,7 +390,6 @@ export function evaluatePermission(
       : allows.find((rule) => ruleMatches(rule, call));
   if (allowed) return { action: 'allow', allowedBy: allowed };
 
-  if (mode === 'auto') return { action: 'allow' };
   return { action: 'ask', alwaysRule: alwaysRule(call, call.cwd, 'allow').text };
 }
 

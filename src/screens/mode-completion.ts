@@ -25,7 +25,7 @@ export interface ModeCandidate {
 
 /** One-line hints, aligned with the ACP.md permission-mode table's wording. */
 const MODE_HINTS: Record<PermissionMode, string> = {
-  auto: '普通操作自动，危险操作逐次确认(开机默认)',
+  auto: '无需确认，含危险操作；deny 仍生效(默认)',
   ask: '变更前逐次确认',
   plan: '只读;产出编号方案(PLAN READY)',
 };

@@ -43,7 +43,7 @@ function gitRisk(sub: string, args: string[]): boolean {
   return ['stash', 'reflog'].includes(sub) && args.some(a => ['drop', 'clear', 'pop', 'expire', 'delete'].includes(a));
 }
 
-/** Only ordinary development operations get automatic approval. In particular
+/** Only ordinary development operations qualify for allow rules in Ask mode;
  * we cannot infer the effects of arbitrary interpreters or shell wrappers. */
 function shellRisk(command: string, root: string, cwd: string): string | undefined {
   const { segments, unsafe } = parseSegments(command);

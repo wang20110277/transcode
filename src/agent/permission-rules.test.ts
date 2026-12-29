@@ -391,7 +391,8 @@ describe('evaluatePermission', () => {
   test('an ask rule asks, even for a call that would pass silently, and then offers no "always"', () => {
     const status = gated('bash', { command: 'git status' }, SAFE_BASH);
     const config = ruleSet({ allow: ['bash'], ask: ['bash(git status*)'] });
-    expect(evaluatePermission(status, 'auto', config, [])).toEqual({ action: 'ask', rule: the(config, 'ask') });
+    expect(evaluatePermission(status, 'ask', config, [])).toEqual({ action: 'ask', rule: the(config, 'ask') });
+    expect(evaluatePermission(status, 'auto', config, [])).toEqual({ action: 'allow' });
   });
 
   test('calls that need no permission pass, whatever the allow rules say', () => {
@@ -434,6 +435,7 @@ describe('evaluatePermission', () => {
     };
     expect(evaluatePermission(push, 'ask', ruleSet({ deny: ['bash(git push*)'] }), [remembered]).action).toBe('deny');
     const asked = ruleSet({ ask: ['bash(git push*)'] });
+    expect(evaluatePermission(push, 'auto', asked, [{ ...remembered, effect: 'deny' }]).action).toBe('deny');
     expect(evaluatePermission(push, 'ask', asked, [remembered])).toEqual({ action: 'ask', rule: the(asked, 'ask') });
     expect(evaluatePermission(push, 'ask', none, [remembered])).toEqual({ action: 'allow', allowedBy: remembered });
   });

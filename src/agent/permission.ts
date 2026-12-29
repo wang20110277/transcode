@@ -3,7 +3,7 @@
  * Initialized from TRANSCODE_PERMISSION_MODE (default: auto); switchable at
  * runtime via /mode.
  *
- * - auto:     routine changes pass; risky calls require one-time approval (boot default)
+ * - auto:     no prompts; explicit denies still apply (boot default)
  * - ask:      mutating tools prompt (read-only bash commands pass silently)
  * - plan:     read-only exploration; the agent is told to finish with a
  *             numbered implementation plan instead of changing anything

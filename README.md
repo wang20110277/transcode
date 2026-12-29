@@ -106,7 +106,7 @@ bun run test:acp:real        # 完整 ACP + 工具调用（会创建临时 works
 | --- | --- |
 | `TRANSCODE_MODEL` | 默认模型。注册表 id、档案名、`provider:model`，或裸模型名 |
 | `TRANSCODE_DEFAULT_PROVIDER` | 裸模型名走哪个 provider，默认 `openai` |
-| `TRANSCODE_PERMISSION_MODE` | `auto`（默认） / `ask` / `plan`；REPL 与 ACP 统一默认 `auto`——普通操作自动执行，危险操作逐次确认；普通变更也要确认可设 `ask`。`run` 非交互、无问人通道，走 `--mode` 旗标、默认 `plan`。旧的 `readonly` 输入兼容映射到 `plan`。REPL 里可用 `/mode` 或 Shift+Tab 运行时切换（循环顺序 auto → ask → plan），当前模式常驻显示在输入框左下角（`mode: auto · (shift+tab to cycle) · esc to cancel`） |
+| `TRANSCODE_PERMISSION_MODE` | `auto`（默认） / `ask` / `plan`；REPL 与 ACP 统一默认 `auto`——除 `deny` 外不询问，危险操作也会直接执行；需要确认请设 `ask`。`run` 非交互、无问人通道，走 `--mode` 旗标、默认 `plan`。旧的 `readonly` 输入兼容映射到 `plan`。REPL 里可用 `/mode` 或 Shift+Tab 运行时切换（循环顺序 auto → ask → plan），当前模式常驻显示在输入框左下角（`mode: auto · (shift+tab to cycle) · esc to cancel`） |
 | `TRANSCODE_ALLOW_OUTSIDE_CWD` | 设为 `1` 才允许读写工作区之外的路径 |
 | `TRANSCODE_BASE_URL` | 覆盖当前模型的 base URL（所有 provider） |
 | `TRANSCODE_MAX_TOKENS` | 单次回复的 `max_tokens`，默认 `8192` |
@@ -192,7 +192,7 @@ transcode config list                        # 全部配置一览(密钥脱敏)
 transcode run "提示词" [--format text|json] [--mode plan|auto] [--model <spec>]
 ```
 
-- **默认 plan**：只读探索，提问照常回答；需要改动时先给出实施方案，不执行变更。要执行普通变更，请显式指定 `--mode auto`。非交互没有问人通道，所有需要确认的操作一律拒绝。`--mode auto` 也不能跳过危险操作确认或配置的 `ask`，遇到此类请求会返回退出码 1，提示改用交互终端。
+- **默认 plan**：只读探索，提问照常回答；需要改动时先给出实施方案，不执行变更。要直接执行变更，请显式指定 `--mode auto`。该模式不询问，危险操作和命中 `ask` 的调用也会执行，`deny` 仍会拒绝。
 - **stdout 保持纯净**：text 模式只输出最终回复全文；`--format json` 输出单个 JSON 对象（`ok`、`stopReason`、`reply`、`sessionId`、`usage`、`toolCalls`、`model`、`mode`、`cwd`，失败时另有 `error` 给出 stderr 引导/错误原文）。`ok` 是脚本判断成败的字段（等价于退出码 0/1）。每个工具调用一行 `⚙ <工具> <对象> ✓/✗`、引导与报错都走 stderr，重定向不会混入诊断
 - **结束铃**：跑完（或跑挂）时终端响一声（同 REPL 的回合完成通知，stderr）——挂计划任务夜里跑、人在旁边干别的，结束了会被叫回来；被中断的运行不响。阈值与开关同 `notifications` 配置；开启 `notifications.voice` 后，run 结束还会用系统语音念一句简短的小结（输出打印完再念，不挡 stdout，小结失败不影响运行结果）
 - **退出码**：0 = 正常结束（含模型答复“做不到”——那是回复，不是失败）；1 = 用法错误 / 运行错误（模型连接失败重试耗尽、轮次停滞或达到上限、被中断）/ 权限拦截无果而终，CI 直接据此判成败
@@ -303,7 +303,7 @@ export DEEPSEEK_API_KEY=...
 multica daemon restart
 ```
 
-ACP 默认权限模式是 `auto`（与 REPL 一致）：普通变更自动执行，危险操作和显式 `ask` 规则会触发 `session/request_permission`。危险操作仅接受本次请求提供的一次性批准 ID，宿主须将选项交给用户选择，不能自动批准（见 [ACP 权限流程](docs/ACP.md#权限流程)）。要对普通变更也逐次授权可以设 `TRANSCODE_PERMISSION_MODE=ask`。设为 `plan` 则只读，并让 Agent 以实施方案（`PLAN READY`）收尾。
+ACP 默认权限模式是 `auto`（与 REPL 一致）：不发送 `session/request_permission`，仅 `deny` 规则会阻止调用。需要宿主请求授权请设 `TRANSCODE_PERMISSION_MODE=ask`（见 [ACP 权限流程](docs/ACP.md#权限流程)）。设为 `plan` 则只读，并让 Agent 以实施方案（`PLAN READY`）收尾。
 
 ## 工具
 
@@ -325,7 +325,7 @@ ACP 默认权限模式是 `auto`（与 REPL 一致）：普通变更自动执行
 | `memory_save` | 保存或更新一条记忆：一次一条，跨会话生效；带 `scope` 选用户级/项目级，同名保存即整条重写（见「用户记忆」） | 是 |
 | `memory_delete` | 按名称删除一条记忆，先用户级后项目级，可限定 `scope` | 是 |
 
-**bash 免确认规则**：`ls`/`cat`/`grep`/`git status` 等只读命令（含管道、`2>/dev/null` 等无害重定向）自动放行并在结果行标注 `(read-only)`；写入重定向、命令替换、危险参数（`find -delete`、`sed -i`…）照常逐次确认。连续重复调用（含 A-B-A-B 振荡）会被熔断并引导换路子。
+**`ask` 模式下的 bash 免确认规则**：`ls`/`cat`/`grep`/`git status` 等只读命令（含管道、`2>/dev/null` 等无害重定向）自动放行并在结果行标注 `(read-only)`；写入重定向、命令替换、危险参数（`find -delete`、`sed -i`…）照常逐次确认。连续重复调用（含 A-B-A-B 振荡）会被熔断并引导换路子。
 
 所有路径默认限制在任务 workspace（`cwd`）内；`..` 越界会被拒绝，除非显式设置 `TRANSCODE_ALLOW_OUTSIDE_CWD=1`。
 
@@ -333,7 +333,7 @@ ACP 默认权限模式是 `auto`（与 REPL 一致）：普通变更自动执行
 
 **`cancel: true` 撤注册**：`monitor(task_id, cancel: true)` 取消监控并清除尚未显示的退出通知，不会停止后台任务，也不影响终端铃和统计。任务仍在运行时可以重新注册。
 
-上表“是否需要授权”指 `ask` 模式下未配置规则时的行为。默认 `auto` 会自动执行普通变更，但不能跳过下述危险操作确认。
+上表“是否需要授权”指 `ask` 模式下未配置规则时的行为。默认 `auto` 不询问，危险操作也会直接执行，除非命中 `deny`。
 
 ## MCP 服务器
 
@@ -375,7 +375,7 @@ transcode mcp list
 
 ## 权限规则
 
-四种权限模式之上，可以用规则决定哪些调用免问、哪些必问、哪些直接拒绝。规则写在 `~/.transcode.json`：
+`deny` 在三种模式下都生效。`auto` 不询问，`ask` 模式可用规则指定哪些调用免问、哪些必问。规则写在 `~/.transcode.json`：
 
 ```jsonc
 "permissions": {
@@ -396,13 +396,13 @@ transcode mcp list
 
 1. `plan` 模式下，变更类工具直接拒绝。模式高于规则。
 2. 命中 deny：拒绝，不询问。`auto` 模式下也生效。
-3. 危险操作：`auto` 和 `ask` 必须单次批准，配置和会话的 allow 均不能跳过；`plan` 拒绝。
-4. 命中 ask：询问。只读命令也会被拦下来问。
-5. 只读命令和非变更类工具：放行。
-6. 命中 allow：放行，结果行标注 `(allowed: 规则)`。
-7. 其余按模式：`auto` 放行，否则询问。
+3. `auto` 直接放行，包括危险操作和命中 `ask` 的调用。子 Agent 和后台命令同样适用。
+4. 危险操作：`ask` 必须单次批准，配置和会话的 allow 均不能跳过；`plan` 拒绝。
+5. 命中 ask：`ask` 模式下询问，`plan` 模式下拒绝。只读命令也可能命中。
+6. 只读命令和非变更类工具：放行。
+7. 命中 allow：放行，结果行标注 `(allowed: 规则)`；否则询问。
 
-**危险操作确认**：终端显示风险原因、当前目录及命令或操作对象。按 `y` 仅批准本次，`n` 拒绝，Esc 取消本轮；回车和 `a` 不批准。子 Agent、后台命令也在执行前检查。删除文件或 Docker 卷、Git 强推或丢弃改动、数据库命令、提权、发布、工作区外文件写入、安装技能、删除记忆、变更型 MCP 工具等都需确认。Shell 会逐段判断，解释器脚本、写入重定向、命令替换和不认识的命令保守询问。常用的 `npm install`、`npm run build`、`bun test` 和项目内文件编辑仍可自动执行。
+**`ask` 模式的危险操作确认**：终端显示风险原因、当前目录及命令或操作对象。按 `y` 仅批准本次，`n` 拒绝，Esc 取消本轮；回车和 `a` 不批准。子 Agent、后台命令也在执行前检查。删除文件或 Docker 卷、Git 强推或丢弃改动、数据库命令、提权、发布、工作区外文件写入、安装技能、删除记忆、变更型 MCP 工具等都需确认。Shell 会逐段判断，解释器脚本、写入重定向、命令替换和不认识的命令保守询问。常用的 `npm install`、`npm run build`、`bun test` 和项目内文件编辑可通过 `allow` 规则免问。
 
 这是工具调用级检查，不是系统沙箱。它无法验证项目构建脚本、依赖安装钩子、别名或远程工具内部的行为；请仅在可信项目和宿主上使用 `auto`。
 

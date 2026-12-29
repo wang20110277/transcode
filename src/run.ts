@@ -94,7 +94,6 @@ export async function executeRun(options: {
   // the history), so the streamed text is the reply's fallback source —
   // exactly how the REPL accumulates turnAssistantText.
   let streamedText = '';
-  let needsConfirmation = false;
   const result = await runAgentLoop({
     model: options.model ?? provider?.model,
     modelSpec: spec,
@@ -109,10 +108,7 @@ export async function executeRun(options: {
     // Non-interactive: nobody can answer a permission question, so every
     // `ask` verdict (mode default or configured ask rule) denies — the call
     // fails into the permissionBlocked path instead of being silently allowed.
-    requestPermission: async () => {
-      needsConfirmation = true;
-      return false;
-    },
+    requestPermission: async () => false,
     onEvent: (event) => {
       if (event.type === 'text') streamedText += event.text;
     },
@@ -127,11 +123,6 @@ export async function executeRun(options: {
       ? streamedText || replyText(result.messages)
       : replyText(result.messages) || streamedText;
   const outcome = deriveRunOutcome({ stopReason: result.stopReason, reply, events, mode });
-  if (needsConfirmation && mode === 'auto') {
-    outcome.permissionBlocked = true;
-    outcome.exitCode = 1;
-    outcome.stderrHint = [outcome.stderrHint, '操作需要人工确认，非交互 run 已拒绝。请在交互终端中确认。'].filter(Boolean).join('\n');
-  }
   const sessionId = newSessionId();
   const record = buildSessionRecord({
     id: sessionId,

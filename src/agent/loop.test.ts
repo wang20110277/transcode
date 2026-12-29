@@ -109,17 +109,18 @@ describe('runAgentLoop', () => {
     );
   });
 
-  test('a mandatory approval cannot default to true without a handler', async () => {
+  test('without a handler, auto runs risky calls and explicit ask refuses them', async () => {
     let ran = false;
     const bash: AgentTool = { ...fakeTool, name: 'bash', execute: async () => { ran = true; return 'ok'; } };
     for (const permissionMode of ['auto', 'ask', undefined] as const) {
+      ran = false;
       const result = await runAgentLoop({
         model: scriptedModel([{ tool: 'bash', args: '{"command":"node -e 0"}' }, { text: 'done' }]),
         cwd: configDir, tools: [bash], permissionMode, messages: [], systemPrompt: 'test', onEvent: () => {},
       });
-      expect(result.events.some(e => e.type === 'toolCall' && e.error)).toBe(true);
+      expect(result.events.some(e => e.type === 'toolCall' && e.error)).toBe(permissionMode === 'ask');
+      expect(ran).toBe(permissionMode !== 'ask');
     }
-    expect(ran).toBe(false);
   });
 
   test('read-only mutating tools skip the permission request', async () => {

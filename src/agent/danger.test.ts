@@ -13,7 +13,7 @@ const bash = (command: string) => ({
   name: 'bash', input: { command }, cwd: process.cwd(), isMutating: true, readOnly: isReadOnlyCommand(command),
 });
 
-describe('mandatory one-time approval (classification only; no commands run)', () => {
+describe('risk handling by mode (classification only; no commands run)', () => {
   for (const command of [
     'rm note.txt', 'ls && FOO=1 /bin/rm -rf ./build', 'find . -delete', 'xargs rm',
     `python3 -c 'import shutil; shutil.rmtree(p)'`, `node -e 'fs.rmSync(p)'`,
@@ -28,23 +28,23 @@ describe('mandatory one-time approval (classification only; no commands run)', (
   ]) {
     test(command, () => {
       const call = bash(command);
-      for (const mode of ['ask', 'auto'] as const) {
-        const verdict = evaluatePermission(call, mode, grants, session);
-        expect(verdict).toEqual({ action: 'ask', danger: expect.any(String) });
-      }
+      expect(evaluatePermission(call, 'auto', empty, [])).toEqual({ action: 'allow' });
+      expect(evaluatePermission(call, 'ask', grants, session)).toEqual({ action: 'ask', danger: expect.any(String) });
       expect(evaluatePermission(call, 'plan', grants, session).action).toBe('deny');
     });
   }
 
-  test('explicit deny wins over mandatory approval', () => {
+  test('explicit deny wins in auto and ask', () => {
     const config = parsePermissionRules({ permissions: { deny: ['bash(rm*)'] } }, tools);
-    expect(evaluatePermission(bash('rm x'), 'auto', config, session).action).toBe('deny');
+    for (const mode of ['auto', 'ask'] as const) {
+      expect(evaluatePermission(bash('rm x'), mode, config, session).action).toBe('deny');
+    }
   });
 
   test('routine work stays automatic; data mentioning a dangerous command is not a command', () => {
     for (const command of ['git status', 'ls -la | wc -l', 'npm run build', 'bun test', 'npm install foo',
       'git diff && npm test', 'docker system df', `echo 'rm -rf tmp'`, 'mkdir -p src', 'cd src && bun test']) {
-      expect(evaluatePermission(bash(command), 'auto', empty, [])).toEqual({ action: 'allow' });
+      expect(evaluatePermission(bash(command), 'ask', grants, session).action).toBe('allow');
     }
   });
 
@@ -57,7 +57,7 @@ describe('mandatory one-time approval (classification only; no commands run)', (
       for (const name of ['write_file', 'edit_file']) {
         const check = (file: string, shellCwd = cwd) => evaluatePermission({
           name, input: { path: file }, cwd, shellCwd, isMutating: true, readOnly: false,
-        }, 'auto', grants, session).action;
+        }, 'ask', grants, session).action;
         expect(check('src/file')).toBe('allow');
         expect(check('../other')).toBe('ask');
         expect(check('link/new/file')).toBe('ask');
@@ -66,10 +66,11 @@ describe('mandatory one-time approval (classification only; no commands run)', (
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test('mutating external tools and deletion require one-time approval', () => {
+  test('mutating external tools and deletion require one-time approval only in ask', () => {
     for (const name of ['memory_delete', 'skill_install', 'mcp__demo__delete']) {
-      expect(evaluatePermission({ name, input: {}, cwd: process.cwd(), isMutating: true, readOnly: false },
-        'auto', grants, session)).toEqual({ action: 'ask', danger: expect.any(String) });
+      const call = { name, input: {}, cwd: process.cwd(), isMutating: true, readOnly: false };
+      expect(evaluatePermission(call, 'auto', empty, [])).toEqual({ action: 'allow' });
+      expect(evaluatePermission(call, 'ask', grants, session)).toEqual({ action: 'ask', danger: expect.any(String) });
     }
   });
 });

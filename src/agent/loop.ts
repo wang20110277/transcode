@@ -112,7 +112,7 @@ export interface AgentLoopOptions {
   snapshot?: import('../snapshots/engine.js').TurnSnapshot;
   /**
    * Embedded callers with a permission handler default to ask; without one,
-   * routine operations run automatically but no question can be approved.
+   * they default to auto. Explicit ask without a handler refuses prompts.
    * `planMode: true` overrides the mode.
    */
   permissionMode?: PermissionMode;

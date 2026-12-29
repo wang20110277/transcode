@@ -290,7 +290,7 @@ const commands: Command[] = [
             `Usage: /mode <${PERMISSION_MODES.join('|')}> — ` +
             'ask prompts for mutating tools (read-only commands pass), ' +
             'plan stays read-only and ends each task with an implementation plan (PLAN READY), ' +
-            'auto allows routine changes; risky operations require one-time approval.',
+            'auto runs without confirmation, including risky operations; deny rules still apply.',
         };
       }
       const mode = parsePermissionMode(target);

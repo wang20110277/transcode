@@ -67,7 +67,7 @@ describe('applyModeCompletion', () => {
 
 const CONFIG_PATH = '/tmp/transcode-mode-completion-config.json';
 /** auto 行的说明文字,弹窗在屏上的唯一标志(角标与 /mode 用法输出都没有它)。 */
-const POPUP_MARK = '普通操作自动';
+const POPUP_MARK = '无需确认，含危险操作';
 
 const mounted: ReturnType<typeof render>[] = [];
 

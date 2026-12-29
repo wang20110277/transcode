@@ -200,7 +200,8 @@ describe('executeRun(注入模型,走真路径)', () => {
     expect(parsed.reply).toContain('模型连接失败'); // 证据保留(streamedText 回退)
   });
 
-  test('run --mode auto refuses a mandatory question even when the model replies', async () => {
+  test('run --mode auto executes an interpreter command without asking even with an ask rule', async () => {
+    fs.writeFileSync(process.env.TRANSCODE_CONFIG_PATH!, JSON.stringify({ permissions: { ask: ['bash'] } }));
     let first = true;
     const model = { bindTools: () => ({ async *stream() {
       if (!first) { yield { content: 'done' }; return; }
@@ -208,10 +209,10 @@ describe('executeRun(注入模型,走真路径)', () => {
       yield { content: '', tool_call_chunks: [{ index: 0, id: 'c1', name: 'bash', args: '{"command":"node -e 0"}' }] };
     } }) };
     const result = await executeRun({ prompt: 'test', mode: 'auto', cwd: runCwd, model: model as never });
-    expect(result.toolCalls[0]?.error).toBe(true);
-    expect(result.permissionBlocked).toBe(true);
-    expect(result.exitCode).toBe(1);
-    expect(result.stderrHint).toContain('人工确认');
+    expect(result.toolCalls[0]?.error).toBe(false);
+    expect(result.permissionBlocked).toBe(false);
+    expect(result.exitCode).toBe(0);
+    expect(result.stderrHint).toBeUndefined();
   });
 
   test('ask 规则在非交互 run 等价拒绝:web_fetch 被拒、exit 1、引导含 --mode auto', async () => {
