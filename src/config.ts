@@ -29,6 +29,8 @@ export interface TranscodeConfig {
   notifications?: boolean | NotificationsConfig;
   /** Bg-task monitor (the `monitor` tool): `false` disables backstopping only — the close hook still fires; an object configures it. */
   monitor?: boolean | MonitorConfig;
+  /** Agent-loop behavior (exploration-stall nudge threshold). Normalized by normalizeAgent. */
+  agent?: AgentConfig;
   /** Web search vendor + key (user-configured; validated by normalizeWebSearchConfig). */
   webSearch?: unknown;
   /** Permission rules by effect; each entry is `tool` or `tool(object)`. See agent/permission-rules.ts. */
@@ -180,6 +182,47 @@ export function normalizeMonitor(raw: unknown): NormalizedMonitor {
         ? n
         : DEFAULT_MONITOR.intervalSeconds,
   };
+}
+
+/** Raw (on-disk) shape of the agent config block. */
+export interface AgentConfig {
+  /** Read-only tool calls allowed before the exploration-stall nudge fires (10..500). */
+  exploreStallThreshold?: number;
+}
+
+/** Normalized form used by the agent loop callers. */
+export interface NormalizedAgent {
+  exploreStallThreshold: number;
+}
+
+const DEFAULT_AGENT: NormalizedAgent = {
+  exploreStallThreshold: 30,
+};
+
+/**
+ * Normalizes the raw agent config value — same lenient contract as the
+ * other blocks: anything unrecognizable falls back to the default, never
+ * throws. The threshold keeps the loop's 10..500 range so a value accepted
+ * here is one the loop honors: below 10 the nudge would fire on legitimate
+ * exploration, above 500 it can never trigger within the turn cap.
+ */
+export function normalizeAgent(raw: unknown): NormalizedAgent {
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_AGENT };
+  }
+  const obj = raw as AgentConfig;
+  const n = obj.exploreStallThreshold;
+  return {
+    exploreStallThreshold:
+      typeof n === 'number' && Number.isInteger(n) && n >= 10 && n <= 500
+        ? n
+        : DEFAULT_AGENT.exploreStallThreshold,
+  };
+}
+
+/** Caller-side resolver (REPL/ACP/run/dispatch): the loop stays config-free. */
+export function resolveExploreStallThreshold(config: TranscodeConfig = loadConfig()): number {
+  return normalizeAgent(config.agent).exploreStallThreshold;
 }
 
 /** Raw (on-disk) shape of the notifications config block. */

@@ -115,6 +115,12 @@ export interface AgentLoopOptions {
   permissionMode?: PermissionMode;
   /** Vision proxy override (tests). Default: routing.vision → askRole('vision'). */
   describeImages?: (images: Array<{ data: string; mediaType: string }>) => Promise<string>;
+  /**
+   * Read-only tool calls allowed before the exploration-stall nudge fires
+   * (default 30). Resolved by the CALLER from config (agent.exploreStallThreshold)
+   * — the loop stays config-free, same contract as contextTokens.
+   */
+  exploreStallThreshold?: number;
 }
 
 export interface AgentLoopResult {
@@ -134,6 +140,25 @@ interface PartialToolCall {
   id?: string;
   name?: string;
   args: string;
+}
+
+/** Appends a <system-reminder> block to a tool result: string content gets
+ * a suffix; array content gets the first text part extended (or a trailing
+ * text part added). The reminder rides the ToolMessage the model already
+ * sees — no fabricated assistant turn in the transcript. */
+function withSystemReminder(
+  content: string | Array<{ type: string; text?: string; image_url?: { url: string } }>,
+  reminder: string,
+): string | Array<{ type: string; text?: string; image_url?: { url: string } }> {
+  const block = `\n\n<system-reminder>${reminder}</system-reminder>`;
+  if (typeof content === 'string') return content + block;
+  for (let index = 0; index < content.length; index++) {
+    const part = content[index]!;
+    if (part.type === 'text' && typeof part.text === 'string') {
+      return content.map((item, i) => (i === index ? { ...item, text: `${part.text}${block}` } : item));
+    }
+  }
+  return [...content, { type: 'text', text: `<system-reminder>${reminder}</system-reminder>` }];
 }
 
 function textFromContent(content: unknown): string {
@@ -475,7 +500,7 @@ async function runAgentLoopInner(
   // Exploration stall detection: too many calls with zero mutations means
   // the model is drilling instead of delivering (observed with DeepSeek:
   // 272 read-only calls to "update a README"). Nudge it once mid-run.
-  const EXPLORE_STALL_THRESHOLD = 30;
+  const EXPLORE_STALL_THRESHOLD = Math.max(1, options.exploreStallThreshold ?? 30);
   // Hard rail: when the stall nudge is ignored, stop burning turns.
   const STALL_GRACE_CALLS = 15;
   // Wrap-up detection: the deliverable was already written, but the model
@@ -488,6 +513,8 @@ async function runAgentLoopInner(
   let stallNudged = false;
   let callsAtStallNudge = 0;
   let wrapUpNudged = false;
+  /** One-shot <system-reminder> queued by a nudge; rides the next ToolMessage. */
+  let pendingReminder: string | undefined;
   let malformedStrikes = 0;
   // Empty-response retry state (thinking-model silent stops).
   let sawToolRound = false;
@@ -852,11 +879,14 @@ async function runAgentLoopInner(
 
       messages.push(
         new ToolMessage({
-          content: toolContent,
+          content: pendingReminder === undefined
+            ? toolContent
+            : withSystemReminder(toolContent, pendingReminder),
           tool_call_id: toolCallId,
           name: call.name,
         }),
       );
+      pendingReminder = undefined;
     }
 
     if (!hasActed && !stallNudged && totalToolCalls >= EXPLORE_STALL_THRESHOLD) {
@@ -867,7 +897,11 @@ async function runAgentLoopInner(
         'Stop exploring: synthesize what you already have and complete the task now ' +
         '(edit or write the deliverable, or answer directly). If you need file contents, ' +
         'read_file returns up to 2000 lines in one call — do not paginate with grep/sed windows.';
-      messages.push(new AIMessage({ content: nudge }));
+      // Injected as a <system-reminder> appended to the NEXT ToolMessage
+      // (Claude Code style) instead of a fabricated AIMessage: the transcript
+      // stays honest (the model never "said" this) and the UI renders it as
+      // part of the tool result, not a phantom assistant turn.
+      pendingReminder = nudge;
       await options.onEvent({ type: 'text', text: `\n⚠ ${nudge}\n` });
     } else if (
       !hasActed &&
@@ -893,7 +927,7 @@ async function runAgentLoopInner(
         `The deliverable has already been written, but you have made ${callsSinceAction} ` +
         'more tool calls since. Run any final verification now if truly needed, then ' +
         'reply with a summary of what changed and stop — further exploration is not needed.';
-      messages.push(new AIMessage({ content: nudge }));
+      pendingReminder = nudge;
       await options.onEvent({ type: 'text', text: `\n⚠ ${nudge}\n` });
     }
   }

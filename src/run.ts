@@ -4,6 +4,7 @@ import { AGENT_TOOLS, createToolSession } from './agent/tools/index.js';
 import { runAgentLoop } from './agent/loop.js';
 import { buildSystemPrompt, loadProjectContext, withPlanMode } from './agent/system-prompt.js';
 import { resolveContextTokens } from './sessions/compact.js';
+import { resolveExploreStallThreshold } from './config.js';
 import { newSessionId, buildSessionRecord, saveSession } from './sessions/store.js';
 import { foldRecord, usageTotals, writeStatsFile, type SessionEvent } from './sessions/stats.js';
 import { createModel, preferredModelId } from './provider/provider.js';
@@ -102,6 +103,7 @@ export async function executeRun(options: {
     tools: AGENT_TOOLS,
     permissionMode: mode,
     ...(budget.enabled && budget.tokens > 0 ? { contextTokens: budget.tokens } : {}),
+    exploreStallThreshold: resolveExploreStallThreshold(),
     toolSession: createToolSession(options.cwd),
     // Non-interactive: nobody can answer a permission question, so every
     // `ask` verdict (mode default or configured ask rule) denies — the call

@@ -6,6 +6,7 @@ import type { AgentTool } from './types.js';
 import { createToolSession } from './session.js';
 import { createModel, getRouting } from '../../provider/provider.js';
 import { resolveContextTokens } from '../../sessions/compact.js';
+import { resolveExploreStallThreshold } from '../../config.js';
 import { discoverAgentFiles, type AgentFileEntry } from '../../custom/agents.js';
 import { parseSkillFile } from '../../skills/frontmatter.js';
 import { BODY_MAX_CHARS } from '../../custom/template.js';
@@ -208,6 +209,7 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
         modelSpec: spec,
         maxTurns,
         ...(budget.enabled && budget.tokens > 0 ? { contextTokens: budget.tokens } : {}),
+        exploreStallThreshold: resolveExploreStallThreshold(),
         toolSession: createToolSession(ctx.session.cwd),
         // Sub-agent writes join the PARENT turn's snapshot (same loop-turn).
         snapshot: ctx.snapshot,

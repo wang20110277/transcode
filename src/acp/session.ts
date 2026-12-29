@@ -17,6 +17,7 @@ import { getPermissionMode } from '../agent/permission.js';
 import { rememberAlways } from '../agent/permission-rules.js';
 import { buildSystemPrompt, loadProjectContext, withPlanMode } from '../agent/system-prompt.js';
 import { resolveContextTokens } from '../sessions/compact.js';
+import { resolveExploreStallThreshold } from '../config.js';
 import { buildSessionRecord, generateTitle, saveSession, type SessionRecord } from '../sessions/store.js';
 import { foldRecord, permissionObject, writeStatsFile, type SessionEvent } from '../sessions/stats.js';
 import {
@@ -472,6 +473,7 @@ export class AcpSession {
         planMode,
         permissionMode: getPermissionMode(),
         ...(budget.enabled && budget.tokens > 0 ? { contextTokens: budget.tokens } : {}),
+        exploreStallThreshold: resolveExploreStallThreshold(),
         signal,
         toolSession: this.toolSession,
         onEvent: (event: AgentEvent) => {

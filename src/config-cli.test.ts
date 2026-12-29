@@ -452,3 +452,51 @@ describe('config monitor 字段', () => {
     expect(got.output).not.toContain('(默认)');
   });
 });
+
+describe('config agent 字段', () => {
+  test('set agent.exploreStallThreshold 60:落盘数字;get 如实', async () => {
+    const result = await runConfigCommand(['set', 'agent.exploreStallThreshold', '60']);
+    expect(result.exitCode).toBe(0);
+    expect(userConfig()).toEqual({ agent: { exploreStallThreshold: 60 } });
+    const got = await runConfigCommand(['get', 'agent.exploreStallThreshold']);
+    expect(got.output).toContain('agent.exploreStallThreshold = 60');
+    expect(got.output).not.toContain('(默认)');
+  });
+
+  test('边界值合法:10 与 500', async () => {
+    expect((await runConfigCommand(['set', 'agent.exploreStallThreshold', '10'])).exitCode).toBe(0);
+    expect(userConfig()).toEqual({ agent: { exploreStallThreshold: 10 } });
+    expect((await runConfigCommand(['set', 'agent.exploreStallThreshold', '500'])).exitCode).toBe(0);
+    expect(userConfig()).toEqual({ agent: { exploreStallThreshold: 500 } });
+  });
+
+  test('越界/非整数拒:9、501、abc、30.5,文件不动', async () => {
+    for (const bad of ['9', '501', 'abc', '30.5', '-1']) {
+      const result = await runConfigCommand(['set', 'agent.exploreStallThreshold', bad]);
+      expect(result.exitCode).toBe(1);
+    }
+    expect(userConfig()).toEqual({});
+  });
+
+  test('未设置时 get 显默认 30 带(默认)标', async () => {
+    const got = await runConfigCommand(['get', 'agent.exploreStallThreshold']);
+    expect(got.exitCode).toBe(0);
+    expect(got.output).toContain('agent.exploreStallThreshold = 30(默认)');
+  });
+
+  test('list 含 agent 一节', async () => {
+    const result = await runConfigCommand(['list']);
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('Agent 行为(agent)');
+    expect(result.output).toContain('agent.exploreStallThreshold = 30(默认)');
+  });
+
+  test('unset agent.exploreStallThreshold:删后 get 显默认', async () => {
+    await runConfigCommand(['set', 'agent.exploreStallThreshold', '60']);
+    const undone = await runConfigCommand(['unset', 'agent.exploreStallThreshold']);
+    expect(undone.exitCode).toBe(0);
+    expect(userConfig()).toEqual({ agent: {} });
+    const got = await runConfigCommand(['get', 'agent.exploreStallThreshold']);
+    expect(got.output).toContain('agent.exploreStallThreshold = 30(默认)');
+  });
+});

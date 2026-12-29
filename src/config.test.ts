@@ -1,5 +1,25 @@
 import { describe, expect, test } from 'bun:test';
-import { normalizeAutoUpdate, normalizeMonitor, normalizeNotifications } from './config.js';
+import { normalizeAgent, normalizeAutoUpdate, normalizeMonitor, normalizeNotifications } from './config.js';
+
+describe('normalizeAgent', () => {
+  test('undefined/null/非对象 → 默认 30', () => {
+    for (const raw of [undefined, null, 'x', [], 42]) {
+      expect(normalizeAgent(raw)).toEqual({ exploreStallThreshold: 30 });
+    }
+  });
+
+  test('合法值保留:10 与 500 边界', () => {
+    expect(normalizeAgent({ exploreStallThreshold: 10 })).toEqual({ exploreStallThreshold: 10 });
+    expect(normalizeAgent({ exploreStallThreshold: 500 })).toEqual({ exploreStallThreshold: 500 });
+    expect(normalizeAgent({ exploreStallThreshold: 60 })).toEqual({ exploreStallThreshold: 60 });
+  });
+
+  test('越界/非整数回默认:9、501、30.5、"60"', () => {
+    for (const bad of [9, 501, 30.5, '60', true]) {
+      expect(normalizeAgent({ exploreStallThreshold: bad })).toEqual({ exploreStallThreshold: 30 });
+    }
+  });
+});
 
 describe('normalizeAutoUpdate', () => {
   test('false disables auto-update, keeping default target and lastCheck', () => {

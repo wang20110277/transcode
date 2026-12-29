@@ -166,6 +166,7 @@ REPL 启动时会在后台顺带检查一次更新（默认每次启动都查，
 - `"notifications": { "enabled": true, "minSeconds": 10 }` 回合完成/出错与权限等待时的终端铃通知（OSC 9 系统通知 + BEL 兜底，写 stderr，不污染 `run --format json` 的 stdout）。短于 `minSeconds` 秒的轮不响，`0` 每轮响；Esc 取消与用户中断不响。`"notifications": false` 一键关。ACP 不发铃——宿主经 `stopReason` 自建通知。
 - `"notifications": { "voice": { "enabled": true } }` 同样时机追加**语音播报**（macOS `say` / Windows 系统语音 / Linux `spd-say`→`espeak`，均为系统自带、无需安装）：权限等待念「需要您确认一下，…」，回合结束念「任务完成」加一句简短的小结（小模型生成，失败退回复复首行；简短由提示词约束，仅失控超长才在 200 字符处兜底截断），出错念「任务出错」。语音与铃同门控、**默认关**——只在铃响时发声，短轮与取消照旧静默；`"speaker": "Tingting"` 可指定嗓音名（Windows 如 `Huihui`，缺省用系统默认）。
 - `"monitor": { "intervalSeconds": 300 }` 后台任务监控（`monitor` 工具）的兜底轮询间隔，秒，取值 1–3600，默认 180（3 分钟）。退出检测本身是瞬时的（spawn 的 close 钩子），轮询只在句柄丢失的极端情况下兜底，调大不损失灵敏度、只是兜底更迟。
+- `"agent": { "exploreStallThreshold": 60 }` 探索停滞提醒阈值：一轮里连续多少次只读工具调用（无任何改动）后提醒模型停止探索、开始交付，取值 10–500，默认 30。提醒以 `<system-reminder>` 附在下一个工具结果里注入（不伪造助手发言）；再过 15 次仍无改动则硬停（`stalled`）。模型探索风格保守（常先大量读再动手）时可调大。
 
 这几个字段也可以用命令改（免手改 JSON）：
 
@@ -173,12 +174,13 @@ REPL 启动时会在后台顺带检查一次更新（默认每次启动都查，
 transcode config set autoUpdate.registry http://nexus.example:8081/repository/npm-group
 transcode config set autoUpdate.target 0.25.3
 transcode config set autoUpdate.enabled false
+transcode config set agent.exploreStallThreshold 60
 transcode config get autoUpdate.registry     # 未设置时显示默认值
 transcode config unset autoUpdate.registry   # 删除字段,恢复默认
 transcode config list                        # 全部配置一览(密钥脱敏)
 ```
 
-`set` 只开放 `autoUpdate.*` / `autoCompact.*` / `notifications.*` / `monitor.*` 的标量字段（校验后写入，坏值当场拒绝）；`model`、`routing`、`webSearch`、`mcpServers` 等各有专属入口（`/models`、`/route`、`/search`、`transcode mcp`），`apiKeys` 只脱敏查看、不可命令行设置。详见 `transcode config --help`。
+`set` 只开放 `autoUpdate.*` / `autoCompact.*` / `notifications.*` / `monitor.*` / `agent.*` 的标量字段（校验后写入，坏值当场拒绝）；`model`、`routing`、`webSearch`、`mcpServers` 等各有专属入口（`/models`、`/route`、`/search`、`transcode mcp`），`apiKeys` 只脱敏查看、不可命令行设置。详见 `transcode config --help`。
 
 不配置时检查和安装都走官方 registry（`registry.npmjs.org`）。镜像的元数据和包是分开同步的，刚发布的版本可能查得到却装不到——这正是默认钉官方源、配置源必须通过"装到版本 === 目标"校验的原因。
 

@@ -68,7 +68,7 @@ import {
   type CustomGatewayEntry,
   type ModelId,
 } from '../provider/provider.js';
-import { CONTEXT_BUDGET_CHOICES, loadConfig, normalizeAutoCompact, normalizeNotifications, writeContextTokens } from '../config.js';
+import { CONTEXT_BUDGET_CHOICES, loadConfig, normalizeAutoCompact, normalizeNotifications, resolveExploreStallThreshold, writeContextTokens } from '../config.js';
 import { notifyBgExit, notifyPermissionWait, notifyTurnEnd, runStopKind } from '../notify.js';
 import { speakPermissionWait, speakTurnDone, speakTurnError } from '../speech.js';
 import {
@@ -1467,6 +1467,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           loopMessages = copy;
         }
         const turnBudget = resolveContextTokens(ctx.modelId);
+        const exploreStallThreshold = resolveExploreStallThreshold();
         // A finished checklist has told its story by the next turn: drop it
         // so the panel hides and the next task starts from a clean list.
         const prevTodos = toolSessionRef.current.todos;
@@ -1495,6 +1496,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           ...(turnBudget.enabled && turnBudget.tokens > 0
             ? { contextTokens: turnBudget.tokens }
             : {}),
+          exploreStallThreshold,
           signal: controller.signal,
           toolSession: toolSessionRef.current,
           snapshot,

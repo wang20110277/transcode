@@ -532,9 +532,82 @@ describe('runAgentLoop', () => {
 
     const nudge = result.messages.find(
       (message) =>
-        message.getType() === 'ai' && message.content.toString().includes('Stop exploring'),
+        message.getType() === 'tool' && message.content.toString().includes('Stop exploring'),
     );
     expect(nudge).toBeDefined();
+  });
+
+  test('stall nudge rides the next tool result as a <system-reminder>, not a fabricated AI turn', async () => {
+    const exploreTool: AgentTool = {
+      ...fakeTool,
+      isMutating: false,
+      async execute() {
+        return 'ok';
+      },
+    };
+    const steps = Array.from({ length: 40 }, (_, i) => ({
+      tool: 'fake' as const,
+      args: JSON.stringify({ n: i }),
+    }));
+
+    const result = await runAgentLoop({
+      model: scriptedModel(steps),
+      cwd: '/tmp',
+      messages: [],
+      systemPrompt: 'test',
+      tools: [exploreTool],
+      onEvent: () => {},
+    });
+
+    // No fabricated assistant turn: the transcript stays honest.
+    expect(
+      result.messages.some(
+        (message) =>
+          message.getType() === 'ai' && message.content.toString().includes('Stop exploring'),
+      ),
+    ).toBe(false);
+    // Exactly one ToolMessage carries the reminder, appended to its output.
+    const reminders = result.messages.filter(
+      (message) =>
+        message.getType() === 'tool' &&
+        message.content.toString().includes('<system-reminder>You have made'),
+    );
+    expect(reminders.length).toBe(1);
+    expect(reminders[0]!.content.toString()).toMatch(
+      /^ok\n\n<system-reminder>You have made \d+ tool calls/, 
+    );
+  });
+
+  test('exploreStallThreshold option moves the nudge earlier', async () => {
+    const exploreTool: AgentTool = {
+      ...fakeTool,
+      isMutating: false,
+      async execute() {
+        return 'ok';
+      },
+    };
+    const steps = Array.from({ length: 20 }, (_, i) => ({
+      tool: 'fake' as const,
+      args: JSON.stringify({ n: i }),
+    }));
+
+    const result = await runAgentLoop({
+      model: scriptedModel(steps),
+      cwd: '/tmp',
+      messages: [],
+      systemPrompt: 'test',
+      tools: [exploreTool],
+      exploreStallThreshold: 10,
+      onEvent: () => {},
+    });
+
+    expect(
+      result.messages.some(
+        (message) =>
+          message.getType() === 'tool' &&
+          message.content.toString().includes('You have made 10 tool calls'),
+      ),
+    ).toBe(true);
   });
 
   test('no exploration nudge when the model acted early', async () => {
@@ -562,7 +635,7 @@ describe('runAgentLoop', () => {
 
     const nudge = result.messages.find(
       (message) =>
-        message.getType() === 'ai' && message.content.toString().includes('Stop exploring'),
+        message.getType() === 'tool' && message.content.toString().includes('Stop exploring'),
     );
     expect(nudge).toBeUndefined();
   });
@@ -597,7 +670,7 @@ describe('runAgentLoop', () => {
 
     const nudges = result.messages.filter(
       (message) =>
-        message.getType() === 'ai' && message.content.toString().includes('reply with a summary'),
+        message.getType() === 'tool' && message.content.toString().includes('reply with a summary'),
     );
     expect(nudges.length).toBe(1);
   });
@@ -619,7 +692,7 @@ describe('runAgentLoop', () => {
 
     const wrapUp = result.messages.find(
       (message) =>
-        message.getType() === 'ai' && message.content.toString().includes('reply with a summary'),
+        message.getType() === 'tool' && message.content.toString().includes('reply with a summary'),
     );
     expect(wrapUp).toBeUndefined();
   });
@@ -721,7 +794,7 @@ describe('runAgentLoop', () => {
 
     const wrapUp = result.messages.find(
       (message) =>
-        message.getType() === 'ai' && message.content.toString().includes('reply with a summary'),
+        message.getType() === 'tool' && message.content.toString().includes('reply with a summary'),
     );
     // Regression: a misjudged "mutating" bash used to falsely announce
     // "the deliverable has already been written" and abort honest work.
