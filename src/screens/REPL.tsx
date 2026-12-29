@@ -83,7 +83,7 @@ import { runAgentLoop, type PermissionRequest } from '../agent/loop.js';
 import { lastCwdPath } from '../agent/memory.js';
 import { withPlanMode } from '../agent/system-prompt.js';
 import { AGENT_TOOL_NAMES, AGENT_TOOLS, createToolSession } from '../agent/tools/index.js';
-import { createReplBgExitHandler, isMonitorWakeText, monitorWakeDisplay, monitorWakeStillWanted } from '../agent/tools/monitor.js';
+import { createReplBgExitHandler } from '../agent/tools/monitor.js';
 import { getPermissionMode, nextPermissionMode, setPermissionMode, subscribePermissionMode, type PermissionMode } from '../agent/permission.js';
 import { loadMcpSources, mergeMcpSources } from '../mcp/config.js';
 import { McpManager, setMcpManager } from '../mcp/manager.js';
@@ -168,13 +168,8 @@ interface HistoryEntry {
    * (first entry) and the entry that lands a model switch.
    */
   banner?: BannerData;
-  /**
-   * True when this turn was NOT typed by the user — a monitor wake injected
-   * by a background task's exit. Rendered without the `> ` input gutter (the
-   * transcript must not read as if the human had typed it) and left out of
-   * up-arrow input recall.
-   */
-  notice?: boolean;
+  /** Display-only status, never part of the input or model conversation. */
+  notice?: string;
   /**
    * Round-tail efficiency line (Σ in … tokens · … tok/s · 耗时 … · 完成 …)
    * of the PREVIOUS round, landed into the static history when the next turn
@@ -344,9 +339,6 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     liveOutput: string;
     /** Input echo shown at the top of the live region while a turn runs. */
     turnInput: string;
-    /** The running turn is an injected wake (not user-typed): the live echo
-     * is rendered as a dimmed notice without the `> ` gutter. */
-    turnNotice: boolean;
   }
   // The banner for the model in use right now. /clear prints it again, so it
   // must be read from the current prop, never from a copy kept at mount: the
@@ -380,7 +372,6 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     generation: 0,
     liveOutput: '',
     turnInput: '',
-    turnNotice: false,
   }));
   const liveOutputRef = useRef('');
   const turnDisplayRef = useRef('');
@@ -616,17 +607,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // One tool session per process: bash cwd and read-file state persist
   // across prompts, like the ACP session.
   const toolSessionRef = useRef(createToolSession(process.cwd()));
-  // Late-bound runChat injector for monitor wake-ups: written during render
-  // (same pattern as handleSubmitRef at the bottom) — a bg task's exit may
-  // land between renders, and the injected prompt must go through the
-  // CURRENT runChat (busy-guard re-queues, finally auto-continues).
-  const bgInjectRef = useRef<(text: string, display: string) => void>(() => {});
-  /** Install the bg-exit handler on the CURRENT tool session: every exit
-   * pushes its stats event and rings the bell; agent-registered monitors
-   * additionally inject the synthetic wake prompt. New sessions (resume /
-   * new conversation) start without handlers — their reset sites call this
-   * directly; the per-render call below covers the initial session (all
-   * deps are refs, read live, so the closure stays correct). */
+  // Defer display while busy: wait/bash_output/cancel may consume the notice
+  // before this turn ends. Never route an exit through the prompt queue.
+  const showBgNotice = useCallback((notice: string) => {
+    addHistory({ input: '', output: '', notice });
+  }, [addHistory]);
   const installBgExitHandler = () => {
     toolSessionRef.current.onBgExit = createReplBgExitHandler({
       session: toolSessionRef.current,
@@ -635,7 +620,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       bell: (message) => {
         notifyBgExit(message, normalizeNotifications(loadConfig().notifications));
       },
-      inject: (text, display) => bgInjectRef.current(text, display),
+      busy: () => busyRef.current,
+      notice: showBgNotice,
     });
   };
   installBgExitHandler();
@@ -1048,7 +1034,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   const setBusyBoth = useCallback((v: boolean) => {
     busyRef.current = v;
     setBusy(v);
-  }, []);
+    if (!v) {
+      const notices = toolSessionRef.current.pendingMonitorNotices;
+      for (const notice of notices.values()) showBgNotice(notice);
+      notices.clear();
+    }
+  }, [showBgNotice]);
 
   /** Shared resume flow: auto-compact over-long sessions, then load + render. */
   const resumeWith = async (record: SessionRecord, inputLine: string, keepTurns = DEFAULT_KEEP_TURNS) => {
@@ -1124,9 +1115,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   };
 
   /** Show the input echo at the top of the live region while a turn runs. */
-  const beginTurnLive = useCallback((display: string, notice = false) => {
+  const beginTurnLive = useCallback((display: string) => {
     turnDisplayRef.current = display;
-    setChat(prev => ({ ...prev, turnInput: display, turnNotice: notice }));
+    setChat(prev => ({ ...prev, turnInput: display }));
   }, []);
 
   /**
@@ -1143,8 +1134,6 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       prefix?: string;
       suffix?: string;
       hiddenLines?: string[];
-      /** Injected (not user-typed) turn — see HistoryEntry.notice. */
-      notice?: boolean;
     }) => {
       streamAppendRef.current?.flush();
       const output = `${entry.prefix ?? ''}${liveOutputRef.current}${entry.suffix ?? ''}`;
@@ -1165,11 +1154,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           inputEcho,
           output,
           hiddenLines: entry.hiddenLines,
-          ...(entry.notice ? { notice: true } : {}),
         }],
         liveOutput: '',
         turnInput: '',
-        turnNotice: false,
       }));
     },
     [],
@@ -1318,31 +1305,16 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
   const runChat = useCallback(
     async (text: string, display?: string) => {
-      // An injected monitor wake is not something the user typed: the landed
-      // entry is marked so the transcript renders it without the `> ` input
-      // gutter. Detected from the text itself, which covers BOTH delivery
-      // paths — direct injection (bgInjectRef) and a busy-queue replay (which
-      // carries the full wake text through handleSubmit → runChat).
-      const injected = isMonitorWakeText(text);
       // Concurrency guard (#9): the queue continuation and a user Enter can
       // both reach here across an await boundary; this is the single choke
       // point, so re-queue instead of running a second concurrent turn.
       if (busyRef.current) {
-        // A wake prompt whose result was consumed while it waited is stale:
-        // the model already saw the exit in the running turn (monitor wait /
-        // bash_output). Drop it — queueing it would replay the echo one turn
-        // later.
-        if (!monitorWakeStillWanted(toolSessionRef.current, text)) return;
         // Queue the DISPLAY form: pasted turns hold only their token, and
         // a queued /skill re-enters handleSubmit as "/name args" to be
         // re-resolved fresh (not its expanded 16k body). A slash-form
         // display was already recorded at handleSubmit entry — mark it so
         // the replay does not count the dispatch twice (#61).
-        // EXCEPTION — a monitor wake queues its FULL text: the replay must
-        // hand the model the complete wake instruction (the one-line display
-        // carries no "read the output" directive), and the queue-drain
-        // staleness check matches on this form.
-        const queuedForm = isMonitorWakeText(text) ? text : (display ?? text);
+        const queuedForm = display ?? text;
         applyQueue({
           type: 'enqueue',
           text: queuedForm,
@@ -1361,12 +1333,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       // Landed-echo form: the display text with its tokens expanded against
       // the same map — the landed record shows what was sent, while the busy
       // echo above stays compact (live-region tail budget).
-      // An injected wake lands its ONE-LINE notice form, never the raw
-      // instruction: a busy-queue replay arrives here with no `display` (the
-      // queue stores the full text), so recover the notice line from it.
-      const echoText = injected
-        ? (display ?? monitorWakeDisplay(text) ?? text)
-        : expandPasteTokens(display ?? text, pasteContents).text;
+      const echoText = expandPasteTokens(display ?? text, pasteContents).text;
       turnEchoRef.current = echoText;
       const modelText = pasteExpansion.text;
       setBusyBoth(true);
@@ -1379,9 +1346,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       // THIS turn's echo, not the previous turn's stale display ref.
       // `input` keeps the SUBMITTED form (paste tokens intact) — up-arrow
       // recall re-expands it against the session-lifetime content map (#63);
-      // `inputEcho` carries the expanded form separately. An injected wake
-      // stores its notice line in both.
-      turnDisplayRef.current = injected ? echoText : (display ?? text);
+      // `inputEcho` carries the expanded form separately.
+      turnDisplayRef.current = display ?? text;
 
       let endedNaturally = false;
       let turnHiddenLines: string[] | undefined;
@@ -1424,7 +1390,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         // SUBMITTED form (turnDisplayRef, paste tokens intact) — NOT echoText:
         // the live echo stays compact, and the landed entry's `input` keeps the
         // token form up-arrow recall needs (#63).
-        beginTurnLive(turnDisplayRef.current, injected);
+        beginTurnLive(turnDisplayRef.current);
         // Fixed for the turn: the mode may be switched while the agent runs.
         const planMode = getPermissionMode() === 'plan';
 
@@ -1675,7 +1641,6 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           input: turnDisplayRef.current,
           inputEcho: turnEchoRef.current,
           hiddenLines: turnHiddenLines,
-          ...(injected ? { notice: true } : {}),
         });
         setBusyBoth(false);
         abortRef.current = undefined;
@@ -1998,14 +1963,6 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     // "reuse the saved key" (the prompt's 回车沿用 hint).
     const trimmed = resolveSubmitInput(phase, raw);
     if (trimmed === null) return;
-
-    // Queue REPLAY of a monitor wake whose result the turn that queued it
-    // already delivered (monitor wait / bash_output consumed it): replaying
-    // would echo the exit one turn later. The staleness re-check belongs
-    // HERE — the queue can also be frozen (cancel/error) and resumed much
-    // later, long past the enqueue-time check. Only queue replays are
-    // screened; a live user Enter is never dropped by this guard.
-    if (fromQueue && !monitorWakeStillWanted(toolSessionRef.current, trimmed)) return;
 
     if (phase === 'vendor_apikey' || phase === 'model_apikey' || phase === 'model_check') {
       // This submit never reaches runChat, so paste tokens expand here:
@@ -2535,17 +2492,6 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // same commit's aftermath, and an effect-run assignment would leave a
   // stale no-op handler for that window (a queued prompt would vanish).
   handleSubmitRef.current = handleSubmit;
-  // Same render-time late-binding for the bg monitor's wake-up: the exit
-  // handler injects through this ref, so an injected prompt runs through
-  // the CURRENT runChat — busy re-queues it, the finally auto-continues.
-  // A wake prompt whose result has since been consumed (the turn read it
-  // via monitor wait / bash_output between enqueue and delivery) is dropped
-  // whole: it would only echo news the model just received. register-then-
-  // wait is the canonical echo case.
-  bgInjectRef.current = (text, display) => {
-    if (!monitorWakeStillWanted(toolSessionRef.current, text)) return;
-    void runChat(text, display);
-  };
 
   // Ink binds the key handler in an effect, which React runs only after the
   // frame is drawn — and late, when the machine is busy. A key that arrives
@@ -3291,11 +3237,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     }
 
     if (phase === 'idle' && key.upArrow) {
-      // Only user-typed turns are recallable: an injected monitor wake is not
-      // something the human wrote, and up-arrow must never hand them its raw
-      // [系统通告] instruction as if they had. Landed token-line carriers
-      // (input: '') are bookkeeping, not input — excluded the same way.
-      const inputs = chat.history.filter(h => !h.notice && !h.tokenLine).map(h => h.input);
+      const inputs = chat.history.map(h => h.input).filter(Boolean);
       if (inputs.length === 0) return;
 
       if (historyIndex === -1) {
@@ -3314,7 +3256,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     if (phase === 'idle' && key.downArrow) {
       if (historyIndex === -1) return;
 
-      const inputs = chat.history.filter(h => !h.notice).map(h => h.input);
+      const inputs = chat.history.map(h => h.input).filter(Boolean);
       const newIndex = historyIndex + 1;
 
       if (newIndex >= inputs.length) {
@@ -3451,26 +3393,16 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             {entry.input && (
               <Box flexDirection="column">
                 <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
-                {entry.notice ? (
-                  // An injected monitor wake, not something the user typed:
-                  // no `> ` gutter, dimmed, so the transcript never reads as
-                  // if the human had entered it.
-                  <Text color="gray" dimColor>{truncateEchoDisplay(entry.inputEcho ?? entry.input)}</Text>
-                ) : (
-                  <Box>
-                    <Text color="green" bold>&gt; </Text>
-                    <Text color={BRAND_GREEN} bold>{truncateEchoDisplay(entry.inputEcho ?? entry.input)}</Text>
-                  </Box>
-                )}
+                <Box>
+                  <Text color="green" bold>&gt; </Text>
+                  <Text color={BRAND_GREEN} bold>{truncateEchoDisplay(entry.inputEcho ?? entry.input)}</Text>
+                </Box>
                 <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
               </Box>
             )}
-            {entry.tokenLine && (
-              // A previous round's efficiency line landed at the next turn's
-              // start (0.41.0): dimmed, no `> ` gutter — it is bookkeeping,
-              // not something the user typed.
+            {(entry.notice || entry.tokenLine) && (
               <Box marginLeft={2}>
-                <Text color="gray" dimColor>{entry.tokenLine}</Text>
+                <Text color="gray" dimColor>{entry.notice ?? entry.tokenLine}</Text>
               </Box>
             )}
             {entry.output && (
@@ -3505,15 +3437,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       {busy && chat.turnInput && (
         <Box flexDirection="column">
           <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
-          {chat.turnNotice ? (
-            // Injected wake running: dimmed, no `> ` gutter (see HistoryEntry.notice).
-            <Text color="gray" dimColor>{chat.turnInput}</Text>
-          ) : (
-            <Box>
-              <Text color="green" bold>&gt; </Text>
-              <Text color={BRAND_GREEN} bold>{chat.turnInput}</Text>
-            </Box>
-          )}
+          <Box>
+            <Text color="green" bold>&gt; </Text>
+            <Text color={BRAND_GREEN} bold>{chat.turnInput}</Text>
+          </Box>
           <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
         </Box>
       )}

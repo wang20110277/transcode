@@ -166,7 +166,7 @@ REPL 启动时会在后台顺带检查一次更新（默认每次启动都查，
 - `"notifications": { "enabled": true, "minSeconds": 10 }` 回合完成/出错与权限等待时的终端铃通知（OSC 9 系统通知 + BEL 兜底，写 stderr，不污染 `run --format json` 的 stdout）。短于 `minSeconds` 秒的轮不响，`0` 每轮响；Esc 取消与用户中断不响。`"notifications": false` 一键关。ACP 不发铃——宿主经 `stopReason` 自建通知。
 - `"notifications": { "voice": { "enabled": true } }` 同样时机追加**语音播报**（macOS `say` / Windows 系统语音 / Linux `spd-say`→`espeak`，均为系统自带、无需安装）：权限等待念「需要您确认一下，…」，回合结束念「任务完成」加一句简短的小结（小模型生成，失败退回复复首行；简短由提示词约束，仅失控超长才在 200 字符处兜底截断），出错念「任务出错」。语音与铃同门控、**默认关**——只在铃响时发声，短轮与取消照旧静默；`"speaker": "Tingting"` 可指定嗓音名（Windows 如 `Huihui`，缺省用系统默认）。
 - `"monitor": { "intervalSeconds": 300 }` 后台任务监控（`monitor` 工具）的兜底轮询间隔，秒，取值 1–3600，默认 180（3 分钟）。退出检测本身是瞬时的（spawn 的 close 钩子），轮询只在句柄丢失的极端情况下兜底，调大不损失灵敏度、只是兜底更迟。
-- `"agent": { "exploreStallThreshold": 60 }` 探索停滞提醒阈值：一轮里连续多少次只读工具调用（无任何改动）后提醒模型停止探索、开始交付，取值 10–500，默认 30。提醒以 `<system-reminder>` 附在下一个工具结果里注入（不伪造助手发言）；再过 15 次仍无改动则硬停（`stalled`）。模型探索风格保守（常先大量读再动手）时可调大。
+- `"agent": { "exploreStallThreshold": 60 }` 探索停滞提醒阈值：一轮里连续多少次只读工具调用（无任何改动）后提醒模型停止探索、开始交付，取值 10–500，默认 30。提醒只在紧接着的一次模型请求中临时附加，不显示在终端，也不保存到会话历史；再过 15 次仍无改动则硬停（`stalled`）。模型探索风格保守（常先大量读再动手）时可调大。
 
 这几个字段也可以用命令改（免手改 JSON）：
 
@@ -316,7 +316,7 @@ ACP 默认权限模式是 `auto`（与 REPL 一致）：变更类操作直接执
 | `grep` | 正则搜索：上下文行（`context`）、跨行匹配（`multiline`）、`.gitignore` 感知 | 否 |
 | `bash` | 用户 shell 执行；**cd 跨调用持久**、登录环境快照、进程组 kill、头尾截断；`run_in_background` 后台运行 | 是（只读命令免确认） |
 | `bash_output` | 读取后台任务输出（`task_id` 可选，`wait: true` 等待最多 5s；无 id 时列出全部任务） | 否 |
-| `monitor` | 后台任务监控：注册"退出时叫我"（`interval_seconds` 兜底轮询，默认 3 分钟；默认值可经 `monitor.intervalSeconds` 配置，见「后台任务监控」）；`wait: true` 阻塞至退出（上限 10 分钟）；`cancel: true` 撤注册——结果已另有来路时用，见「后台任务监控」 | 否 |
+| `monitor` | 后台任务监控：注册退出通知（仅显示，不自动发起对话）（`interval_seconds` 兜底轮询，默认 3 分钟；默认值可经 `monitor.intervalSeconds` 配置，见「后台任务监控」）；`wait: true` 阻塞至退出（上限 10 分钟）；`cancel: true` 撤注册——结果已另有来路时用，见「后台任务监控」 | 否 |
 | `todo_write` | 任务清单（`[x]/[~]/[ ]`），多步任务防漂移；清单由输入框上方的常驻面板实时展示，回执只报一行计数（见「渲染与交互」） | 否 |
 | `ask_model` | 单次问答式分派：把子问题发给某角色的模型，答案回入对话 | 否 |
 | `dispatch_agent` | 派发子 Agent：独立模型 + 工具白名单 + 自己的回合循环，只回传最终报告 | 是 |
@@ -329,11 +329,9 @@ ACP 默认权限模式是 `auto`（与 REPL 一致）：变更类操作直接执
 
 所有路径默认限制在任务 workspace（`cwd`）内；`..` 越界会被拒绝，除非显式设置 `TRANSCODE_ALLOW_OUTSIDE_CWD=1`。
 
-**后台任务监控**：`run_in_background` 起的后台任务退出时不再无人知晓——终端铃（`notifications.enabled` 门控，秒级退出的任务也响）报一声"完成/出错 + 退出码"；Agent 想接棒时调 `monitor(task_id)` 显式注册，任务退出后 REPL 注入一条合成提醒把 Agent 唤醒接续处理（正忙时排队，跑完当前轮自动接上；已切换会话后陈旧注入静默——不串话到新会话，但兜底铃仍报）。`interval_seconds` 只管兜底轮询（退出通常由 spawn 的 close 钩子瞬时检测，兜底轮询的默认间隔为 3 分钟，可用 `transcode config set monitor.intervalSeconds <秒>` 调整，1–3600）；`wait: true` 阻塞至退出（上限 10 分钟、可被取消），是 ACP 宿主下的 turn 内接棒形态——ACP 无自主开轮通道，空闲退出改发 `notice` 更新（宿主须在 initialize 声明 `clientCapabilities.session.notices`，未声明不发）。退出结局（退出码、时长、成败）一并记入会话统计，`transcode stats` 报告多一行"后台任务: N 个 · 失败 M% · 平均 X 分钟"——只有会话存活期观测到的退出才计数（后台任务可能比 CLI 进程活得久）。
+**后台任务监控**：`run_in_background` 起的后台任务退出时不再无人知晓——终端铃（`notifications.enabled` 门控，秒级退出的任务也响）报一声"完成/出错 + 退出码"；调用 `monitor(task_id)` 注册后，REPL 额外显示一行 `🔔 bg-N 已退出 (exit N)`。这条通知不进入输入框、排队列表或模型上下文，也不会自动开始新一轮。忙时等当前轮结束再显示；如果已经通过 `wait: true` 或 `bash_output` 拿到退出结果，就不重复显示。需要模型在当前轮继续处理结果时，使用 `monitor(task_id, wait: true)`。`interval_seconds` 只管兜底轮询（退出通常由 spawn 的 close 钩子瞬时检测，兜底轮询的默认间隔为 3 分钟，可用 `transcode config set monitor.intervalSeconds <秒>` 调整，1–3600）；`wait: true` 阻塞至退出（上限 10 分钟、可被取消），是 ACP 宿主下的 turn 内接棒形态——ACP 无自主开轮通道，空闲退出改发 `notice` 更新（宿主须在 initialize 声明 `clientCapabilities.session.notices`，未声明不发）。退出结局（退出码、时长、成败）一并记入会话统计，`transcode stats` 报告多一行"后台任务: N 个 · 失败 M% · 平均 X 分钟"——只有会话存活期观测到的退出才计数（后台任务可能比 CLI 进程活得久）。
 
-**`cancel: true` 撤注册**：结果已经另有来路（自己 `tail` 了日志、任务已被取代）时调 `monitor(task_id, cancel: true)`，退出时就不再唤醒——包括**已经排队**的那条（撤注册走消费语义，不只是清条目）。它不是单向门：对仍在跑的任务重新 `monitor(task_id)` 会重新挂上，唤醒照常。
-
-**唤醒不是用户输入**：注入的唤醒文本以 `[系统通告]` 打头（与 `/undo`、`/cd` 的系统通告同族），在转录里渲染为**不带 `> ` 输入符的 dim 通告行**，也不进 ↑/↓ 输入回溯——你看到的 `🔔 bg-N 已退出 (exit N)` 不会被读成自己敲的话。模型收到的仍是完整指令（含 `bash_output` 该怎么读），只是不再冒充用户消息。
+**`cancel: true` 撤注册**：`monitor(task_id, cancel: true)` 取消监控并清除尚未显示的退出通知，不会停止后台任务，也不影响终端铃和统计。任务仍在运行时可以重新注册。
 
 上表“是否需要授权”说的是默认行为；命中 allow 规则的调用免问，命中 deny 规则的直接拒绝，见「权限规则」。
 

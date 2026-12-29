@@ -513,7 +513,7 @@ async function runAgentLoopInner(
   let stallNudged = false;
   let callsAtStallNudge = 0;
   let wrapUpNudged = false;
-  /** One-shot <system-reminder> queued by a nudge; rides the next ToolMessage. */
+  // A nudge belongs only to the next model request, never to UI events or history.
   let pendingReminder: string | undefined;
   let malformedStrikes = 0;
   // Empty-response retry state (thinking-model silent stops).
@@ -553,6 +553,19 @@ async function runAgentLoopInner(
       }
     }
 
+    // Use a copy so retries see the same reminder, but later requests,
+    // compaction and saved sessions see only the actual tool output.
+    let requestMessages = messages;
+    const last = messages.at(-1);
+    if (pendingReminder && last instanceof ToolMessage) {
+      requestMessages = [...messages.slice(0, -1), new ToolMessage({
+        content: withSystemReminder(last.content, pendingReminder),
+        tool_call_id: last.tool_call_id,
+        name: last.name,
+      })];
+    }
+    pendingReminder = undefined;
+
     const partials = new Map<number, PartialToolCall>();
     let text = '';
     let finalChunk: AIMessageChunk | undefined;
@@ -574,7 +587,7 @@ async function runAgentLoopInner(
       // together with its tokens, keeping the tok/s basis symmetric.
       const attemptStartMs = Date.now();
       try {
-        const stream = await runnable.stream(messages, {
+        const stream = await runnable.stream(requestMessages, {
           signal: options.signal,
         });
 
@@ -879,30 +892,21 @@ async function runAgentLoopInner(
 
       messages.push(
         new ToolMessage({
-          content: pendingReminder === undefined
-            ? toolContent
-            : withSystemReminder(toolContent, pendingReminder),
+          content: toolContent,
           tool_call_id: toolCallId,
           name: call.name,
         }),
       );
-      pendingReminder = undefined;
     }
 
     if (!hasActed && !stallNudged && totalToolCalls >= EXPLORE_STALL_THRESHOLD) {
       stallNudged = true;
       callsAtStallNudge = totalToolCalls;
-      const nudge =
+      pendingReminder =
         `You have made ${totalToolCalls} tool calls without producing any edits or output. ` +
         'Stop exploring: synthesize what you already have and complete the task now ' +
         '(edit or write the deliverable, or answer directly). If you need file contents, ' +
         'read_file returns up to 2000 lines in one call — do not paginate with grep/sed windows.';
-      // Injected as a <system-reminder> appended to the NEXT ToolMessage
-      // (Claude Code style) instead of a fabricated AIMessage: the transcript
-      // stays honest (the model never "said" this) and the UI renders it as
-      // part of the tool result, not a phantom assistant turn.
-      pendingReminder = nudge;
-      await options.onEvent({ type: 'text', text: `\n⚠ ${nudge}\n` });
     } else if (
       !hasActed &&
       stallNudged &&
@@ -923,12 +927,10 @@ async function runAgentLoopInner(
       callsSinceAction >= WRAP_UP_GAP
     ) {
       wrapUpNudged = true;
-      const nudge =
+      pendingReminder =
         `The deliverable has already been written, but you have made ${callsSinceAction} ` +
         'more tool calls since. Run any final verification now if truly needed, then ' +
         'reply with a summary of what changed and stop — further exploration is not needed.';
-      pendingReminder = nudge;
-      await options.onEvent({ type: 'text', text: `\n⚠ ${nudge}\n` });
     }
   }
 

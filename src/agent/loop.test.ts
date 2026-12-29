@@ -35,10 +35,11 @@ function stubModel(): BaseChatModel {
 type ScriptStep = { tool: string; args?: string } | { text: string };
 
 /** Replays a scripted sequence: one step per stream call, then ends. */
-function scriptedModel(steps: ScriptStep[]): BaseChatModel {
+function scriptedModel(steps: ScriptStep[], requests?: BaseMessage[][]): BaseChatModel {
   let calls = 0;
   const runnable = {
-    async stream(): Promise<AsyncIterable<{ content: unknown; tool_call_chunks?: unknown[] }>> {
+    async stream(messages: BaseMessage[]): Promise<AsyncIterable<{ content: unknown; tool_call_chunks?: unknown[] }>> {
+      requests?.push([...messages]);
       const step = steps[calls++] ?? { text: 'done' };
       const chunk =
         'tool' in step
@@ -506,7 +507,8 @@ describe('runAgentLoop', () => {
     }
   });
 
-  test('nudges the model after prolonged exploration without any mutation', async () => {
+  test('30 read-only calls: no reminder in streamed text, tool events or saved history', async () => {
+    const events: AgentEvent[] = [];
     // read-only tool (isMutating false): pure exploration, never "acts".
     const exploreTool: AgentTool = {
       ...fakeTool,
@@ -527,17 +529,16 @@ describe('runAgentLoop', () => {
       messages: [],
       systemPrompt: 'test',
       tools: [exploreTool],
-      onEvent: () => {},
+      onEvent: event => { events.push(event); },
     });
 
-    const nudge = result.messages.find(
-      (message) =>
-        message.getType() === 'tool' && message.content.toString().includes('Stop exploring'),
-    );
-    expect(nudge).toBeDefined();
+    expect(events.filter(e => e.type === 'text')).toEqual([{ type: 'text', text: 'done' }]);
+    expect(JSON.stringify(events)).not.toContain('Stop exploring');
+    expect(JSON.stringify(result.messages)).not.toContain('Stop exploring');
   });
 
-  test('stall nudge rides the next tool result as a <system-reminder>, not a fabricated AI turn', async () => {
+  test('the stall nudge is sent only on the request immediately after call 30', async () => {
+    const requests: BaseMessage[][] = [];
     const exploreTool: AgentTool = {
       ...fakeTool,
       isMutating: false,
@@ -551,7 +552,7 @@ describe('runAgentLoop', () => {
     }));
 
     const result = await runAgentLoop({
-      model: scriptedModel(steps),
+      model: scriptedModel(steps, requests),
       cwd: '/tmp',
       messages: [],
       systemPrompt: 'test',
@@ -559,23 +560,12 @@ describe('runAgentLoop', () => {
       onEvent: () => {},
     });
 
-    // No fabricated assistant turn: the transcript stays honest.
-    expect(
-      result.messages.some(
-        (message) =>
-          message.getType() === 'ai' && message.content.toString().includes('Stop exploring'),
-      ),
-    ).toBe(false);
-    // Exactly one ToolMessage carries the reminder, appended to its output.
-    const reminders = result.messages.filter(
-      (message) =>
-        message.getType() === 'tool' &&
-        message.content.toString().includes('<system-reminder>You have made'),
-    );
-    expect(reminders.length).toBe(1);
-    expect(reminders[0]!.content.toString()).toMatch(
-      /^ok\n\n<system-reminder>You have made \d+ tool calls/, 
-    );
+    expect(result.stopReason).toBe('end_turn');
+    const reminders = requests.flat().filter(m => m.content.toString().includes('Stop exploring'));
+    expect(reminders).toHaveLength(1);
+    expect(requests[30]?.at(-1)).toBe(reminders[0]);
+    expect(reminders[0]?.getType()).toBe('tool');
+    expect(reminders[0]?.content).toMatch(/^ok\n\n<system-reminder>You have made 30 tool calls/);
   });
 
   test('exploreStallThreshold option moves the nudge earlier', async () => {
@@ -591,8 +581,9 @@ describe('runAgentLoop', () => {
       args: JSON.stringify({ n: i }),
     }));
 
-    const result = await runAgentLoop({
-      model: scriptedModel(steps),
+    const requests: BaseMessage[][] = [];
+    await runAgentLoop({
+      model: scriptedModel(steps, requests),
       cwd: '/tmp',
       messages: [],
       systemPrompt: 'test',
@@ -602,7 +593,7 @@ describe('runAgentLoop', () => {
     });
 
     expect(
-      result.messages.some(
+      requests.flat().some(
         (message) =>
           message.getType() === 'tool' &&
           message.content.toString().includes('You have made 10 tool calls'),
@@ -624,8 +615,9 @@ describe('runAgentLoop', () => {
       args: JSON.stringify({ n: i }),
     }));
 
-    const result = await runAgentLoop({
-      model: scriptedModel(steps),
+    const requests: BaseMessage[][] = [];
+    await runAgentLoop({
+      model: scriptedModel(steps, requests),
       cwd: '/tmp',
       messages: [],
       systemPrompt: 'test',
@@ -633,7 +625,7 @@ describe('runAgentLoop', () => {
       onEvent: () => {},
     });
 
-    const nudge = result.messages.find(
+    const nudge = requests.flat().find(
       (message) =>
         message.getType() === 'tool' && message.content.toString().includes('Stop exploring'),
     );
@@ -659,16 +651,20 @@ describe('runAgentLoop', () => {
       })),
     ];
 
+    const requests: BaseMessage[][] = [];
+    const events: AgentEvent[] = [];
     const result = await runAgentLoop({
-      model: scriptedModel(steps),
+      model: scriptedModel(steps, requests),
       cwd: '/tmp',
       messages: [],
       systemPrompt: 'test',
       tools: [reader, writeFile],
-      onEvent: () => {},
+      onEvent: event => { events.push(event); },
     });
 
-    const nudges = result.messages.filter(
+    expect(JSON.stringify(events)).not.toContain('reply with a summary');
+    expect(JSON.stringify(result.messages)).not.toContain('reply with a summary');
+    const nudges = requests.flat().filter(
       (message) =>
         message.getType() === 'tool' && message.content.toString().includes('reply with a summary'),
     );
@@ -676,12 +672,13 @@ describe('runAgentLoop', () => {
   });
 
   test('mutating bash does not count as a delivered file — no wrap-up nudge', async () => {
-    const result = await runAgentLoop({
+    const requests: BaseMessage[][] = [];
+    await runAgentLoop({
       model: scriptedModel(
         Array.from({ length: 45 }, (_, i) => ({
           tool: 'fake' as const,
           args: JSON.stringify({ n: i }),
-        })),
+        })), requests,
       ),
       cwd: '/tmp',
       messages: [],
@@ -690,7 +687,7 @@ describe('runAgentLoop', () => {
       onEvent: () => {},
     });
 
-    const wrapUp = result.messages.find(
+    const wrapUp = requests.flat().find(
       (message) =>
         message.getType() === 'tool' && message.content.toString().includes('reply with a summary'),
     );
@@ -783,8 +780,9 @@ describe('runAgentLoop', () => {
       })),
     ];
 
-    const result = await runAgentLoop({
-      model: scriptedModel(steps),
+    const requests: BaseMessage[][] = [];
+    await runAgentLoop({
+      model: scriptedModel(steps, requests),
       cwd: '/tmp',
       messages: [],
       systemPrompt: 'test',
@@ -792,7 +790,7 @@ describe('runAgentLoop', () => {
       onEvent: () => {},
     });
 
-    const wrapUp = result.messages.find(
+    const wrapUp = requests.flat().find(
       (message) =>
         message.getType() === 'tool' && message.content.toString().includes('reply with a summary'),
     );

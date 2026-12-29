@@ -167,7 +167,7 @@ const DEFAULT_MONITOR: NormalizedMonitor = {
  * tool's 1..3600 range so a value accepted here is one the tool accepts.
  * `monitor: false` also only re-defaults the interval: the backstop poll is
  * the only piece this block governs — the spawn close hook (the real exit
- * detector) and the REPL wake flow are not disableable from here.
+ * detector) and the REPL exit notice are independent of this setting.
  */
 export function normalizeMonitor(raw: unknown): NormalizedMonitor {
   if (raw === false) return { ...DEFAULT_MONITOR };

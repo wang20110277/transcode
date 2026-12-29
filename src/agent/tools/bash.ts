@@ -341,11 +341,8 @@ export const bashOutputTool: AgentTool = {
     const tail = lines.slice(-200).join('\n');
     const exited = !processAlive(task.pid);
     if (exited) {
-      // The exit summary is being handed to the model IN this turn: a
-      // pending monitor registration's wake injection would only echo a
-      // result the model just read — consume it. The exit record itself
-      // is NOT written here (bash_output is a read path; the close hook
-      // or the monitor tick owns the first-and-only fire).
+      // The in-turn result supersedes any deferred display notice. The
+      // close hook or monitor tick still owns the exit stats and bell.
       consumeMonitor(ctx.session, id);
     }
     return `${exited ? 'exited' : 'running'} ${task.id} (pid ${task.pid})\n${tail || '(no output yet)'}`;

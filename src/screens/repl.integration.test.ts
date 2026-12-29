@@ -12,13 +12,9 @@ import { AIMessageChunk } from '@langchain/core/messages';
 const textEvents: string[] = [];
 /** Captured generateTitle prompt: pins WHICH form the title model receives. */
 let titlePrompt = '';
-/** Captured monitor-wake stream input: the bg-monitor test asserts the
- * injected [系统通告] wake prompt actually reached the model. */
-let bgWakeInput = '';
-/** BG-ECHO coverage: stays '' when the queued wake is correctly dropped
- * (register-then-wait consumed it in-turn); anything else means the echo
- * leaked into an extra turn. */
-let bgEchoWakeInput = '';
+/** Snapshot every model call, including any unexpected automatic turn. */
+const bgRequests: string[] = [];
+const bgEchoRequests: string[] = [];
 let real: typeof import('../provider/provider.js');
 
 beforeAll(async () => {
@@ -31,15 +27,6 @@ beforeAll(async () => {
   // so the PERM-MARK branch needs its own per-scenario counter to reliably
   // emit the write_file round first and the closing text second.
   let permCall = 0;
-  // BG-MON coverage: same per-scenario reason as permCall — this branch
-  // runs its own three-round script (bg spawn + register, ack, wake).
-  let bgMonCall = 0;
-  // BG-ECHO coverage (register-then-wait echo suppression): round 1 spawns
-  // a bg task, registers a monitor, then WAITS in the same turn; the exit
-  // queues a wake while busy, the wait consumes the registration and hands
-  // the model the summary, round 2 closes — the queued wake must be
-  // dropped at queue replay, never reaching the model.
-  let bgEchoCall = 0;
   // TODO-PANEL coverage: round 1 writes a 6-item todo list (1 completed,
   // item 5 in progress), round 2 closes with text. The folded panel must
   // show only the header + active step; the old full-list render would put
@@ -98,22 +85,9 @@ beforeAll(async () => {
           if (JSON.stringify(input).includes('ERR-MARK')) {
             throw new Error('模拟失败');
           }
-          // BG-MON coverage (monitor wake seam, end to end): round 1 starts
-          // a real bg task and registers a monitor, round 2 acknowledges
-          // and ends the turn; the task's exit must inject the synthetic
-          // prompt, and the wake turn — THIS branch's notification case —
-          // must receive it (pinned via bgWakeInput).
           if (JSON.stringify(input).includes('BG-MON')) {
-            bgMonCall += 1;
-            const history = JSON.stringify(input);
-            if (history.includes('[系统通告] 后台任务')) {
-              bgWakeInput = history;
-              const wakeChunks = [new AIMessageChunk({ content: '收到退出通知,我来看看结果。' })];
-              return (async function* () {
-                for (const chunk of wakeChunks) yield chunk;
-              })();
-            }
-            if (bgMonCall === 1) {
+            bgRequests.push(JSON.stringify(input));
+            if (bgRequests.length === 1) {
               const spawnChunks = [
                 new AIMessageChunk({ content: '先起个后台任务并挂上监控。' }),
                 new AIMessageChunk({
@@ -131,22 +105,14 @@ beforeAll(async () => {
                 for (const chunk of spawnChunks) yield chunk;
               })();
             }
-            const ackChunks = [new AIMessageChunk({ content: '监控已挂,等它退出叫我。' })];
+            const ackChunks = [new AIMessageChunk({ content: bgRequests.length === 2 ? '已注册监控。' : '收到下一条输入。' })];
             return (async function* () {
               for (const chunk of ackChunks) yield chunk;
             })();
           }
           if (JSON.stringify(input).includes('BG-ECHO')) {
-            bgEchoCall += 1;
-            const history = JSON.stringify(input);
-            if (history.includes('[系统通告] 后台任务')) {
-              bgEchoWakeInput = history;
-              const echoChunks = [new AIMessageChunk({ content: '不该被唤醒:回声漏进来了。' })];
-              return (async function* () {
-                for (const chunk of echoChunks) yield chunk;
-              })();
-            }
-            if (bgEchoCall === 1) {
+            bgEchoRequests.push(JSON.stringify(input));
+            if (bgEchoRequests.length === 1) {
               const spawnChunks = [
                 new AIMessageChunk({ content: '注册后原地等待结果。' }),
                 new AIMessageChunk({
@@ -847,7 +813,7 @@ describe('回合完成通知(notifications config)', () => {
     }
   }, 20_000);
 
-  test('监控接棒:后台任务退出注入合成提醒,唤醒轮的模型收到 [系统通告]', async () => {
+  test('后台任务退出只显示通知，不开轮、不写下一条输入或模型历史', async () => {
     process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-bg-config.json';
     process.env.TRANSCODE_SESSIONS_DIR = '/tmp/transcode-repl-it-bg-sessions';
     process.env.TRANSCODE_STATS_DIR = '/tmp/transcode-repl-it-bg-stats';
@@ -866,22 +832,23 @@ describe('回合完成通知(notifications config)', () => {
     );
     try {
       pressEnter(instance, '起个后台任务并监控它 BG-MON');
-      // 全链路:起任务 → 注册 → 收尾(0.6s 后退出)→ 铃 + 注入 → 唤醒轮
-      // 流出收尾文本。正忙时注入走 busy-enqueue/auto-continue,同一终态。
-      const frame = await waitFor(instance, '收到退出通知,我来看看结果。', 10_000);
-      // 注入轮的 display 行落地在条目里
-      expect(frame).toContain('🔔 bg-1 已退出 (exit 0)');
-      expect(frame).toContain('收到退出通知,我来看看结果。');
-      // 注入文本真正抵达模型(脚本模型捕获的唤醒轮输入)
-      expect(bgWakeInput).toContain('[系统通告]');
-      expect(bgWakeInput).toContain('bash_output');
-      expect(bgWakeInput).toContain('exit 0');
-      // 注入的唤醒不是用户输入:落地行不得带 `> ` 输入符,且是 dim 通告形。
+      await waitFor(instance, '已注册监控。', 10_000);
+      instance.stdin.write('下一条真实输入');
+      const frame = await waitFor(instance, '🔔 bg-1 已退出 (exit 0)', 10_000);
+      expect(frame).toContain('下一条真实输入');
+      expect(bgRequests).toHaveLength(2);
+      expect(frame).not.toContain('⏎ [系统通告]');
       const landed = frame.split('\n').find((l) => l.includes('🔔 bg-1 已退出'));
       expect(landed).toBeDefined();
       expect(landed!.trimStart().startsWith('> ')).toBe(false);
+      instance.stdin.write('\r');
+      await waitFor(instance, '收到下一条输入。', 5_000);
+      expect(bgRequests).toHaveLength(3);
+      expect(bgRequests[2]).toContain('下一条真实输入');
+      expect(bgRequests[2]).not.toContain('[系统通告] 后台任务');
+      expect(bgRequests[2]).not.toContain('🔔 bg-1');
     } finally {
-      bgWakeInput = '';
+      bgRequests.length = 0;
       instance.unmount();
       rmSync('/tmp/transcode-repl-it-bg-config.json', { force: true });
       rmSync('/tmp/transcode-repl-it-bg-sessions', { recursive: true, force: true });
@@ -892,7 +859,7 @@ describe('回合完成通知(notifications config)', () => {
     }
   }, 20_000);
 
-  test('回声抑制:register 后同回合 wait 拿到结果,排队的唤醒在队列重放时被拦下,不再多跑一轮', async () => {
+  test('register 后同回合 wait 拿到结果,不插入队列、不重复显示退出通知', async () => {
     process.env.TRANSCODE_CONFIG_PATH = '/tmp/transcode-repl-it-bgecho-config.json';
     process.env.TRANSCODE_SESSIONS_DIR = '/tmp/transcode-repl-it-bgecho-sessions';
     process.env.TRANSCODE_STATS_DIR = '/tmp/transcode-repl-it-bgecho-stats';
@@ -909,20 +876,15 @@ describe('回合完成通知(notifications config)', () => {
     );
     try {
       pressEnter(instance, '注册后原地等它 BG-ECHO');
-      // 全链路:spawn → register → wait(0.5s 后退出,退出时唤醒被排队、
-      // wait 随即消费注册并把摘要交给模型)→ 收尾落地。排队的唤醒在
-      // turn 结束的队列重放入口被消费记录拦下——不该有第三个回合。
       const frame = await waitFor(instance, '等到结果了,回合收尾。', 10_000);
       expect(frame).toContain('等到结果了,回合收尾。');
-      // 给潜在的错误重放留出落地窗口:若回声未被拦下,脚本模型会流出
-      // '不该被唤醒' 并把捕获变量置上。
-      await new Promise((resolve) => setTimeout(resolve, 800));
       const last = stripAnsi(instance);
-      expect(bgEchoWakeInput).toBe('');
-      expect(last).not.toContain('不该被唤醒');
+      expect(bgEchoRequests).toHaveLength(2);
+      expect(bgEchoRequests[1]).toContain('exited bg-1');
+      expect(instance.frames.join('\n')).not.toContain('⏎ [系统通告]');
       expect(last).not.toContain('🔔 bg-1 已退出');
     } finally {
-      bgEchoWakeInput = '';
+      bgEchoRequests.length = 0;
       instance.unmount();
       rmSync('/tmp/transcode-repl-it-bgecho-config.json', { force: true });
       rmSync('/tmp/transcode-repl-it-bgecho-sessions', { recursive: true, force: true });
