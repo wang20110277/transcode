@@ -21,7 +21,7 @@
     "LICENSE"
   ],
   "bin": {
-    "transcode": "./dist/cli.js"
+    "transcode": "dist/cli.js"
   },
   "scripts": {
     "build:cli": "bun build bin/transcode.ts --target=node --packages=external --outfile=dist/cli.js && bun scripts/node-shebang.ts dist/cli.js",
