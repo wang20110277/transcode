@@ -8,6 +8,7 @@ import path from 'node:path';
 import { parseSegments, type CommandSegment } from './tools/read-only.js';
 import { loadConfig } from '../config.js';
 import type { PermissionMode } from './permission.js';
+import { dangerReason } from './danger.js';
 
 export type RuleEffect = 'allow' | 'ask' | 'deny';
 export type RuleSource = 'config' | 'session';
@@ -326,13 +327,12 @@ export const PLAN_DENIAL =
   'Plan mode is read-only: mutations are disabled. Finish exploring and output the ' +
   'numbered implementation plan (end with the line PLAN READY). The user will approve ' +
   'it before any changes are made.';
-export const READONLY_DENIAL =
-  'Readonly mode: mutations are disabled. Only read-only tools and commands are available.';
 
 export type PermissionVerdict =
   | { action: 'allow'; allowedBy?: PermissionRule }
   | { action: 'deny'; message: string; rule?: PermissionRule }
-  | { action: 'ask'; rule?: PermissionRule; alwaysRule?: string };
+  | { action: 'ask'; rule?: PermissionRule; alwaysRule?: string; danger?: never }
+  | { action: 'ask'; danger: string; alwaysRule?: never; rule?: never };
 
 /** Whether the call would need permission at all. */
 export interface PermissionGates {
@@ -347,7 +347,7 @@ const denialFor = (rule: PermissionRule): string =>
 
 /**
  * One decision for every tool call, in this order: the mode, deny rules,
- * ask rules, calls that need no permission, allow rules, then the mode
+ * mandatory risk checks, ask rules, read-only calls, allow rules, then the mode
  * again. Rules remembered in this session count as allow or deny rules,
  * but a configured deny or ask outranks them.
  */
@@ -357,8 +357,8 @@ export function evaluatePermission(
   config: PermissionRuleSet,
   session: readonly PermissionRule[],
 ): PermissionVerdict {
-  if ((mode === 'readonly' || mode === 'plan') && call.isMutating && !call.readOnly) {
-    return { action: 'deny', message: mode === 'plan' ? PLAN_DENIAL : READONLY_DENIAL };
+  if (mode === 'plan' && call.isMutating && !call.readOnly) {
+    return { action: 'deny', message: PLAN_DENIAL };
   }
 
   const everything = [...config.rules, ...session];
@@ -370,12 +370,20 @@ export function evaluatePermission(
       : undefined);
   if (denied) return { action: 'deny', rule: denied, message: denialFor(denied) };
 
+  const danger = dangerReason(call);
+  if (danger) {
+    if (mode === 'plan') {
+      return { action: 'deny', message: PLAN_DENIAL };
+    }
+    return { action: 'ask', danger };
+  }
+
   const asked = config.rules.find((rule) => rule.effect === 'ask' && ruleMatches(rule, call));
   if (asked) return { action: 'ask', rule: asked };
 
   if (!call.isMutating || call.readOnly) return { action: 'allow' };
 
-  const allows = everything.filter((rule) => rule.effect === 'allow');
+  const allows = everything.filter((rule) => rule.effect === 'allow' && (call.name !== 'bash' || rule.tool === 'bash'));
   const allowed =
     call.name === 'bash'
       ? commandAllowed(String(call.input.command ?? ''), allows)

@@ -19,14 +19,14 @@ describe('modeArgQuery', () => {
   test('/mode 后跟空格命中:片段可为空(刚敲完空格)', () => {
     expect(modeArgQuery('/mode ')).toEqual({ frag: '' });
     expect(modeArgQuery('/mode au')).toEqual({ frag: 'au' });
-    expect(modeArgQuery('/mode  readonly')).toEqual({ frag: 'readonly' });
+    expect(modeArgQuery('/mode  ask')).toEqual({ frag: 'ask' });
   });
 });
 
 describe('filterModeNames', () => {
   test('按 shift+tab 顺序列出候选;当前模式带 current 标;每行有说明', () => {
     const rows = filterModeNames('auto', '');
-    expect(rows.map(row => row.name)).toEqual(['auto', 'readonly', 'ask', 'plan']);
+    expect(rows.map(row => row.name)).toEqual(['auto', 'ask', 'plan']);
     expect(rows[0]!.current).toBe(true);
     expect(rows.slice(1).every(row => !row.current)).toBe(true);
     expect(rows.every(row => row.hint.length > 0)).toBe(true);
@@ -34,7 +34,7 @@ describe('filterModeNames', () => {
 
   test('片段前缀过滤', () => {
     expect(filterModeNames('plan', 'a').map(row => row.name)).toEqual(['auto', 'ask']);
-    expect(filterModeNames('plan', 're').map(row => row.name)).toEqual(['readonly']);
+    expect(filterModeNames('plan', 're')).toEqual([]);
     expect(filterModeNames('auto', 'x')).toEqual([]);
   });
 
@@ -50,7 +50,7 @@ describe('applyModeCompletion', () => {
   test('替换尾部片段,前缀与多余空格原样保留', () => {
     expect(applyModeCompletion('/mode au', 'au', 'auto')).toBe('/mode auto');
     expect(applyModeCompletion('/mode ', '', 'plan')).toBe('/mode plan');
-    expect(applyModeCompletion('/mode  re', 're', 'readonly')).toBe('/mode  readonly');
+    expect(applyModeCompletion('/mode  as', 'as', 'ask')).toBe('/mode  ask');
   });
 
   test('非 /mode 输入原样返回(防御,与 applyDirCompletion 同形)', () => {
@@ -60,14 +60,14 @@ describe('applyModeCompletion', () => {
 });
 
 /**
- * REPL 级弹窗交互:输入 `/mode ` 弹出四模式候选,↑↓ 选择、Tab/Enter 补全、
+ * REPL 级弹窗交互:输入 `/mode ` 弹出三模式候选,↑↓ 选择、Tab/Enter 补全、
  * Esc 关闭、打全唯一候选自动收起——Termux 触屏键盘没有 SHIFT,shift+tab 循环
  * 不可达,这条补全路径不依赖任何修饰键。
  */
 
 const CONFIG_PATH = '/tmp/transcode-mode-completion-config.json';
 /** auto 行的说明文字,弹窗在屏上的唯一标志(角标与 /mode 用法输出都没有它)。 */
-const POPUP_MARK = '全部自动允许';
+const POPUP_MARK = '普通操作自动';
 
 const mounted: ReturnType<typeof render>[] = [];
 
@@ -108,7 +108,7 @@ afterEach(() => {
 });
 
 describe('/mode 弹窗补全(REPL 级)', () => {
-  test('`/mode ` 弹出四模式候选,当前模式带 (current) 标', async () => {
+  test('`/mode ` 弹出三模式候选,当前模式带 (current) 标', async () => {
     const instance = mount();
     await settle();
     type(instance, '/mode ');
@@ -118,18 +118,18 @@ describe('/mode 弹窗补全(REPL 级)', () => {
     expect(frame).toContain('(current)');
   });
 
-  test('↓ 选中 readonly,Enter 补全、再 Enter 提交切换,角标即时刷新', async () => {
+  test('↓ 选中 ask,Enter 补全、再 Enter 提交切换,角标即时刷新', async () => {
     const instance = mount();
     await settle();
     type(instance, '/mode ');
     await settle();
-    instance.stdin.write('\x1b[B'); // ↓ → 第二行 readonly
+    instance.stdin.write('\x1b[B'); // ↓ → 第二行 ask
     await settle();
-    instance.stdin.write('\r'); // Enter:补全为 /mode readonly(弹窗随精确匹配收起)
+    instance.stdin.write('\r'); // Enter:补全为 /mode ask(弹窗随精确匹配收起)
     await settle();
     instance.stdin.write('\r'); // Enter:提交切换
     await settle();
-    expect(plain(instance.lastFrame() ?? '')).toMatch(/mode: readonly ·/);
+    expect(plain(instance.lastFrame() ?? '')).toMatch(/mode: ask ·/);
   });
 
   test('Esc 关闭弹窗,Enter 直接提交裸 /mode 显示用法', async () => {

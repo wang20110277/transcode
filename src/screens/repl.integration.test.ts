@@ -761,7 +761,9 @@ describe('回合完成通知(notifications config)', () => {
       instance.stdin.write('\r');
       const asked = await waitFor(instance, '— allow?', 8000);
       expect(asked).toContain('— allow?');
-      expect(cap.some((s) => s.startsWith('\x1b]9;等待权限确认 · write:'))).toBe(true);
+      expect(asked).toContain('危险操作');
+      expect(cap.some((s) => s.startsWith('\x1b]9;等待权限确认 · 危险操作：'))).toBe(true);
+      expect(cap.join('')).not.toContain('transcode-repl-it-perm.txt');
       expect(hasBell(cap)).toBe(true);
       // Deny (plain 'n', no Enter) and let the turn settle.
       instance.stdin.write('n');

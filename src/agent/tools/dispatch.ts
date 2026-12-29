@@ -200,7 +200,8 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
       const budget = resolveContextTokens(spec);
       const result = await runLoop!({
         model,
-        cwd: ctx.session.cwd,
+        cwd: ctx.session.rootCwd,
+        signal: ctx.signal,
         messages: [new HumanMessage(task)],
         systemPrompt,
         tools: selected,
@@ -210,7 +211,7 @@ export function createDispatchAgentTool(deps: DispatchDeps = {}): AgentTool {
         maxTurns,
         ...(budget.enabled && budget.tokens > 0 ? { contextTokens: budget.tokens } : {}),
         exploreStallThreshold: resolveExploreStallThreshold(),
-        toolSession: createToolSession(ctx.session.cwd),
+        toolSession: { ...createToolSession(ctx.session.rootCwd), cwd: ctx.session.cwd },
         // Sub-agent writes join the PARENT turn's snapshot (same loop-turn).
         snapshot: ctx.snapshot,
         onEvent: (event) => {

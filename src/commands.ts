@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { ModelId } from './provider/provider.js';
 import { getAvailableModels } from './provider/provider.js';
-import { getPermissionMode, PERMISSION_MODES, setPermissionMode } from './agent/permission.js';
+import { getPermissionMode, parsePermissionMode, PERMISSION_MODES, setPermissionMode } from './agent/permission.js';
 import {
   clearSessionRules,
   getSessionRules,
@@ -280,7 +280,7 @@ const commands: Command[] = [
   },
   {
     name: 'mode',
-    description: 'Show or switch permission mode (auto | readonly | ask | plan)',
+    description: `Show or switch permission mode (${PERMISSION_MODES.join(' | ')})`,
     execute: (args) => {
       const target = args[0]?.toLowerCase();
       if (!target) {
@@ -289,15 +289,15 @@ const commands: Command[] = [
             `Current permission mode: ${getPermissionMode()}\n` +
             `Usage: /mode <${PERMISSION_MODES.join('|')}> — ` +
             'ask prompts for mutating tools (read-only commands pass), ' +
-            'readonly denies mutating tools, ' +
             'plan stays read-only and ends each task with an implementation plan (PLAN READY), ' +
-            'auto allows everything.',
+            'auto allows routine changes; risky operations require one-time approval.',
         };
       }
-      if (!PERMISSION_MODES.includes(target as never)) {
+      const mode = parsePermissionMode(target);
+      if (!mode) {
         return { output: `Unknown mode: ${target}. Valid modes: ${PERMISSION_MODES.join(', ')}` };
       }
-      setPermissionMode(target as never);
+      setPermissionMode(mode);
       // Silent switch: the REPL's mode indicator is the feedback. An empty
       // output lands no transcript entry (same contract as /clear).
       return { output: '' };

@@ -16,7 +16,7 @@ export interface RunOutcome {
   exitCode: number;               // 0 | 1
   stopReason: string;
   reply: string;                  // 最终 AI 回复全文(可空)
-  permissionBlocked: boolean;     // mode≠auto 且存在 error 工具调用(宽松信号,见 spec §二)
+  permissionBlocked: boolean;     // 非交互确认被拒,或非 auto 模式的工具错误
   stderrHint?: string;            // 权限引导行 / 错误原文
 }
 export interface RunResult extends RunOutcome {
@@ -81,7 +81,7 @@ export async function executeRun(options: {
   prompt: string; cwd: string; mode?: PermissionMode; modelSpec?: string;
   model?: BaseChatModel;   // 测试注入
 }): Promise<RunResult> {
-  const mode = options.mode ?? 'readonly';
+  const mode = options.mode ?? 'plan';
   const spec = options.modelSpec ?? DEFAULT_RUN_MODEL();
   const provider = options.model ? undefined : (process.env.TRANSCODE_MOCK === '1' ? undefined : createModel(spec));
   // Plan mode appends the same instruction the REPL/ACP turns use; other
@@ -94,6 +94,7 @@ export async function executeRun(options: {
   // the history), so the streamed text is the reply's fallback source —
   // exactly how the REPL accumulates turnAssistantText.
   let streamedText = '';
+  let needsConfirmation = false;
   const result = await runAgentLoop({
     model: options.model ?? provider?.model,
     modelSpec: spec,
@@ -108,7 +109,10 @@ export async function executeRun(options: {
     // Non-interactive: nobody can answer a permission question, so every
     // `ask` verdict (mode default or configured ask rule) denies — the call
     // fails into the permissionBlocked path instead of being silently allowed.
-    requestPermission: async () => false,
+    requestPermission: async () => {
+      needsConfirmation = true;
+      return false;
+    },
     onEvent: (event) => {
       if (event.type === 'text') streamedText += event.text;
     },
@@ -123,6 +127,11 @@ export async function executeRun(options: {
       ? streamedText || replyText(result.messages)
       : replyText(result.messages) || streamedText;
   const outcome = deriveRunOutcome({ stopReason: result.stopReason, reply, events, mode });
+  if (needsConfirmation && mode === 'auto') {
+    outcome.permissionBlocked = true;
+    outcome.exitCode = 1;
+    outcome.stderrHint = [outcome.stderrHint, '操作需要人工确认，非交互 run 已拒绝。请在交互终端中确认。'].filter(Boolean).join('\n');
+  }
   const sessionId = newSessionId();
   const record = buildSessionRecord({
     id: sessionId,

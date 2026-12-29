@@ -29,11 +29,11 @@ describe('usageTotals', () => {
 describe('deriveRunOutcome(纯函数:退出码与引导)', () => {
   const denied = [ev({ type: 'toolCall', name: 'write_file', object: 'a.ts', error: true, durationMs: 1 })];
   test('正常回复 → exit 0,无引导', () => {
-    const o = deriveRunOutcome({ stopReason: 'end_turn', reply: '好了', events: [], mode: 'readonly' });
+    const o = deriveRunOutcome({ stopReason: 'end_turn', reply: '好了', events: [], mode: 'plan' });
     expect(o).toEqual({ exitCode: 0, stopReason: 'end_turn', reply: '好了', permissionBlocked: false });
   });
-  test('readonly 下工具报错且无回复 → exit 1 + --mode auto 引导', () => {
-    const o = deriveRunOutcome({ stopReason: 'end_turn', reply: '', events: denied, mode: 'readonly' });
+  test('plan 下工具报错且无回复 → exit 1 + --mode auto 引导', () => {
+    const o = deriveRunOutcome({ stopReason: 'end_turn', reply: '', events: denied, mode: 'plan' });
     expect(o.exitCode).toBe(1);
     expect(o.permissionBlocked).toBe(true);
     expect(o.stderrHint).toContain('--mode auto');
@@ -60,7 +60,7 @@ describe('deriveRunOutcome(纯函数:退出码与引导)', () => {
     }
   });
   test('失败 + 权限拦截且无回复 → 退出码 1,失败因与 --mode auto 引导都在', () => {
-    const o = deriveRunOutcome({ stopReason: 'stream_error', reply: '', events: denied, mode: 'readonly' });
+    const o = deriveRunOutcome({ stopReason: 'stream_error', reply: '', events: denied, mode: 'plan' });
     expect(o.exitCode).toBe(1);
     expect(o.stderrHint).toContain('模型连接失败');
     expect(o.stderrHint).toContain('--mode auto');
@@ -129,7 +129,7 @@ describe('executeRun(mock 路径,真落盘)', () => {
     expect(result.exitCode).toBe(0);
     expect(result.reply).toContain('[mock] 你好');
     expect(result.stopReason).toBe('end_turn');
-    expect(result.mode).toBe('readonly');           // 默认 readonly
+    expect(result.mode).toBe('plan');           // 默认 plan
     const slugDir = path.join(process.env.TRANSCODE_SESSIONS_DIR!, projectSlugDir(runCwd));
     expect(fs.existsSync(path.join(slugDir, `${result.sessionId}.json`))).toBe(true);
     const stats = JSON.parse(
@@ -139,7 +139,7 @@ describe('executeRun(mock 路径,真落盘)', () => {
     expect(result.usage).toEqual({ input: 0, output: 0, cacheRead: 0, unknownCalls: 0, streamMs: 0 });
   });
 
-  test('mock 工具轮(MOCK_TOOL_BASH,echo 属只读,readonly 放行):toolCalls 入账', async () => {
+  test('mock 工具轮(MOCK_TOOL_BASH,echo 属只读,plan 放行):toolCalls 入账', async () => {
     const result = await executeRun({ prompt: 'MOCK_TOOL_BASH 跑一下', cwd: runCwd });
     expect(result.exitCode).toBe(0);
     const bash = result.toolCalls.find((call) => call.name === 'bash');
@@ -200,6 +200,20 @@ describe('executeRun(注入模型,走真路径)', () => {
     expect(parsed.reply).toContain('模型连接失败'); // 证据保留(streamedText 回退)
   });
 
+  test('run --mode auto refuses a mandatory question even when the model replies', async () => {
+    let first = true;
+    const model = { bindTools: () => ({ async *stream() {
+      if (!first) { yield { content: 'done' }; return; }
+      first = false;
+      yield { content: '', tool_call_chunks: [{ index: 0, id: 'c1', name: 'bash', args: '{"command":"node -e 0"}' }] };
+    } }) };
+    const result = await executeRun({ prompt: 'test', mode: 'auto', cwd: runCwd, model: model as never });
+    expect(result.toolCalls[0]?.error).toBe(true);
+    expect(result.permissionBlocked).toBe(true);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderrHint).toContain('人工确认');
+  });
+
   test('ask 规则在非交互 run 等价拒绝:web_fetch 被拒、exit 1、引导含 --mode auto', async () => {
     // 字段名与 config.ts 一致:permissions.ask;web_fetch 的 pattern 按 host 精确匹配。
     fs.writeFileSync(
@@ -238,7 +252,7 @@ describe('executeRun(注入模型,走真路径)', () => {
 describe('输出渲染', () => {
   const base: import('./run.js').RunResult = {
     exitCode: 0, stopReason: 'end_turn', reply: '结论:\n两行', permissionBlocked: false,
-    sessionId: 's1', model: 'glm-5.3', mode: 'readonly', cwd: '/x',
+    sessionId: 's1', model: 'glm-5.3', mode: 'plan', cwd: '/x',
     usage: { input: 12, output: 3, cacheRead: 0, unknownCalls: 0 },
     toolCalls: [{ name: 'read_file', object: 'src', error: false, durationMs: 4 }],
   };
@@ -247,7 +261,7 @@ describe('输出渲染', () => {
   });
   test('json:单对象,字段齐,可解析', () => {
     const parsed = JSON.parse(renderRunJson(base));
-    expect(parsed).toMatchObject({ ok: true, stopReason: 'end_turn', reply: '结论:\n两行', sessionId: 's1', model: 'glm-5.3', mode: 'readonly', cwd: '/x' });
+    expect(parsed).toMatchObject({ ok: true, stopReason: 'end_turn', reply: '结论:\n两行', sessionId: 's1', model: 'glm-5.3', mode: 'plan', cwd: '/x' });
     expect(parsed.usage).toEqual({ input: 12, output: 3, cacheRead: 0, unknownCalls: 0 });
     expect(parsed.toolCalls).toEqual([{ name: 'read_file', object: 'src', error: false, durationMs: 4 }]);
   });

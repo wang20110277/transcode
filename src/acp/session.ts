@@ -694,10 +694,13 @@ export class AcpSession {
   ): Promise<boolean> {
     const mode = getPermissionMode();
 
-    if (mode === 'auto') return true;
-    if (mode === 'readonly') return false;
+    if (mode === 'plan' || signal.aborted) return false;
 
     try {
+      // A static auto-reply of `allow_once` is not approval of a dangerous
+      // operation. Bind the offered approval to this specific request.
+      const approvalId = request.danger ? `confirm-${randomUUID()}` : undefined;
+      const offerAlways = !request.danger && request.alwaysRule !== undefined;
       const response = await this.host.requestPermission(
         {
           sessionId: this.id,
@@ -708,19 +711,22 @@ export class AcpSession {
             status: 'pending',
             rawInput: request.input,
           },
-          // "Always" only when remembering a rule can have an effect.
-          options: acpPermissionOptions(request.alwaysRule !== undefined),
+          options: approvalId ? [
+            { optionId: 'reject_once', kind: 'reject_once', name: '拒绝' },
+            { optionId: approvalId, kind: 'allow_once', name: '确认危险操作，仅允许这一次' },
+          ] : acpPermissionOptions(offerAlways),
         },
         signal,
       );
 
-      const choice = permissionChoice(
-        response.outcome.outcome === 'selected' ? response.outcome.optionId : undefined,
-      );
+      const selected = response.outcome.outcome === 'selected' ? response.outcome.optionId : undefined;
+      const choice = signal.aborted ? 'reject'
+        : approvalId ? (selected === approvalId ? 'once' : 'reject')
+        : !offerAlways && selected !== 'allow_once' ? 'reject' : permissionChoice(selected);
       const call = { name: request.name, input: request.input };
       if (choice === 'always') rememberAlways(call, this.cwd, 'allow');
       if (choice === 'reject_always') rememberAlways(call, this.cwd, 'deny');
-      // A human-facing answer only: the mode's auto/readonly early-returns
+      // A human-facing answer only: the plan mode early return
       // and the host-failure deny above are mechanical, not a decision.
       this.events.push({
         type: 'permission',

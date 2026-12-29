@@ -50,7 +50,9 @@ describe('mode command', () => {
   test('bare /mode names every mode and says what plan does', async () => {
     const mode = findCommand('mode')!;
     const result = await mode.execute([], { modelId: 'deepseek', setModelId: () => {} });
-    for (const name of ['ask', 'readonly', 'plan', 'auto']) expect(result.output).toContain(name);
+    expect(result.output).toContain('/mode <auto|ask|plan>');
+    expect(result.output).not.toContain('readonly');
+    expect(mode.description).not.toContain('readonly');
     expect(result.output).toMatch(/plan[^,]*implementation plan/);
     // /help prints the description: plan belongs in the list there too.
     expect(mode.description).toContain('plan');
@@ -64,7 +66,7 @@ describe('mode command', () => {
     expect(first.output).toBe('');
 
     const result = await mode.execute(['readonly'], ctx);
-    expect(getPermissionMode()).toBe('readonly');
+    expect(getPermissionMode()).toBe('plan'); // Legacy spelling is not a fourth mode.
     // The REPL only lands a history entry for non-empty output; the mode
     // indicator under the input box is the sole feedback for a switch.
     expect(result.output).toBe('');

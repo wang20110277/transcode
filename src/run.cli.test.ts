@@ -43,6 +43,14 @@ describe('transcode run 子进程', () => {
     expect(proc.stderr).not.toContain('⚙');   // 纯文本轮无工具行
   }, 30000);
 
+  test('run 默认 plan，旧 readonly 参数归一为 plan，auto 必须显式传入', () => {
+    for (const [args, expected] of [[[], 'plan'], [['--mode', 'readonly'], 'plan'], [['--mode', 'auto'], 'auto']] as const) {
+      const proc = spawnRun(['run', '你好', '--format', 'json', ...args], {}, { TRANSCODE_PERMISSION_MODE: 'auto' });
+      expect(proc.status).toBe(0);
+      expect(JSON.parse(proc.stdout).mode).toBe(expected);
+    }
+  }, 30000);
+
   test('配置含 mcpServers:stderr 提示 v1 不接 MCP,继续执行', () => {
     const proc = spawnRun(['run', '你好'], { mcpServers: { demo: { command: 'demo' } } });
     expect(proc.status).toBe(0);

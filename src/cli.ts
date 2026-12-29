@@ -1,5 +1,6 @@
 import { quietLibraryNoise } from './provider/library-noise.js';
 import { VERSION } from './version.js';
+import { parsePermissionMode, PERMISSION_MODES } from './agent/permission.js';
 
 const USAGE = `transcode v${VERSION}
 
@@ -18,8 +19,8 @@ Usage:
 Environment:
   TRANSCODE_MODEL           Default model (registry id or provider:model)
   TRANSCODE_DEFAULT_PROVIDER Provider for bare model names (default: openai)
-  TRANSCODE_PERMISSION_MODE  ask | readonly | plan | auto (default: auto in REPL and
-                            ACP; run keeps readonly - no human to ask; switch at
+  TRANSCODE_PERMISSION_MODE  ${PERMISSION_MODES.join(' | ')} (default: auto in REPL and
+                            ACP; run defaults to plan; switch at
                             runtime in the REPL with /mode or shift+tab)
   TRANSCODE_MAX_TURNS        Agent tool-call turn cap (default: 200)
   TRANSCODE_SHELL            Override the shell used by the bash tool
@@ -126,15 +127,16 @@ export async function runCli(argv: string[]): Promise<void> {
     };
     const prompt = positional.join(' ').trim();
     if (!prompt || rest.includes('--help') || rest.includes('-h')) {
-      process.stderr.write('Usage: transcode run "提示词" [--format text|json] [--mode readonly|auto|plan] [--model <spec>]\n');
+      process.stderr.write('Usage: transcode run "提示词" [--format text|json] [--mode plan|auto] [--model <spec>]\n');
       process.exitCode = 1;
       return;
     }
     const format = flag('format') ?? 'text';
-    const mode = (flag('mode') ?? 'readonly') as 'readonly' | 'auto' | 'plan';
+    const modeArg = flag('mode') ?? 'plan';
+    const mode = parsePermissionMode(modeArg);
     const modelSpec = flag('model');
-    if (!['text', 'json'].includes(format) || !['readonly', 'auto', 'plan'].includes(mode)) {
-      process.stderr.write(`无效参数:--format ${format} / --mode ${mode}\n`);
+    if (!['text', 'json'].includes(format) || (mode !== 'plan' && mode !== 'auto')) {
+      process.stderr.write(`无效参数:--format ${format} / --mode ${modeArg}\n`);
       process.exitCode = 1;
       return;
     }

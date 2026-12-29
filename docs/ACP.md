@@ -159,7 +159,7 @@ bun bin/transcode.ts acp
 
 ## 权限流程
 
-写文件、改文件、执行 bash 在 `ask` 模式下会触发（默认模式是 `auto`，不请求；设 `TRANSCODE_PERMISSION_MODE=ask` 走下述流程）：
+危险操作和配置的 `ask` 在默认 `auto` 模式下也会触发 `session/request_permission`。以下是 `ask` 模式下普通变更的授权请求：
 
 ```json
 {
@@ -194,7 +194,9 @@ bun bin/transcode.ts acp
 
 `allow_always` 允许这一次，并在本会话内记住归纳出的一类调用（如 `bash(npm test*)`），之后同类调用不再请求。`reject_always` 拒绝，并把这一类记成拒绝。因为配置里的 `ask` 规则而发出的请求只有「允许一次」和「拒绝」两个选项。
 
-配置里的权限规则（`~/.transcode.json` 的 `permissions`，写法见 README 的「权限规则」）对 ACP 同样生效：命中 deny 直接拒绝、不请求；命中 allow 直接放行、不请求。写错的规则会被忽略，`initialize` 时往 stderr 写一行。
+配置里的权限规则（`~/.transcode.json` 的 `permissions`，写法见 README 的「权限规则」）对 ACP 同样生效：命中 deny 直接拒绝、不请求；只有非危险操作且未命中 ask 时，allow 才可免问。写错的规则会被忽略，`initialize` 时往 stderr 写一行。
+
+**危险操作**只提供拒绝和一次性批准，拒绝在前。宿主必须向用户显示 `toolCall.title`、`rawInput` 和本次 `options`，由用户明确选择。批准项的 `kind` 为 `allow_once`，`optionId` 为每次新生成的 `confirm-…`；响应必须原样返回本次选项 ID。硬编码 `allow_once`、`allow_always`、旧 ID、取消均按拒绝处理。协议无法验证宿主是否真的展示了对话框，不要配置自动选择批准项的宿主。
 
 超时 60 秒或客户端不支持该方法时，按拒绝处理。
 
@@ -202,9 +204,8 @@ bun bin/transcode.ts acp
 
 | `TRANSCODE_PERMISSION_MODE` | 行为 |
 | --- | --- |
-| `auto`（默认，与 REPL 一致） | 全部自动允许 |
+| `auto`（默认，与 REPL 一致） | 普通操作自动允许，危险操作必须单次确认，配置的 ask 仍询问 |
 | `ask` | 变更类工具向客户端请求授权 |
-| `readonly` | 只允许读/搜索；写和 bash 直接拒绝 |
 | `plan` | 只读；变更被拒并引导 Agent 以实施方案（`PLAN READY`）收尾，不向客户端请求授权 |
 
 ## 模型解析
@@ -229,7 +230,7 @@ OpenAI 兼容网关可以用 `OPENAI_BASE_URL` 覆盖 base URL；`TRANSCODE_BASE
 - multica 的 `hermes` 协议家族会用 `<command> acp` 启动本地 runtime，因此 transcode 提供 `acp` 子命令。
 - multica 通过 `initialize` → `session/new` → `session/prompt` 驱动一个 turn。
 - 任务 brief 通常出现在 prompt 文本和/或 workspace 的 `AGENTS.md` 中；transcode 两者都会读取。
-- multica 对 `session/request_permission` 会自动选择 `allow_once`。
+- 若 multica 固定返回 `allow_once`，危险操作会被拒绝；须支持用户选择并回传本次请求的实际 `optionId`。
 - transcode 广告 `loadSession`：`session/load` 走磁盘存储；同一进程内复用 session 保留内存中的对话历史。
 - MCP 支持 stdio 与 streamable HTTP；multica 传来的 `mcpServers` 会连接并进入工具表，失败跳过（stderr 一行），不阻塞 `session/new`。
 

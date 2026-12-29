@@ -109,6 +109,19 @@ describe('runAgentLoop', () => {
     );
   });
 
+  test('a mandatory approval cannot default to true without a handler', async () => {
+    let ran = false;
+    const bash: AgentTool = { ...fakeTool, name: 'bash', execute: async () => { ran = true; return 'ok'; } };
+    for (const permissionMode of ['auto', 'ask', undefined] as const) {
+      const result = await runAgentLoop({
+        model: scriptedModel([{ tool: 'bash', args: '{"command":"node -e 0"}' }, { text: 'done' }]),
+        cwd: configDir, tools: [bash], permissionMode, messages: [], systemPrompt: 'test', onEvent: () => {},
+      });
+      expect(result.events.some(e => e.type === 'toolCall' && e.error)).toBe(true);
+    }
+    expect(ran).toBe(false);
+  });
+
   test('read-only mutating tools skip the permission request', async () => {
     const events: AgentEvent[] = [];
     let permissionAsked = 0;
@@ -719,11 +732,45 @@ describe('runAgentLoop', () => {
 
     // Stall nudge at 30 calls, grace of 15 more, then a hard stop.
     expect(result.stopReason).toBe('stalled');
-    const notice = result.messages.find(
-      (message) =>
-        message.getType() === 'ai' && message.content.toString().includes('ignored the earlier reminder'),
-    );
-    expect(notice).toBeDefined();
+    expect(result.messages.filter(m => m.getType() === 'tool')).toHaveLength(45);
+    expect(result.messages.at(-1)?.getType()).toBe('tool');
+  });
+
+  test('a batch crossing the stall limit at call 54 produces no synthetic reply or stream text', async () => {
+    const requests: BaseMessage[][] = [];
+    const events: AgentEvent[] = [];
+    const reader = { ...fakeTool, isMutating: false, execute: async () => 'ok' };
+    // The threshold is checked after the complete batch, not after each tool.
+    const batches = [30, 14, 10];
+    let id = 0;
+    const model = {
+      bindTools: () => ({
+        async *stream(messages: BaseMessage[]) {
+          requests.push([...messages]);
+          const count = batches.shift() ?? 0;
+          yield new AIMessageChunk({
+            content: count ? '' : 'unexpected extra request',
+            tool_call_chunks: Array.from({ length: count }, (_, index) => ({
+              id: `read_${++id}`, name: 'fake', args: JSON.stringify({ id }), index,
+            })),
+          });
+        },
+      }),
+    } as unknown as BaseChatModel;
+    const result = await runAgentLoop({
+      model, cwd: configDir, messages: [new HumanMessage('go')], systemPrompt: 'test', tools: [reader],
+      onEvent: event => { events.push(event); },
+    });
+
+    expect(result.stopReason).toBe('stalled');
+    expect(requests).toHaveLength(3);
+    expect(requests.map(batch => batch.some(m => String(m.content).includes('Stop exploring'))))
+      .toEqual([false, true, false]);
+    expect(events.filter(e => e.type === 'tool_result')).toHaveLength(54);
+    expect(events.filter(e => e.type === 'text')).toEqual([]);
+    expect(result.messages.filter(m => m.getType() === 'ai')).toHaveLength(3);
+    expect(result.messages.at(-1)?.getType()).toBe('tool');
+    expect(JSON.stringify([events, result.messages])).not.toMatch(/system-reminder|Stop exploring|ignored the earlier reminder|54 tool calls/);
   });
 
   test('starting the deliverable during the grace window cancels the hard stop', async () => {
@@ -1137,6 +1184,11 @@ describe('snapshot 透传', () => {
         messages: [new HumanMessage('go')],
         systemPrompt: 's',
         tools: [fakeMcp],
+        requestPermission: async request => {
+          expect(request.danger).toBeDefined();
+          expect(request.alwaysRule).toBeUndefined();
+          return true;
+        },
         onEvent: () => {},
         snapshot,
       });

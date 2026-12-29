@@ -5,7 +5,6 @@ import path from 'node:path';
 import {
   PATH_TOOLS,
   PLAN_DENIAL,
-  READONLY_DENIAL,
   alwaysRule,
   clearSessionRules,
   commandAllowed,
@@ -360,13 +359,9 @@ describe('evaluatePermission', () => {
     `Permission denied by rule "${text}". Do not retry this call; choose another approach, ` +
     'or tell the user if it is required.';
 
-  test('read-only and plan modes refuse mutations before any rule is consulted', () => {
+  test('plan mode refuses mutations before any rule is consulted', () => {
     const edit = gated('edit_file', { path: 'src/a.ts' }, WRITE);
     const allowEverything = ruleSet({ allow: ['edit_file'] });
-    expect(evaluatePermission(edit, 'readonly', allowEverything, [])).toEqual({
-      action: 'deny',
-      message: READONLY_DENIAL,
-    });
     expect(evaluatePermission(edit, 'plan', allowEverything, [])).toEqual({
       action: 'deny',
       message: PLAN_DENIAL,

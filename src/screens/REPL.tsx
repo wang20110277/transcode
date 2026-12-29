@@ -268,7 +268,7 @@ export const PASTE_INSERT_PHASES: ReadonlySet<PromptPhase> = new Set([
  * Mode indicator (bottom-left, under the input box): color of the mode name —
  * green prompts before mutating tools, red prompts for nothing, blue denies them.
  */
-const MODE_COLOR: Record<PermissionMode, string> = { ask: 'green', readonly: 'blue', plan: 'magenta', auto: 'red' };
+const MODE_COLOR: Record<PermissionMode, string> = { ask: 'green', plan: 'magenta', auto: 'red' };
 
 interface REPLProps {
   ctx: CommandContext;
@@ -1206,8 +1206,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   const askInTerminal = useCallback(
     (request: PermissionRequest, signal: AbortSignal): Promise<boolean> => {
       const mode = getPermissionMode();
-      if (mode === 'auto') return Promise.resolve(true);
-      if (mode === 'readonly') return Promise.resolve(false);
+      if (mode === 'plan' || signal.aborted) return Promise.resolve(false);
       return new Promise<boolean>(resolve => {
         const settle = (allow: boolean) => {
           signal.removeEventListener('abort', onAbort);
@@ -1229,13 +1228,15 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         };
         signal.addEventListener('abort', onAbort);
         pendingPermissionRef.current = { request, resolve: settle };
-        // The question is now actually up (auto/readonly returned above
+        // The question is now actually up (plan returned above
         // without waiting): ring immediately, exempt from the turn-end
         // threshold — "we need you" is not "we finished". Voice follows the
         // same gates as the bell (enabled + voice channel on).
         const permissionNotifications = normalizeNotifications(loadConfig().notifications);
-        notifyPermissionWait(request.title, permissionNotifications);
-        speakPermissionWait(request.title, permissionNotifications);
+        // Full arguments belong in the terminal, not in desktop or spoken notifications.
+        const notice = request.danger ? `危险操作：${request.danger}` : request.title;
+        notifyPermissionWait(notice, permissionNotifications);
+        speakPermissionWait(notice, permissionNotifications);
         setPhase('permission');
       });
     },
@@ -2627,7 +2628,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     }
 
     if (phase === 'permission') {
-      if (ch === 'y' || ch === 'Y' || key.return) {
+      if (ch === 'y' || ch === 'Y' || (key.return && !pendingPermissionRef.current?.request.danger)) {
         const pending = pendingPermissionRef.current;
         if (pending) {
           eventsRef.current.push({
@@ -2645,7 +2646,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         // Offered only when the mode caused the question: a remembered rule
         // ranks below a configured `ask` rule, so "always" would do nothing there.
         const pending = pendingPermissionRef.current;
-        if (pending?.request.alwaysRule) {
+        if (pending?.request.alwaysRule && !pending.request.danger) {
           rememberAlways({ name: pending.request.name, input: pending.request.input }, process.cwd(), 'allow');
           eventsRef.current.push({
             type: 'permission',
@@ -3029,7 +3030,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       // shared input handling below: what is typed filters this list.
     }
 
-    // Shift+Tab cycles permission modes (auto → readonly → ask → plan). Runs FIRST:
+    // Shift+Tab cycles permission modes (auto → ask → plan). Runs FIRST:
     // ink reports shift+tab as a bare {tab} key (raw input '[Z'), so every
     // later tab branch (popup completion, slash completion) would misfire.
     if (key.tab && (ch === '[Z' || key.shift) && phase === 'idle') {
@@ -3474,11 +3475,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
       {phase === 'permission' && pendingPermissionRef.current && (
         <Box marginLeft={2} flexDirection="column">
-          <Text color="yellow">
+          <Text color={pendingPermissionRef.current.request.danger ? 'red' : 'yellow'}>
             ⚙ {pendingPermissionRef.current.request.title} ({pendingPermissionRef.current.request.kind}) — allow?
           </Text>
-          <Text color="yellow">  y  允许这一次</Text>
-          {pendingPermissionRef.current.request.alwaysRule && (
+          <Text color="yellow">  y  允许这一次{pendingPermissionRef.current.request.danger ? '（回车不批准）' : ''}</Text>
+          {!pendingPermissionRef.current.request.danger && pendingPermissionRef.current.request.alwaysRule && (
             <Text color="yellow">  a  本会话总是允许  {pendingPermissionRef.current.request.alwaysRule}</Text>
           )}
           <Text color="yellow">  n  拒绝</Text>

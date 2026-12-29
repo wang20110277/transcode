@@ -3,26 +3,26 @@
  * Initialized from TRANSCODE_PERMISSION_MODE (default: auto); switchable at
  * runtime via /mode.
  *
- * - auto:     everything is allowed without prompting (boot default)
- * - readonly: mutating tools are denied; read-only commands still run
+ * - auto:     routine changes pass; risky calls require one-time approval (boot default)
  * - ask:      mutating tools prompt (read-only bash commands pass silently)
- * - plan:     read-only like readonly, and the agent is told to finish with a
+ * - plan:     read-only exploration; the agent is told to finish with a
  *             numbered implementation plan instead of changing anything
  *
  * `run` is non-interactive (no human to ask) and pins its own default
- * (readonly, see run.ts); the loop's internal `ask` fallback stays defensive.
+ * (plan, see run.ts); any unanswered permission request is refused.
  */
-export type PermissionMode = 'ask' | 'auto' | 'readonly' | 'plan';
+/** The only active modes, in Shift+Tab order. */
+export const PERMISSION_MODES = ['auto', 'ask', 'plan'] as const;
+export type PermissionMode = typeof PERMISSION_MODES[number];
 
-/** In shift+tab order: execute (default), read, ask, then plan. */
-export const PERMISSION_MODES: readonly PermissionMode[] = ['auto', 'readonly', 'ask', 'plan'];
-
-function parseMode(value: string | undefined): PermissionMode {
-  const lower = value?.toLowerCase();
-  return PERMISSION_MODES.includes(lower as PermissionMode) ? (lower as PermissionMode) : 'auto';
+/** Legacy read-only inputs must never fall back to the writable default. */
+export function parsePermissionMode(value: string | undefined): PermissionMode | undefined {
+  const lower = value?.trim().toLowerCase();
+  if (lower === 'readonly') return 'plan';
+  return PERMISSION_MODES.find(mode => mode === lower);
 }
 
-let currentMode: PermissionMode = parseMode(process.env.TRANSCODE_PERMISSION_MODE);
+let currentMode: PermissionMode = parsePermissionMode(process.env.TRANSCODE_PERMISSION_MODE) ?? 'auto';
 
 type PermissionModeListener = (mode: PermissionMode) => void;
 const listeners = new Set<PermissionModeListener>();
@@ -44,7 +44,7 @@ export function getPermissionMode(): PermissionMode {
   return currentMode;
 }
 
-/** Shift+Tab cycling order: auto → readonly → ask → plan → auto. */
+/** Shift+Tab cycling order: auto → ask → plan → auto. */
 export function nextPermissionMode(current: PermissionMode): PermissionMode {
   const index = PERMISSION_MODES.indexOf(current);
   return PERMISSION_MODES[(index + 1) % PERMISSION_MODES.length]!;
@@ -59,5 +59,5 @@ export function setPermissionMode(mode: PermissionMode): void {
 
 /** Re-reads the environment variable (used at startup and in tests). */
 export function resetPermissionMode(): void {
-  applyMode(parseMode(process.env.TRANSCODE_PERMISSION_MODE));
+  applyMode(parsePermissionMode(process.env.TRANSCODE_PERMISSION_MODE) ?? 'auto');
 }

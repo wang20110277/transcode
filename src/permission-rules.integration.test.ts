@@ -7,10 +7,9 @@ import path from 'node:path';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessageChunk, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import type { PermissionMode } from './agent/permission.js';
-import { resetPermissionMode } from './agent/permission.js';
+import { resetPermissionMode, setPermissionMode } from './agent/permission.js';
 import {
   PLAN_DENIAL,
-  READONLY_DENIAL,
   clearSessionRules,
   getSessionRules,
   rememberAlways,
@@ -85,6 +84,9 @@ const scriptedModel = {
             type: 'user',
             content: 'probe',
           });
+        } else if (user.includes('SCRIPT_RISK') && step < 2) {
+          // Harmless even if accidentally run: an inline interpreter still requires review.
+          chunk = call(`risk${step}`, 'bash', { command: `node -e 'console.log("${'x'.repeat(90)}review-${step}")'` });
         } else if (step === 0 && user.includes('SCRIPT_BASH')) {
           chunk = call('b1', 'bash', { command: 'npm test' });
         } else if (step === 0 && user.includes('SCRIPT_VERSION')) {
@@ -304,16 +306,22 @@ describe('permission rules in the agent loop', () => {
     expect(results[0]!.allowedBy).toBe('bash(bun --version)');
   });
 
-  turnTest('the readonly and plan modes outrank allow rules', async () => {
+  turnTest('plan mode outranks allow rules', async () => {
     writeConfig({ permissions: { allow: ['bash(bun --version)'] } });
-
-    const readonly = await replay([version], { mode: 'readonly' });
-    expect(readonly.asks).toEqual([]);
-    expect(readonly.results[0]!.output).toBe(READONLY_DENIAL);
 
     const plan = await replay([version], { mode: 'plan' });
     expect(plan.asks).toEqual([]);
     expect(plan.results[0]!.output).toBe(PLAN_DENIAL);
+  });
+
+  turnTest('a nested agent cannot use auto or an allow rule to skip confirmation', async () => {
+    writeConfig({ routing: { research: 'stub' }, permissions: { allow: ['bash'] } });
+    const { asks } = await replay([{
+      tool: 'dispatch_agent',
+      args: JSON.stringify({ role: 'research', task: 'SCRIPT_RISK', tools: ['bash'] }),
+    }], { mode: 'auto' });
+    expect(asks).toHaveLength(2);
+    expect(asks.every(r => r.danger && !r.alwaysRule)).toBe(true);
   });
 
   turnTest('the mode reaches sub-agents: in auto mode a sub-agent command is not asked about', async () => {
@@ -351,6 +359,34 @@ describe('permission answers over ACP', () => {
     const result = await session.prompt({ sessionId: session.id, prompt: [{ type: 'text', text }] });
     return { requests, result };
   }
+
+  turnTest('auto ACP requires the exact single-use option; a remembered or stale answer is refused', async () => {
+    setPermissionMode('auto');
+    writeConfig({ permissions: { allow: ['bash'] } });
+    const ids: string[] = [];
+    const statuses: unknown[] = [];
+    const session = new AcpSession({
+      sendUpdate: (_, event) => { if (event.sessionUpdate === 'tool_call_update') statuses.push(event.status); },
+      requestPermission: async request => {
+        expect(request.options.map(o => o.kind)).toEqual(['reject_once', 'allow_once']);
+        ids.push(request.options[1]!.optionId);
+        return { outcome: { outcome: 'selected', optionId: ids[0]! } };
+      },
+    }, root);
+    await session.prompt({ sessionId: session.id, prompt: [{ type: 'text', text: 'SCRIPT_RISK' }] });
+    expect(new Set(ids).size).toBe(2);
+    expect(statuses).toEqual(['completed', 'failed']);
+    expect(getSessionRules()).toEqual([]);
+  });
+
+  turnTest('auto ACP cannot turn an explicit ask into an always grant', async () => {
+    setPermissionMode('auto');
+    writeConfig({ permissions: { ask: ['memory_save'] } });
+    const { requests } = await promptWith('allow_always');
+    expect(requests).toHaveLength(2);
+    expect(memories()).toEqual([]);
+    expect(getSessionRules()).toEqual([]);
+  });
 
   turnTest('"allow_always" is offered and remembered: the next call of the same kind is not asked about', async () => {
     const { requests, result } = await promptWith('allow_always');
@@ -393,6 +429,27 @@ describe('the permission question in the REPL', () => {
   /** Memory files the two scripted calls would leave behind. */
   const memories = (): string[] =>
     ['probe-one', 'probe-two'].filter((name) => existsSync(path.join(root, 'user', 'memory', `${name}.md`)));
+
+  turnTest('auto shows the full command and requires y again after each approval', async () => {
+    setPermissionMode('auto');
+    writeConfig({ permissions: { allow: ['bash'] } });
+    const instance = await mount();
+    await submit(instance, 'SCRIPT_RISK');
+    await until(() => frame(instance).includes('危险操作'));
+    const review = () => frame(instance).replace(/\s/g, '');
+    expect(review()).toContain('review-0');
+    expect(frame(instance)).not.toContain('本会话总是允许');
+    await press(instance, 'a');
+    await press(instance, '\r');
+    expect(review()).toContain('review-0');
+    await press(instance, 'y');
+    await until(() => review().includes('review-1'));
+    expect(review()).toContain('review-1');
+    await press(instance, 'n');
+    await until(() => frame(instance).includes('scripted reply'));
+    expect(frame(instance)).toContain('scripted reply');
+    expect(getSessionRules()).toEqual([]);
+  });
 
   turnTest('the question offers once / always / reject, and "always" spares the next call of the same kind', async () => {
     const instance = await mount();
@@ -464,7 +521,8 @@ describe('the permission question in the REPL', () => {
     expect(getSessionRules()).toEqual([]);
   });
 
-  turnTest('a question forced by a configured ask rule has no "always" line', async () => {
+  turnTest('auto honors a configured ask rule with no "always" line', async () => {
+    setPermissionMode('auto');
     writeConfig({ permissions: { ask: ['bash(npm test*)'] } });
     const instance = await mount();
     await submit(instance, 'SCRIPT_BASH');

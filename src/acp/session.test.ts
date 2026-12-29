@@ -358,7 +358,7 @@ describe('AcpSession MCP lifecycle', () => {
 
 describe('AcpSession 会话统计', () => {
   test('prompt 事件随 persist 落盘,close 写 stats;权限事件含极性;空会话 close 不写', async () => {
-    // ask 模式:auto/readonly 的早退不发权限事件,极性用例必须走到 host 问答。
+    // ask 模式:普通变更也必须走到 host 问答。
     // 默认模式现在是 auto——必须显式钉住 ask,不能依赖默认值。
     setPermissionMode('ask');
     clearSessionRules();

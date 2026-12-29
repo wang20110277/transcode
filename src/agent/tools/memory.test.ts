@@ -68,7 +68,7 @@ describe('memory tools', () => {
     });
   });
 
-  test('两工具 isMutating === true(被 plan/readonly 门禁拒绝的根据)', () => {
+  test('两工具 isMutating === true(被 plan 门禁拒绝的根据)', () => {
     expect(memorySaveTool.isMutating).toBe(true);
     expect(memoryDeleteTool.isMutating).toBe(true);
   });

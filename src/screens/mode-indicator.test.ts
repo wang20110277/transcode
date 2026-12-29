@@ -54,13 +54,13 @@ afterEach(() => {
 
 describe('REPL 权限模式角标', () => {
   test('启动时在输入框下方、与输入行左对齐显示当前模式与切换键提示', async () => {
-    process.env.TRANSCODE_PERMISSION_MODE = 'readonly';
+    process.env.TRANSCODE_PERMISSION_MODE = 'plan';
     resetPermissionMode();
     const instance = mount();
     await settle();
     const lines = plain(instance.lastFrame() ?? '').trimEnd().split('\n');
     const promptRow = lines.findIndex(line => line.includes('▎'));
-    const indicatorRow = lines.findIndex(line => line.includes(`mode: readonly${HINT}`));
+    const indicatorRow = lines.findIndex(line => line.includes(`mode: plan${HINT}`));
     // The input box's own bottom rule is the last rule of the startup frame.
     // The rule glyph is ASCII '-' (see history-rule.ts: never box-drawing).
     const bottomRuleRow = lines.findLastIndex(line => line.trimStart().startsWith('-'));
@@ -73,16 +73,16 @@ describe('REPL 权限模式角标', () => {
     expect(indent(lines[indicatorRow]!)).toBe(indent(lines[promptRow]!));
   });
 
-  test('Shift+Tab 按顺序循环角标:auto → readonly → ask → plan → auto(从默认逐级收紧:只读、问、计划)', async () => {
+  test('Shift+Tab 按顺序循环角标:auto → ask → plan → auto', async () => {
     const instance = mount();
     await settle();
     const shown: string[] = [];
-    for (let press = 0; press < 4; press++) {
+    for (let press = 0; press < 3; press++) {
       instance.stdin.write('\x1b[Z');
       await settle();
       shown.push(plain(instance.lastFrame() ?? '').match(/mode: (\w+) · \(shift\+tab to cycle\)/)?.[1] ?? '(no indicator)');
     }
-    expect(shown).toEqual(['readonly', 'ask', 'plan', 'auto']);
+    expect(shown).toEqual(['ask', 'plan', 'auto']);
     // The indicator is the only feedback: nothing lands in the transcript.
     expect(plain(instance.lastFrame() ?? '')).not.toContain('权限模式 →');
   });
@@ -90,14 +90,14 @@ describe('REPL 权限模式角标', () => {
   test('/mode <x> 切换后角标立即显示新模式', async () => {
     const instance = mount();
     await settle();
-    for (const ch of '/mode readonly') instance.stdin.write(ch);
+    for (const ch of '/mode plan') instance.stdin.write(ch);
     instance.stdin.write('\r');
     await settle();
     const frame = plain(instance.lastFrame() ?? '');
-    expect(frame).toContain(`mode: readonly${HINT}`);
+    expect(frame).toContain(`mode: plan${HINT}`);
     expect(frame).not.toContain('mode: ask');
     // Neither the command echo nor a confirmation lands in the transcript.
-    expect(frame).not.toContain('/mode readonly');
+    expect(frame).not.toContain('/mode plan');
     expect(frame).not.toContain('Permission mode switched');
   });
 

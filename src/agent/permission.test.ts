@@ -40,11 +40,17 @@ describe('permission mode', () => {
     expect(getPermissionMode()).toBe('plan');
   });
 
+  test('legacy readonly env selects plan, never the writable fallback', () => {
+    process.env.TRANSCODE_PERMISSION_MODE = ' READONLY ';
+    resetPermissionMode();
+    expect(getPermissionMode()).toBe('plan');
+  });
+
   test('switches at runtime', () => {
     setPermissionMode('auto');
     expect(getPermissionMode()).toBe('auto');
-    setPermissionMode('readonly');
-    expect(getPermissionMode()).toBe('readonly');
+    setPermissionMode('ask');
+    expect(getPermissionMode()).toBe('ask');
   });
 
   test('switches to plan at runtime', () => {
@@ -58,8 +64,8 @@ describe('permission mode', () => {
     expect(getPermissionMode()).toBe('ask');
   });
 
-  test('lists the modes in shift+tab order: auto, readonly, ask, plan', () => {
-    expect(PERMISSION_MODES).toEqual(['auto', 'readonly', 'ask', 'plan']);
+  test('lists the modes in shift+tab order: auto, ask, plan', () => {
+    expect(PERMISSION_MODES).toEqual(['auto', 'ask', 'plan']);
   });
 });
 
@@ -68,18 +74,17 @@ describe('subscribePermissionMode', () => {
     const seen: PermissionMode[] = [];
     const unsubscribe = subscribePermissionMode(mode => seen.push(mode));
     setPermissionMode('auto');
-    setPermissionMode('readonly');
+    setPermissionMode('plan');
     unsubscribe();
     setPermissionMode('ask');
-    expect(seen).toEqual(['auto', 'readonly']);
+    expect(seen).toEqual(['auto', 'plan']);
   });
 });
 
 describe('nextPermissionMode', () => {
-  test('shift+tab 循环:auto → readonly → ask → plan → auto(从默认逐级收紧:只读、问、计划)', async () => {
+  test('shift+tab 循环:auto → ask → plan → auto', async () => {
     const { nextPermissionMode } = await import('./permission.js');
-    expect(nextPermissionMode('auto')).toBe('readonly');
-    expect(nextPermissionMode('readonly')).toBe('ask');
+    expect(nextPermissionMode('auto')).toBe('ask');
     expect(nextPermissionMode('ask')).toBe('plan');
     expect(nextPermissionMode('plan')).toBe('auto');
   });

@@ -25,6 +25,7 @@ import {
   getSessionRules,
   loadPermissionRules,
   PLAN_DENIAL,
+  type PermissionVerdict,
 } from './permission-rules.js';
 import type { PermissionMode } from './permission.js';
 
@@ -72,7 +73,9 @@ export interface PermissionRequest {
   title: string;
   kind: ToolKind;
   input: Record<string, unknown>;
-  /** The rule "always allow" would remember; absent when a configured `ask` rule caused the question. */
+  /** A mandatory, single-use decision. Never remember it. */
+  danger?: string;
+  /** Only ordinary mode prompts can offer a remembered rule. */
   alwaysRule?: string;
 }
 
@@ -108,9 +111,9 @@ export interface AgentLoopOptions {
   /** This turn's file snapshot (REPL only); forwarded to every tool context. */
   snapshot?: import('../snapshots/engine.js').TurnSnapshot;
   /**
-   * Permission mode for this run, ask when omitted: the mode gates
-   * mutations, then the configured and session rules apply. `planMode: true`
-   * overrides it.
+   * Embedded callers with a permission handler default to ask; without one,
+   * routine operations run automatically but no question can be approved.
+   * `planMode: true` overrides the mode.
    */
   permissionMode?: PermissionMode;
   /** Vision proxy override (tests). Default: routing.vision → askRole('vision'). */
@@ -244,6 +247,25 @@ function lastHumanText(messages: BaseMessage[]): string {
   return '';
 }
 
+async function confirmCall(
+  options: AgentLoopOptions,
+  verdict: Extract<PermissionVerdict, { action: 'ask' }>,
+  request: PermissionRequest,
+  cwd: string,
+): Promise<boolean> {
+  if (!options.requestPermission || options.signal?.aborted) return false;
+  const { danger, alwaysRule } = verdict;
+  // Never use the truncated tool title for a mandatory decision.
+  const { name, input } = request;
+  const target = name === 'write_file' || name === 'edit_file' ? { path: input.path } : input;
+  const approved = await options.requestPermission({
+    ...request,
+    ...(danger ? { danger, title: `⚠ 危险操作：${danger}\n${JSON.stringify(cwd)} · ${name} ${JSON.stringify(target)}` } : {}),
+    ...(alwaysRule ? { alwaysRule } : {}),
+  });
+  return approved === true && !options.signal?.aborted;
+}
+
 async function runMockTurn(
   options: AgentLoopOptions,
   prompt: string,
@@ -269,21 +291,16 @@ async function runMockTurn(
       input,
     });
 
-    // Mirror the real path's gate: only a mutating call whose input is not
-    // read-only asks. Non-interactive callers (run) pass an always-deny
-    // requestPermission — the mock's read-only echo must not need an
-    // interactive answer to run.
-    const needsPermission = tool.isMutating && tool.isReadOnly?.(input) !== true;
-    const allowed =
-      needsPermission && options.requestPermission
-        ? await options.requestPermission({
-            toolCallId,
-            name: tool.name,
-            title: tool.title(input),
-            kind: tool.kind,
-            input,
-          })
-        : true;
+    // The mock invokes a real shell. Its fixed echo still respects configured rules.
+    const verdict = evaluatePermission({
+      name: tool.name, input, cwd: options.cwd, shellCwd: toolSession.cwd,
+      isMutating: tool.isMutating, readOnly: tool.isReadOnly?.(input) === true,
+    }, options.planMode ? 'plan' : (options.permissionMode ?? 'ask'),
+    loadPermissionRules(AGENT_TOOLS.map(item => item.name)), getSessionRules());
+    const allowed = verdict.action === 'allow' || (verdict.action === 'ask' &&
+      await confirmCall(options, verdict, {
+        toolCallId, name: tool.name, title: tool.title(input), kind: tool.kind, input,
+      }, toolSession.cwd));
 
     const result = allowed
       ? await invokeTool(tool, input, {
@@ -710,7 +727,7 @@ async function runAgentLoopInner(
 
       const input = (call.args ?? {}) as Record<string, unknown>;
       const callStartedAt = Date.now();
-      const tool = tools.find((item) => item.name === call.name) ?? findAgentTool(call.name);
+      const tool = tools.find((item) => item.name === call.name);
       const toolCallId = call.id ?? `call_${turn}_${call.name}`;
       const title = tool ? tool.title(input) : call.name;
 
@@ -739,7 +756,8 @@ async function runAgentLoopInner(
         result = { ok: false, output: `Error: ${REPEAT_GUIDANCE}` };
       } else {
         // One gate for both surfaces. `planMode: true` keeps meaning plan mode.
-        const permissionMode: PermissionMode = options.planMode ? 'plan' : (options.permissionMode ?? 'ask');
+        const permissionMode: PermissionMode = options.planMode ? 'plan'
+          : (options.permissionMode ?? (options.requestPermission ? 'ask' : 'auto'));
         const readOnly = tool.isReadOnly?.(input) === true;
         const verdict = evaluatePermission(
           {
@@ -758,19 +776,11 @@ async function runAgentLoopInner(
         if (verdict.action === 'deny') {
           result = { ok: false, output: verdict.message };
         } else {
-          skippedPermission = tool.isMutating && readOnly;
+          skippedPermission = verdict.action === 'allow' && tool.isMutating && readOnly;
           allowedBy = verdict.action === 'allow' ? verdict.allowedBy?.text : undefined;
-          const allowed =
-            verdict.action !== 'ask' || !options.requestPermission
-              ? true
-              : await options.requestPermission({
-                  toolCallId,
-                  name: tool.name,
-                  title,
-                  kind: tool.kind,
-                  input,
-                  ...(verdict.alwaysRule ? { alwaysRule: verdict.alwaysRule } : {}),
-                });
+          const allowed = verdict.action === 'allow' || await confirmCall(options, verdict, {
+            toolCallId, name: tool.name, title, kind: tool.kind, input,
+          }, toolSession.cwd);
 
           // MCP tools execute out-of-process (no local fs write layer), so
           // their mutations are bash-class: only the turn's git baseline can
@@ -799,7 +809,9 @@ async function runAgentLoopInner(
                   events.push(...subEvents.filter((event) => event.type !== 'roundEnd'));
                 },
               })
-            : { ok: false, output: 'Permission denied by the client.' };
+            : { ok: false, output: verdict.action === 'ask' && verdict.danger
+                ? 'Permission denied: explicit one-time approval required. Do not retry or attempt another way to perform this operation.'
+                : 'Permission denied by the client.' };
 
           if (allowed && tool.isMutating && tool.isReadOnly?.(input) !== true) {
             hasActed = true;
@@ -912,14 +924,8 @@ async function runAgentLoopInner(
       stallNudged &&
       totalToolCalls - callsAtStallNudge >= STALL_GRACE_CALLS
     ) {
-      // Hard rail: the nudge was ignored. Fail fast and loudly instead of
-      // burning the remaining turns.
-      const notice =
-        `The agent made ${totalToolCalls} tool calls without starting the deliverable and ` +
-        'ignored the earlier reminder. Stopping to avoid wasting turns. Re-prompt with a more ' +
-        'specific instruction (name the exact file and what to change) or switch to a stronger model.';
-      messages.push(new AIMessage({ content: notice }));
-      await options.onEvent({ type: 'text', text: `\n⚠ ${notice}\n` });
+      // A stall is control flow, not an assistant reply. Keep the completed
+      // tool batch intact for resumption and report only the stop reason.
       return { stopReason: 'stalled', messages };
     } else if (
       hasDelivered &&

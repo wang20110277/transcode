@@ -22,15 +22,7 @@ export interface ToolContext {
   /** This turn's file snapshot (REPL only): first-touch hooks record originals here. */
   snapshot?: import('../../snapshots/engine.js').TurnSnapshot;
   /** Forwarded permission asker, so nested agents respect the same gate. */
-  requestPermission?: (request: {
-    toolCallId: string;
-    name: string;
-    title: string;
-    kind: ToolKind;
-    input: Record<string, unknown>;
-    /** The rule "always allow" would remember; absent when a configured `ask` rule caused the question. */
-    alwaysRule?: string;
-  }) => Promise<boolean>;
+  requestPermission?: import('../loop.js').RequestPermission;
   /** Event sink for nested agent progress and live tool output (bash tail). */
   emit?: (event: { type: 'tool_call' | 'tool_progress'; [key: string]: unknown }) => void;
   /** Permission mode of the run that owns this context, so nested agents are gated the same way. */

@@ -1,7 +1,7 @@
 /**
  * Pure helpers for the /mode argument-completion popup. Rendering/keys live
  * in REPL.tsx (mirroring the /cd, @-mention and slash-command popups); these
- * are the testable parts. Candidates are the four permission modes in
+ * are the testable parts. Candidates are the permission modes in
  * shift+tab order — a constant, so unlike /cd there is nothing to load:
  * the fragment filters live and the popup derives synchronously. The popup
  * is the touch-keyboard path to mode switching: Termux's default extra-keys
@@ -25,8 +25,7 @@ export interface ModeCandidate {
 
 /** One-line hints, aligned with the ACP.md permission-mode table's wording. */
 const MODE_HINTS: Record<PermissionMode, string> = {
-  auto: '全部自动允许(开机默认)',
-  readonly: '只读;变更被拒',
+  auto: '普通操作自动，危险操作逐次确认(开机默认)',
   ask: '变更前逐次确认',
   plan: '只读;产出编号方案(PLAN READY)',
 };

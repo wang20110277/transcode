@@ -106,7 +106,7 @@ bun run test:acp:real        # 完整 ACP + 工具调用（会创建临时 works
 | --- | --- |
 | `TRANSCODE_MODEL` | 默认模型。注册表 id、档案名、`provider:model`，或裸模型名 |
 | `TRANSCODE_DEFAULT_PROVIDER` | 裸模型名走哪个 provider，默认 `openai` |
-| `TRANSCODE_PERMISSION_MODE` | `auto`（默认） / `ask` / `readonly` / `plan`；REPL 与 ACP 统一默认 `auto`——不设即开机全放行，要逐次确认设 `ask`。`run` 非交互、无问人通道，走 `--mode` 旗标、默认 `readonly`。REPL 里可用 `/mode` 或 Shift+Tab 运行时切换（循环顺序 auto → readonly → ask → plan），当前模式常驻显示在输入框左下角（`mode: auto · (shift+tab to cycle) · esc to cancel`） |
+| `TRANSCODE_PERMISSION_MODE` | `auto`（默认） / `ask` / `plan`；REPL 与 ACP 统一默认 `auto`——普通操作自动执行，危险操作逐次确认；普通变更也要确认可设 `ask`。`run` 非交互、无问人通道，走 `--mode` 旗标、默认 `plan`。旧的 `readonly` 输入兼容映射到 `plan`。REPL 里可用 `/mode` 或 Shift+Tab 运行时切换（循环顺序 auto → ask → plan），当前模式常驻显示在输入框左下角（`mode: auto · (shift+tab to cycle) · esc to cancel`） |
 | `TRANSCODE_ALLOW_OUTSIDE_CWD` | 设为 `1` 才允许读写工作区之外的路径 |
 | `TRANSCODE_BASE_URL` | 覆盖当前模型的 base URL（所有 provider） |
 | `TRANSCODE_MAX_TOKENS` | 单次回复的 `max_tokens`，默认 `8192` |
@@ -166,7 +166,7 @@ REPL 启动时会在后台顺带检查一次更新（默认每次启动都查，
 - `"notifications": { "enabled": true, "minSeconds": 10 }` 回合完成/出错与权限等待时的终端铃通知（OSC 9 系统通知 + BEL 兜底，写 stderr，不污染 `run --format json` 的 stdout）。短于 `minSeconds` 秒的轮不响，`0` 每轮响；Esc 取消与用户中断不响。`"notifications": false` 一键关。ACP 不发铃——宿主经 `stopReason` 自建通知。
 - `"notifications": { "voice": { "enabled": true } }` 同样时机追加**语音播报**（macOS `say` / Windows 系统语音 / Linux `spd-say`→`espeak`，均为系统自带、无需安装）：权限等待念「需要您确认一下，…」，回合结束念「任务完成」加一句简短的小结（小模型生成，失败退回复复首行；简短由提示词约束，仅失控超长才在 200 字符处兜底截断），出错念「任务出错」。语音与铃同门控、**默认关**——只在铃响时发声，短轮与取消照旧静默；`"speaker": "Tingting"` 可指定嗓音名（Windows 如 `Huihui`，缺省用系统默认）。
 - `"monitor": { "intervalSeconds": 300 }` 后台任务监控（`monitor` 工具）的兜底轮询间隔，秒，取值 1–3600，默认 180（3 分钟）。退出检测本身是瞬时的（spawn 的 close 钩子），轮询只在句柄丢失的极端情况下兜底，调大不损失灵敏度、只是兜底更迟。
-- `"agent": { "exploreStallThreshold": 60 }` 探索停滞提醒阈值：一轮里连续多少次只读工具调用（无任何改动）后提醒模型停止探索、开始交付，取值 10–500，默认 30。提醒只在紧接着的一次模型请求中临时附加，不显示在终端，也不保存到会话历史；再过 15 次仍无改动则硬停（`stalled`）。模型探索风格保守（常先大量读再动手）时可调大。
+- `"agent": { "exploreStallThreshold": 60 }` 探索停滞提醒阈值：一轮里连续多少次只读工具调用（无任何改动）后提醒模型停止探索、开始交付，取值 10–500，默认 30。提醒只在紧接着的一次模型请求中临时附加，不显示在终端，也不保存到会话历史；再过至少 15 次仍无改动则在该批工具执行完后停止（`stalled`），不将内部停止说明作为助手回复显示或写入历史。模型探索风格保守（常先大量读再动手）时可调大。
 
 这几个字段也可以用命令改（免手改 JSON）：
 
@@ -189,10 +189,10 @@ transcode config list                        # 全部配置一览(密钥脱敏)
 `transcode run "提示词"` 不进 REPL，一次性执行完任务把结果打到 stdout——给内网脚本、Windows 计划任务、CI 与管道用，与 REPL（人）、ACP（宿主程序）共用同一个 agent 内核：
 
 ```bash
-transcode run "提示词" [--format text|json] [--mode readonly|auto|plan] [--model <spec>]
+transcode run "提示词" [--format text|json] [--mode plan|auto] [--model <spec>]
 ```
 
-- **默认 readonly**：只读与搜索照常，变更类操作（写/改文件、执行命令）被拒；任务因此无果而终时 stderr 提示加 `--mode auto` 放开，退出码 1。`plan` 同 REPL 的 plan 模式。非交互没有问人通道，`ask` 判定（权限模式默认问询或配置的 `ask` 规则）一律按拒绝处理
+- **默认 plan**：只读探索，提问照常回答；需要改动时先给出实施方案，不执行变更。要执行普通变更，请显式指定 `--mode auto`。非交互没有问人通道，所有需要确认的操作一律拒绝。`--mode auto` 也不能跳过危险操作确认或配置的 `ask`，遇到此类请求会返回退出码 1，提示改用交互终端。
 - **stdout 保持纯净**：text 模式只输出最终回复全文；`--format json` 输出单个 JSON 对象（`ok`、`stopReason`、`reply`、`sessionId`、`usage`、`toolCalls`、`model`、`mode`、`cwd`，失败时另有 `error` 给出 stderr 引导/错误原文）。`ok` 是脚本判断成败的字段（等价于退出码 0/1）。每个工具调用一行 `⚙ <工具> <对象> ✓/✗`、引导与报错都走 stderr，重定向不会混入诊断
 - **结束铃**：跑完（或跑挂）时终端响一声（同 REPL 的回合完成通知，stderr）——挂计划任务夜里跑、人在旁边干别的，结束了会被叫回来；被中断的运行不响。阈值与开关同 `notifications` 配置；开启 `notifications.voice` 后，run 结束还会用系统语音念一句简短的小结（输出打印完再念，不挡 stdout，小结失败不影响运行结果）
 - **退出码**：0 = 正常结束（含模型答复“做不到”——那是回复，不是失败）；1 = 用法错误 / 运行错误（模型连接失败重试耗尽、轮次停滞或达到上限、被中断）/ 权限拦截无果而终，CI 直接据此判成败
@@ -225,7 +225,7 @@ transcode stats [--days N]
 | --- | --- |
 | `/help` | 列出全部命令 |
 | `/models` | 先 key 后模型：key 验证通过出 live 模型列表，选中即切换（见「配置模型」） |
-| `/mode [模式]` | 查看或切换权限模式：`auto`（REPL/ACP 开机默认） / `readonly` / `ask` / `plan`，Shift+Tab 循环切换。输入 `/mode ` 时下方实时弹出模式候选（每行一句说明、当前模式标 `current`），↑↓ 选择、Tab/Enter 补全，打全唯一候选自动收起、Enter 直接执行，Esc 关闭——不依赖修饰键，Termux 触屏键盘（打不出 Shift+Tab）也能完整切换 |
+| `/mode [模式]` | 查看或切换权限模式：`auto`（REPL/ACP 开机默认） / `ask` / `plan`，Shift+Tab 循环切换。输入 `/mode ` 时下方实时弹出模式候选（每行一句说明、当前模式标 `current`），↑↓ 选择、Tab/Enter 补全，打全唯一候选自动收起、Enter 直接执行，Esc 关闭——不依赖修饰键，Termux 触屏键盘（打不出 Shift+Tab）也能完整切换 |
 | `/permissions [clear]` | 查看权限模式、配置里的权限规则和本会话记下的规则；`/permissions clear` 清空本会话记下的 |
 | `/route [角色 档案]` | 查看或设置角色 → 模型档案的路由；`/route 角色 -` 删除角色 |
 | `/compact [N]` | 无参查看上下文预算；`/compact <N>` 把旧轮提炼成前情提要，保留最近 N 轮（默认 1） |
@@ -303,7 +303,7 @@ export DEEPSEEK_API_KEY=...
 multica daemon restart
 ```
 
-ACP 默认权限模式是 `auto`（与 REPL 一致）：变更类操作直接执行，不向客户端发请求。要逐次授权可以设 `TRANSCODE_PERMISSION_MODE=ask`——写文件、改文件、执行命令前会向客户端发 `session/request_permission`，multica 会自动选择 `allow_once`。设为 `readonly` 则只允许读/搜索；设为 `plan` 则只读，并让 Agent 以实施方案（`PLAN READY`）收尾。
+ACP 默认权限模式是 `auto`（与 REPL 一致）：普通变更自动执行，危险操作和显式 `ask` 规则会触发 `session/request_permission`。危险操作仅接受本次请求提供的一次性批准 ID，宿主须将选项交给用户选择，不能自动批准（见 [ACP 权限流程](docs/ACP.md#权限流程)）。要对普通变更也逐次授权可以设 `TRANSCODE_PERMISSION_MODE=ask`。设为 `plan` 则只读，并让 Agent 以实施方案（`PLAN READY`）收尾。
 
 ## 工具
 
@@ -333,7 +333,7 @@ ACP 默认权限模式是 `auto`（与 REPL 一致）：变更类操作直接执
 
 **`cancel: true` 撤注册**：`monitor(task_id, cancel: true)` 取消监控并清除尚未显示的退出通知，不会停止后台任务，也不影响终端铃和统计。任务仍在运行时可以重新注册。
 
-上表“是否需要授权”说的是默认行为；命中 allow 规则的调用免问，命中 deny 规则的直接拒绝，见「权限规则」。
+上表“是否需要授权”指 `ask` 模式下未配置规则时的行为。默认 `auto` 会自动执行普通变更，但不能跳过下述危险操作确认。
 
 ## MCP 服务器
 
@@ -394,12 +394,17 @@ transcode mcp list
 
 每次工具调用按这个顺序判定：
 
-1. `readonly` 和 `plan` 模式下，变更类工具直接拒绝。模式高于规则。
+1. `plan` 模式下，变更类工具直接拒绝。模式高于规则。
 2. 命中 deny：拒绝，不询问。`auto` 模式下也生效。
-3. 命中 ask：询问。只读命令也会被拦下来问。
-4. 只读命令和非变更类工具：放行。
-5. 命中 allow：放行，结果行标注 `(allowed: 规则)`。
-6. 其余按模式：`auto` 放行，否则询问。
+3. 危险操作：`auto` 和 `ask` 必须单次批准，配置和会话的 allow 均不能跳过；`plan` 拒绝。
+4. 命中 ask：询问。只读命令也会被拦下来问。
+5. 只读命令和非变更类工具：放行。
+6. 命中 allow：放行，结果行标注 `(allowed: 规则)`。
+7. 其余按模式：`auto` 放行，否则询问。
+
+**危险操作确认**：终端显示风险原因、当前目录及命令或操作对象。按 `y` 仅批准本次，`n` 拒绝，Esc 取消本轮；回车和 `a` 不批准。子 Agent、后台命令也在执行前检查。删除文件或 Docker 卷、Git 强推或丢弃改动、数据库命令、提权、发布、工作区外文件写入、安装技能、删除记忆、变更型 MCP 工具等都需确认。Shell 会逐段判断，解释器脚本、写入重定向、命令替换和不认识的命令保守询问。常用的 `npm install`、`npm run build`、`bun test` 和项目内文件编辑仍可自动执行。
+
+这是工具调用级检查，不是系统沙箱。它无法验证项目构建脚本、依赖安装钩子、别名或远程工具内部的行为；请仅在可信项目和宿主上使用 `auto`。
 
 写错的规则不生效，`/permissions` 里会标出原因，启动时提示一行。改完配置，下一次工具调用就生效。
 
@@ -408,7 +413,7 @@ transcode mcp list
 | 这次调用 | 记住的规则 |
 | --- | --- |
 | `bash`，单段命令 | 前两个词加 `*`，如 `bash(npm test*)` |
-| `bash`，其余情况 | 命令原文，如 `bash(rm -rf build)` |
+| `bash`，其余情况 | 命令原文，如 `bash(bun --version)`（不含危险操作） |
 | 文件读写，文件在子目录下 | 所在目录：`edit_file(src/agent/**)` |
 | 文件读写，文件在工作区根目录 | 该文件本身：`edit_file(README.md)` |
 | `glob`、`grep` | 对象原文；没有对象就是工具名 |
@@ -443,7 +448,7 @@ transcode mcp list
 
 ## 方案先行
 
-`plan` 是一个权限模式：`/mode plan` 或按 Shift+Tab 切过去（循环顺序 auto → readonly → ask → plan，`plan` 的下一站回到 `auto`）。该模式下变更类工具全部被拒，Agent 被引导先只读探索、再产出**编号实施方案**（以 `PLAN READY` 结束）；提问照常回答，模式一直保留到你切走为止。方案出来后会提示下一步：按 Shift+Tab 切到 `auto`，或输入 `/mode ask` 保留逐次确认，然后回复“执行” —— 探索和动手分离，防止一上来就改错。
+`plan` 是一个权限模式：`/mode plan` 或按 Shift+Tab 切过去（循环顺序 auto → ask → plan，`plan` 的下一站回到 `auto`）。该模式下变更类工具全部被拒，Agent 被引导先只读探索、再产出**编号实施方案**（以 `PLAN READY` 结束）；提问照常回答，模式一直保留到你切走为止。方案出来后会提示下一步：按 Shift+Tab 切到 `auto`，或输入 `/mode ask` 保留逐次确认，然后回复“执行” —— 探索和动手分离，防止一上来就改错。
 
 ## 上下文
 
@@ -491,7 +496,7 @@ Agent 有 `memory_save` / `memory_delete` 工具（`ask` 模式下每次写入�
 - **↑ / ↓**：翻出之前输入过的内容
 - **Esc**：先关掉打开的弹窗或选择器；生成中则取消当前回合；队列非空则清空队列；都没有时退出程序
 - **回合完成通知**：长任务跑完、出错、或权限确认在等你时，终端收到一声铃（OSC 9 系统通知 + BEL 兜底，写 stderr）——切走窗口也会被叫回来。默认 10 秒内短轮不响，Esc 取消不响；`~/.transcode.json` 的 `notifications` 段可调（见「升级与自动更新」节的配置说明）。开启 `notifications.voice` 后这些时机同时**语音播报**——权限等待念确认提示、跑完念简短小结、出错念任务出错，三平台用系统自带 TTS
-- **授权提示**：`y` 或回车允许这一次，`a` 本会话总是允许同类调用（提示里写明将记住的规则），`n` 拒绝。详见「权限规则」
+- **授权提示**：危险操作仅 `y` 允许一次；普通提示 `y` 或回车允许这一次，提供 `a` 时可在本会话总是允许同类调用（提示里写明将记住的规则），`n` 拒绝。详见「权限规则」
 
 ## 联网工具
 
