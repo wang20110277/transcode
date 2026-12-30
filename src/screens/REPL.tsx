@@ -2528,6 +2528,21 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       }
       activeModel.current = target;
       ctx.setModelId(target);
+      // Ink cannot patch a printed Static row. Repaint the latest banner
+      // with its existing directory, leaving earlier session headers intact.
+      if (banner) {
+        const model = `${modelLabel(target)}${contextSuffix(target)}`;
+        if (stdout?.isTTY) stdout.write('\x1b[2J\x1b[H');
+        setChat(prev => {
+          let index = prev.history.length - 1;
+          while (index >= 0 && !prev.history[index]?.banner) index--;
+          if (index < 0) return prev;
+          const history = prev.history.slice();
+          const entry = history[index]!;
+          history[index] = { ...entry, banner: { ...entry.banner!, model } };
+          return { ...prev, history, generation: prev.generation + 1 };
+        });
+      }
       dragFlush();
       return;
     }
@@ -3753,18 +3768,19 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           </Box>
           <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
           {/* Mode indicator: its own line, bottom-left of the input box. */}
-          <Box>
+          <Text>
             <Text color="gray" dimColor>mode: </Text>
             <Text color={MODE_COLOR[permMode]} bold>{permMode}</Text>
+            <Text color="gray" dimColor> · (shift+tab to cycle) · Model: </Text>
+            <Text color="cyan">{ctx.modelId}</Text>
+            <Text color="gray" dimColor> · (ctrl+x to cycle) · esc to cancel</Text>
             {ctxPct !== null && (
               <>
                 <Text color="gray" dimColor> · ctx </Text>
                 <Text color={ctxPct >= 85 ? 'yellow' : undefined} dimColor={ctxPct < 85}>{ctxPct}%</Text>
               </>
             )}
-            <Text color="gray" dimColor> · (shift+tab to cycle) · esc to cancel</Text>
-          </Box>
-          <Text wrap="truncate-middle"><Text dimColor>model (ctrl+x): </Text><Text color="cyan">{ctx.modelId}</Text></Text>
+          </Text>
         </Box>
       )}
 

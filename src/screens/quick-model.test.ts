@@ -16,7 +16,10 @@ test('Ctrl+X directly cycles configured models only, preserving draft even on ra
   writeFileSync(path, JSON.stringify({ profiles, apiKeys }));
   function App() {
     const [modelId, setModelId] = React.useState('first');
-    return React.createElement(REPL, { ctx: { modelId, setModelId } });
+    return React.createElement(REPL, {
+      ctx: { modelId, setModelId },
+      banner: { logo: 'LOGO', model: 'startup', dir: '/tmp' },
+    });
   }
   const ui = render(React.createElement(App));
   const frame = () => (ui.lastFrame() ?? '').replace(/\x1b\[[0-9;]*m/g, '');
@@ -26,18 +29,27 @@ test('Ctrl+X directly cycles configured models only, preserving draft even on ra
   };
   try {
     await press();
+    await press(...'/help', '\r');
     await press(...'draft', '\x18');
-    expect(frame()).toContain('model (ctrl+x): second');
+    const latestHeader = () => frame().split('LOGO').at(-1)!.split('Dir:')[0]!;
+    expect(latestHeader()).toContain('Model: second');
+    expect(frame().split('LOGO').at(-1)).toContain('/help');
+    expect(frame()).toContain('Model: second · (ctrl+x to cycle)');
     expect(frame()).not.toContain('搜索:');
     await press('\x18');
-    expect(frame()).toContain('model (ctrl+x): first');
-    await press('\x18', '\x18', '\x18');
-    expect(frame()).toContain('model (ctrl+x): second');
-    expect(frame()).toContain('draft▎');
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ profiles, apiKeys, model: 'second' });
-    writeFileSync(path, JSON.stringify({ profiles: { second: profiles.second }, apiKeys, model: 'second' }));
+    expect(frame()).toContain('Model: deepseek:deepseek-v4-pro');
     await press('\x18');
-    expect(frame()).toContain('model (ctrl+x): second');
+    expect(frame()).toContain('Model: first');
+    await press('\x18', '\x18', '\x18', '\x18');
+    expect(frame()).toContain('Model: second · (ctrl+x to cycle)');
+    expect(latestHeader()).toContain('Model: second');
+    expect(frame()).toContain('draft▎');
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ profiles, apiKeys, configuredModels: ['deepseek:deepseek-v4-pro'], model: 'second' });
+    writeFileSync(path, JSON.stringify({ profiles: { second: profiles.second }, apiKeys, configuredModels: ['deepseek:deepseek-flash'], model: 'second' }));
+    await press('\x18');
+    expect(frame()).toContain('Model: deepseek:deepseek-flash');
+    await press('\x18');
+    expect(frame()).toContain('Model: second · (ctrl+x to cycle)');
   } finally {
     ui.unmount();
     rmSync(path, { force: true });

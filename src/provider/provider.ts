@@ -1266,12 +1266,27 @@ export function preferredModelId(): string | undefined {
 export function configuredModelIds(): string[] {
   const cfg = loadConfig();
   const ids = new Set(listCustomGateways().map(g => g.spec).filter(id => !id.includes(':')));
+  const ordered = new Set(ids);
   const choices = Array.isArray(cfg.configuredModels) ? cfg.configuredModels : [];
   for (const spec of [...choices, cfg.model]) {
     if (typeof spec === 'string' && spec.trim() && !validateModelSpec(spec) &&
         (!isCustomModelSpec(spec) || cfg.custom?.baseUrl)) ids.add(spec);
   }
-  return [...ids];
+  // Older configs only saved the channel key. Use one default for each
+  // such channel, never its full catalog or a sibling sharing credentials.
+  // Keep registry order stable when the first cycle saves that default.
+  for (const { id } of getAvailableModels()) {
+    if (id === 'custom') continue;
+    const prefix = SPEC_PREFIX[id] ?? id;
+    const selected = [...ids].filter(spec => spec === id || spec.startsWith(`${prefix}:`));
+    if (selected.length) {
+      for (const spec of selected) ordered.add(spec);
+    } else if (cfg.apiKeys?.[id]?.trim() || cfg.apiKeys?.[prefix]?.trim()) {
+      ordered.add(vendorModelSpec(id, MODEL_REGISTRY[id].model));
+    }
+  }
+  for (const spec of ids) ordered.add(spec);
+  return [...ordered];
 }
 
 /** Persist the REPL's model choice (registry id or provider:model spec). */
