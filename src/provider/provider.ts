@@ -1262,9 +1262,27 @@ export function preferredModelId(): string | undefined {
   return saved?.trim() || undefined;
 }
 
+/** Local cycle only: a channel key alone never opts in its catalog. */
+export function configuredModelIds(): string[] {
+  const cfg = loadConfig();
+  const ids = new Set(listCustomGateways().map(g => g.spec).filter(id => !id.includes(':')));
+  const choices = Array.isArray(cfg.configuredModels) ? cfg.configuredModels : [];
+  for (const spec of [...choices, cfg.model]) {
+    if (typeof spec === 'string' && spec.trim() && !validateModelSpec(spec) &&
+        (!isCustomModelSpec(spec) || cfg.custom?.baseUrl)) ids.add(spec);
+  }
+  return [...ids];
+}
+
 /** Persist the REPL's model choice (registry id or provider:model spec). */
 export function setPreferredModel(id: string): void {
   const cfg = loadConfig();
+  // Retain the previous explicit choice when migrating a single-model config.
+  const choices = new Set(Array.isArray(cfg.configuredModels) ? cfg.configuredModels : []);
+  for (const spec of [cfg.model, id]) {
+    if (spec && !isCustomModelSpec(spec) && !validateModelSpec(spec)) choices.add(spec);
+  }
+  if (choices.size) cfg.configuredModels = [...choices];
   cfg.model = id;
   saveConfig(cfg);
 }

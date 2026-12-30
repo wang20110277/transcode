@@ -43,6 +43,7 @@ import {
 import { applyPaste, expandPasteTokens, truncateEchoDisplay } from './paste-token.js';
 import {
   getAvailableModels,
+  configuredModelIds,
   createModel,
   getRouting,
   setPreferredModel,
@@ -428,6 +429,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     setPendingModel(id);
   };
   const [modelCursor, setModelCursor] = useState(0);
+  // Repeated Ctrl+X events can arrive before React repaints.
+  const activeModel = useRef(ctx.modelId);
   // /models "custom" vendor: the saved custom gateways (each with its
   // address) followed by "+ 新建自定义模型…".
   const [customEntries, setCustomEntries] = useState<CustomGatewayEntry[]>([]);
@@ -506,6 +509,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         : null,
     );
   }, [ctx.modelId]);
+
+  useEffect(() => {
+    if (messagesRef.current.length) refreshCtxGauge();
+  }, [refreshCtxGauge]);
 
   const addHistory = useCallback((entry: HistoryEntry) => {
     setChat(prev => ({ ...prev, history: [...prev.history, entry] }));
@@ -1756,6 +1763,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           output: `⚠ 未持久化模型设置:${error instanceof Error ? error.message : String(error)}`,
         });
       }
+      activeModel.current = target;
       ctx.setModelId(target);
       // What was actually requested (a custom entry's name may be a
       // sanitised form of its model id): the note is only for a gateway
@@ -2506,6 +2514,22 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     if (process.env.TRANSCODE_DEBUG_KEYS === '1') {
       // eslint-disable-next-line no-console
       console.error(`CB ${JSON.stringify(ch)} ret=${key.return} esc=${key.escape}`);
+    }
+    if (key.ctrl && ch.toLowerCase() === 'x') {
+      if (phaseRef.current !== 'idle' || busyRef.current) return;
+      const ids = configuredModelIds();
+      if (!ids.length) return;
+      const target = ids[(ids.indexOf(activeModel.current) + 1) % ids.length]!;
+      if (target === activeModel.current) return;
+      try {
+        setPreferredModel(target);
+      } catch (error) {
+        addHistory({ input: '', output: `⚠ 未持久化模型设置:${String(error)}` });
+      }
+      activeModel.current = target;
+      ctx.setModelId(target);
+      dragFlush();
+      return;
     }
     // ctrl+o toggles the panel with the detail of folded turns (expansion.ts).
     // Printed entries never change, so the detail is shown in the live region
@@ -3740,6 +3764,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             )}
             <Text color="gray" dimColor> · (shift+tab to cycle) · esc to cancel</Text>
           </Box>
+          <Text wrap="truncate-middle"><Text dimColor>model (ctrl+x): </Text><Text color="cyan">{ctx.modelId}</Text></Text>
         </Box>
       )}
 

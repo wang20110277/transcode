@@ -14,6 +14,8 @@ export interface ProfileConfig {
 
 export interface TranscodeConfig {
   model?: string;
+  /** Explicit vendor choices; saved gateways are already listed in profiles. */
+  configuredModels?: string[];
   apiKeys?: Record<string, string>;
   /** Custom OpenAI-compatible gateway chosen in the /models flow. */
   custom?: { baseUrl: string; model: string };
