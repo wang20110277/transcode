@@ -3771,8 +3771,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           <Text>
             <Text color="gray" dimColor>mode: </Text>
             <Text color={MODE_COLOR[permMode]} bold>{permMode}</Text>
-            <Text color="gray" dimColor> · (shift+tab to cycle) · Model: </Text>
-            <Text color="cyan">{ctx.modelId}</Text>
+            <Text color="gray" dimColor> · (shift+tab to cycle) · model: </Text>
+            <Text color="cyan" bold>{ctx.modelId}</Text>
             <Text color="gray" dimColor> · (ctrl+x to cycle) · esc to cancel</Text>
             {ctxPct !== null && (
               <>
