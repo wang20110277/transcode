@@ -361,7 +361,7 @@ const commands: Command[] = [
   },
   {
     name: 'cd',
-    description: '切换工作目录(/cd <path>);对话与分析结论保留,新目录接管工具与系统提示',
+    description: '查看或切换工作目录(/cd [路径])，支持 Tab 补全；已连接时操作远程主目标，否则操作本地',
     // Intercepted by the REPL (needs toolSession + messages + banner state).
     execute: () => ({ output: 'Changing directory…' }),
   },
@@ -413,6 +413,7 @@ const commands: Command[] = [
           '  /remote add <id> user@host[:port] — 添加服务器',
           '  /remote connect <id>             — 连接(成为主目标;可多台同时连接)',
           '  /remote connect <id> --cwd /opt  — 连接并指定远程工作目录',
+          '  /cd [路径]                       — 查看或切换主目标的当前目录，Tab 补全，不修改默认目录',
           '  /remote switch <id>              — 切换主目标(不带 target 的工具调用落点)',
           '  /remote disconnect [id]          — 断开指定/主目标连接',
           '  /remote status                   — 查看所有连接与主目标',

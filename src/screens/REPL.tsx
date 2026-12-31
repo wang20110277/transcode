@@ -105,7 +105,7 @@ import { listProjectSessions, resolveResumeTarget, seedTodosFromMessages, splitR
 import { DEFAULT_KEEP_TURNS, compressSession, estimateTokens, parseKeepCount, resolveContextTokens, shouldAutoCompact, transcriptEntries, splitTurns } from '../sessions/compact.js';
 import { walkFiles } from '../agent/tools/fs-utils.js';
 import { applyCompletion, filterFiles, mentionQuery } from './file-completion.js';
-import { applyDirCompletion, cdArgQuery, filterDirNames, loadSubdirs } from './dir-completion.js';
+import { applyDirCompletion, cdArgQuery, filterDirNames, loadRemoteSubdirs, loadSubdirs } from './dir-completion.js';
 import { applyModeCompletion, filterModeNames, modeArgQuery } from './mode-completion.js';
 import {
   applySlashCompletion,
@@ -370,15 +370,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   }, [startupDir]);
   // Remote sessions live in the remote/manager.ts module store: subscribing
   // keeps the remote indicator current for every path (/remote connect,
-  // disconnect, switch). The version number is the snapshot; the derived
-  // status is read fresh on each render that the version change triggers.
-  // Declared BEFORE bannerEntry, which embeds the remote line.
-  const remoteVersion = useSyncExternalStore(getRemoteManager().subscribe, getRemoteManager().getVersion);
-  const remoteStatus = useMemo(
-    () => getRemoteManager().status(),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [remoteVersion],
-  );
+  // disconnect, switch, /cd). Also pick up shell cwd changes after a tool turn.
+  const remoteManager = getRemoteManager();
+  const remoteVersion = useSyncExternalStore(remoteManager.subscribe, remoteManager.getVersion);
+  const remoteStatus = remoteManager.status();
   const bannerEntry = banner
     ? {
         input: '',
@@ -579,6 +574,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // ---- chat state ----
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const pendingRemoteCd = useRef<string | null>(null);
   // Terminal resize: stock Ink repaints incrementally — it erases by the
   // PREVIOUS frame's row count while the terminal already reflowed those
   // rows, so the erase misaligns and stale busy-echo rows survive above
@@ -787,7 +783,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // next page's head, so a single axis reaches the whole list).
   const [mentionPicker, setMentionPicker] = useState<PickerState>({ cursor: 0, page: 0 });
   const [mentionDismissed, setMentionDismissed] = useState(false);
-  const mention = phase === 'idle' && !busy ? mentionQuery(input) : null;
+  const cdArg = phase === 'idle' && !busy ? cdArgQuery(input, remoteStatus.active) : null;
+  const mention = phase === 'idle' && !busy && !cdArg ? mentionQuery(input) : null;
   const mentionActive = mention !== null && !mentionDismissed;
 
   useEffect(() => {
@@ -846,35 +843,55 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // Same pagination as the @-mention popup: no cap, flip with ←/→.
   const [dirPicker, setDirPicker] = useState<PickerState>({ cursor: 0, page: 0 });
   const [dirDismissed, setDirDismissed] = useState(false);
-  const [dirList, setDirList] = useState<{ prefix: string; names: string[] } | null>(null);
-  const cdArg = phase === 'idle' && !busy ? cdArgQuery(input) : null;
   const cdDirPrefix = cdArg?.dirPrefix ?? null;
-  const dirCandidates =
-    cdArg && dirList?.prefix === cdArg.dirPrefix ? filterDirNames(dirList.names, cdArg.frag) : [];
+  const dirBase = remoteStatus.cwd ?? workspaceDir;
+  // A prefix alone is not a cache key: two sessions may both be in /opt.
+  const dirQuery = useMemo(() => cdDirPrefix === null ? null : {
+    prefix: cdDirPrefix, base: dirBase, version: remoteVersion, connection: remoteManager.current,
+  }, [cdDirPrefix, dirBase, remoteVersion, remoteManager]);
+  const [dirList, setDirList] = useState<{ query: typeof dirQuery; names: string[] } | null>(null);
+  const pendingDirTab = useRef<{ line: string; frag: string } | null>(null);
+  const dirCandidates = cdArg && dirList?.query === dirQuery ? filterDirNames(dirList.names, cdArg.frag) : [];
   const dirActive = cdArg !== null && !dirDismissed && dirCandidates.length > 0;
   const dirPages = Math.max(1, Math.ceil(dirCandidates.length / PICKER_PAGE_SIZE));
-  const dirHint =
-    dirPages > 1
-      ? `↑↓ navigate · ←→ page (${dirPicker.page + 1}/${dirPages}) · tab/enter complete · esc close`
-      : '↑↓ navigate · tab/enter complete · esc close';
+  // A remote listing can arrive between Tab and Enter. Don't accidentally
+  // descend into the first child of an already complete path (including /).
+  const dirEnterSubmits = remoteStatus.active && dirPicker.cursor === 0 && cdArg && (
+    ['', '.', '..', '~'].includes(cdArg.frag) || dirCandidates.includes(`${cdArg.frag}/`)
+  );
+  const dirHint = '↑↓ navigate · ' + (dirPages > 1 ? `←→ page (${dirPicker.page + 1}/${dirPages}) · ` : '') +
+    (dirEnterSubmits ? 'tab complete · enter submit' : 'tab/enter complete') + ' · esc close';
 
   useEffect(() => {
     if (cdArg === null) setDirDismissed(false);
   }, [cdArg === null]);
   useEffect(() => {
-    setDirPicker({ cursor: 0, page: 0 });
-  }, [cdDirPrefix, cdArg?.frag]);
+    setDirPicker(prev => prev.cursor === 0 && prev.page === 0 ? prev : { cursor: 0, page: 0 });
+  }, [dirQuery, cdArg?.frag]);
   useEffect(() => {
-    if (cdDirPrefix === null) return;
+    if (!dirQuery) {
+      setDirList(null);
+      return;
+    }
     let cancelled = false;
+    const { prefix, connection, version } = dirQuery;
     void (async () => {
-      const names = await loadSubdirs(cdDirPrefix, process.cwd());
-      if (!cancelled) setDirList({ prefix: cdDirPrefix, names });
+      const names = connection ? await loadRemoteSubdirs(prefix, connection) : await loadSubdirs(prefix, process.cwd());
+      if (cancelled || remoteManager.getVersion() !== version) return;
+      setDirList({ query: dirQuery, names });
+      // Honor Tab pressed while waiting for SFTP, but never edit a later line.
+      const pending = pendingDirTab.current;
+      pendingDirTab.current = null;
+      if (pending && inputRef.current === pending.line) {
+        const picked = filterDirNames(names, pending.frag)[0];
+        if (picked) commitInput(applyDirCompletion(pending.line, pending.frag, picked));
+      }
     })();
     return () => {
       cancelled = true;
+      pendingDirTab.current = null;
     };
-  }, [cdDirPrefix]);
+  }, [dirQuery, remoteManager, commitInput]);
 
   // /mode argument completion (mirrors the /cd popup, minus the loading): the
   // four modes are a constant, so candidates derive synchronously — just the
@@ -2203,9 +2220,40 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     }
 
     if (cmdName === 'cd') {
+      const remote = remoteManager.current;
+      // Clear before any network wait so the next draft survives a slow cd.
+      commitInput('');
+      setHistoryIndex(-1);
+      setSavedInput('');
+      let continueQueue = fromQueue;
       if (busyRef.current) {
         // Queued input replays after the turn; this guards a direct path.
         addHistory({ input: trimmed, output: '轮进行中,等本轮结束后再 /cd。' });
+      } else if (remote) {
+        const from = remote.workingDirectory ?? '.';
+        if (!args.length) {
+          addHistory({ input: trimmed, output: `[${remote.id}] 当前远程工作目录: ${from}` });
+        } else {
+          // A following turn must wait for the new cwd; on failure leave it
+          // queued rather than running it in the wrong directory.
+          continueQueue = fromQueue || inputQueueRef.current.length === 0;
+          const controller = new AbortController();
+          abortRef.current = controller;
+          pendingRemoteCd.current = remote.id;
+          setBusyBoth(true);
+          try {
+            const dir = await remoteManager.changeDirectory(args.join(' '), controller.signal);
+            addHistory({ input: trimmed, output: `[${remote.id}] 已切换远程工作目录: ${from} → ${dir}` });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            addHistory({ input: trimmed, output: `[${remote.id}] 切换远程目录失败: ${message}` });
+            continueQueue = false;
+          } finally {
+            pendingRemoteCd.current = null;
+            abortRef.current = undefined;
+            setBusyBoth(false);
+          }
+        }
       } else if (args.length === 0) {
         addHistory({ input: trimmed, output: `当前工作目录:${process.cwd()}` });
       } else {
@@ -2244,10 +2292,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           );
         }
       }
-      maybeContinueQueue(fromQueue);
-      commitInput('');
-      setHistoryIndex(-1);
-      setSavedInput('');
+      maybeContinueQueue(continueQueue);
       dragFlush();
       return;
     }
@@ -2541,7 +2586,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // per-render bannerEntry identity churn re-creates this callback anyway,
   // which masked the missing deps — declare them so the freshness is
   // intentional, not accidental.
-  }, [exit, ctx, phase, handleApiKey, addHistory, enterModelSelect, commitInput, dragFlush, runChat, startNewConversation, bannerEntry, customCmds, skillCmds]);
+  }, [exit, ctx, phase, handleApiKey, addHistory, enterModelSelect, commitInput, dragFlush, runChat, startNewConversation, bannerEntry, customCmds, skillCmds, remoteManager, setBusyBoth]);
   // Late-bound so runChat's finally can auto-continue queued prompts.
   // Written during RENDER, not in an effect: the finally may fire in the
   // same commit's aftermath, and an effect-run assignment would leave a
@@ -2661,7 +2706,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       return;
     }
     // /cd directory popup: same — Esc dismisses instead of exiting.
-    if (key.escape && dirActive) {
+    if (key.escape && (dirActive || pendingDirTab.current)) {
+      pendingDirTab.current = null;
       setDirDismissed(true);
       return;
     }
@@ -3176,6 +3222,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     // /cd directory popup: ↑↓ navigate (cross-page), ←/→ flip pages,
     // Tab/Enter complete (takes precedence over history navigation and
     // submission).
+    if (key.tab && cdArg && dirQuery?.connection && !dirDismissed && dirList?.query !== dirQuery) {
+      pendingDirTab.current = { line: input, frag: cdArg.frag };
+      return;
+    }
     if (phase === 'idle' && dirActive) {
       if (key.upArrow) {
         setDirPicker(prev => moveCursor(prev, -1, dirCandidates.length, PICKER_PAGE_SIZE));
@@ -3193,8 +3243,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         setDirPicker(prev => flipPage(prev, 1, dirCandidates.length, PICKER_PAGE_SIZE));
         return;
       }
-      if (key.tab || key.return) {
-        commitInput(applyDirCompletion(inputRef.current, cdArg?.frag ?? '', dirCandidates[dirPicker.cursor]!));
+      if (key.tab || (key.return && !dirEnterSubmits)) {
+        const picked = dirCandidates[dirPicker.cursor];
+        if (picked) commitInput(applyDirCompletion(inputRef.current, cdArg?.frag ?? '', picked));
         return;
       }
     }
@@ -3605,7 +3656,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
 
       {busy && phase === 'idle' && (
         <Box marginLeft={2} flexDirection="column">
-          <Text dimColor>… generating {formatElapsed(busyElapsed)} (Esc to cancel)</Text>
+          <Text dimColor>… {pendingRemoteCd.current ? `正在切换 ${pendingRemoteCd.current} 的工作目录` : 'generating'} {formatElapsed(busyElapsed)} (Esc to cancel)</Text>
           {liveTool && (
             <Text dimColor>
               ⚙{' '}

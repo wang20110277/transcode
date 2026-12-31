@@ -44,23 +44,6 @@ const targetField = z
       'Omit for the primary session.',
   );
 
-/** Resolves a remote path against the session cwd (no workspace-escape guard:
- * the remote server IS the workspace). */
-function resolveRemotePath(conn: SshConnection, inputPath: string): string {
-  const raw = String(inputPath || '.');
-  if (raw.startsWith('~')) {
-    // ~ and ~/... resolve against the remote HOME (cached at connect).
-    const home = conn.workingDirectory && conn.workingDirectory !== '.'
-      ? conn.workingDirectory
-      : undefined;
-    if (raw === '~') return home ?? '.';
-    return home ? `${home}${raw.slice(1)}` : raw;
-  }
-  if (path.posix.isAbsolute(raw) || /^[A-Za-z]:/.test(raw)) return raw;
-  const base = conn.workingDirectory ?? '.';
-  return base === '.' ? path.posix.normalize(raw) : path.posix.join(base, raw);
-}
-
 /** Per-session read-state key: the same path on two servers is two files. */
 function readKey(conn: SshConnection, remotePath: string): string {
   return `remote:${conn.id}:${remotePath}`;
@@ -199,7 +182,7 @@ export const remoteReadFileTool: AgentTool = {
   title: (input) => remoteTitle(input, 'read', String(input.path ?? '')),
   async execute(input, ctx) {
     const { connection: conn } = targetConn(ctx, input);
-    const remotePath = resolveRemotePath(conn, String(input.path));
+    const remotePath = await conn.resolvePath(String(input.path));
     const stat = await conn.stat(remotePath);
     if (!stat) throw new Error(`远程文件不存在: [${conn.id}] ${remotePath}`);
     if (!stat.isFile) throw new Error(`不是文件: [${conn.id}] ${remotePath}`);
@@ -248,7 +231,7 @@ export const remoteWriteFileTool: AgentTool = {
   async execute(input, ctx) {
     const { connection: conn } = targetConn(ctx, input);
     enforcePermission(conn, 'write_file');
-    const remotePath = resolveRemotePath(conn, String(input.path));
+    const remotePath = await conn.resolvePath(String(input.path));
     const stat = await conn.stat(remotePath);
     if (stat) requireRemoteRead(ctx, conn, remotePath);
 
@@ -309,7 +292,7 @@ export const remoteEditFileTool: AgentTool = {
   async execute(input, ctx) {
     const { connection: conn } = targetConn(ctx, input);
     enforcePermission(conn, 'edit_file');
-    const remotePath = resolveRemotePath(conn, String(input.path));
+    const remotePath = await conn.resolvePath(String(input.path));
     requireRemoteRead(ctx, conn, remotePath);
 
     const original = await conn.readFile(remotePath);
@@ -374,7 +357,7 @@ export const remoteGlobTool: AgentTool = {
   title: (input) => remoteTitle(input, 'search', String(input.pattern ?? '')),
   async execute(input, ctx) {
     const { connection: conn } = targetConn(ctx, input);
-    const root = resolveRemotePath(conn, String(input.path ?? '.'));
+    const root = await conn.resolvePath(String(input.path ?? '.'));
     const pattern = String(input.pattern);
 
     // Translate the glob to find(1) primaries: **/*.ts → -name '*.ts' with a
@@ -417,7 +400,7 @@ export const remoteGrepTool: AgentTool = {
   title: (input) => remoteTitle(input, 'search', String(input.pattern ?? '')),
   async execute(input, ctx) {
     const { connection: conn } = targetConn(ctx, input);
-    const target = resolveRemotePath(conn, String(input.path ?? '.'));
+    const target = await conn.resolvePath(String(input.path ?? '.'));
     const pattern = String(input.pattern);
 
     // Validate the regex locally first so a bad pattern fails fast with a

@@ -8,6 +8,7 @@
 import { promises as fs } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import type { SshConnection } from '../remote/ssh.js';
 
 /** What `/cd <token>` is asking to complete: the parent prefix + fragment. */
 export interface CdArgQuery {
@@ -17,19 +18,17 @@ export interface CdArgQuery {
   frag: string;
 }
 
-const SEPARATOR = /[/\\]/;
-
 /**
  * Extracts the completion query from the input line. Only `/cd <token>`
  * qualifies (a space after the command is required, matching how a bare
  * `/cd` is exact-match command input, not path input); everything else —
  * other commands, free text, `/cd` alone — returns null.
  */
-export function cdArgQuery(input: string): CdArgQuery | null {
+export function cdArgQuery(input: string, remote = false): CdArgQuery | null {
   const match = /^\/cd\s+(.*)$/.exec(input);
   if (!match) return null;
   const token = match[1]!;
-  const cut = [...token].reduce((last, char, index) => (SEPARATOR.test(char) ? index + 1 : last), 0);
+  const cut = Math.max(token.lastIndexOf('/'), remote ? -1 : token.lastIndexOf('\\')) + 1;
   return { dirPrefix: token.slice(0, cut), frag: token.slice(cut) };
 }
 
@@ -53,6 +52,22 @@ export async function loadSubdirs(
     return entries
       .filter((entry) => entry.isDirectory())
       .map((entry) => `${entry.name}/`)
+      .sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+}
+
+/** SFTP only: a failed remote lookup must never suggest local directories. */
+export async function loadRemoteSubdirs(
+  dirPrefix: string,
+  connection: Pick<SshConnection, 'resolvePath' | 'readdir'>,
+): Promise<string[]> {
+  try {
+    const entries = await connection.readdir(await connection.resolvePath(dirPrefix || '.'));
+    return entries
+      .filter(({ name, isDirectory }) => isDirectory && name !== '.' && name !== '..' && !/[/\x00-\x1f\x7f]/.test(name))
+      .map(({ name }) => `${name}/`)
       .sort((a, b) => a.localeCompare(b));
   } catch {
     return [];

@@ -10,6 +10,7 @@
  * re-establishes on the next operation (best effort, one retry).
  */
 import { readFile } from 'node:fs';
+import { posix } from 'node:path';
 import type { Client, ClientChannel, ConnectConfig, SFTPWrapper } from 'ssh2';
 import type { RemoteServerConfig } from './config.js';
 
@@ -78,6 +79,33 @@ export class SshConnection {
     if (!home) throw new Error(`无法获取远程 HOME 目录 (${this.label})`);
     this.home = home;
     return home;
+  }
+
+  /** Resolve paths on the server, never against the local process cwd or HOME. */
+  async resolvePath(raw: string): Promise<string> {
+    if (posix.isAbsolute(raw) || /^[A-Za-z]:/.test(raw)) return raw;
+    if (raw === '~' || raw.startsWith('~/')) {
+      return posix.join(await this.homeDir(), raw.slice(1));
+    }
+    return posix.join(this.cwd ?? '.', raw || '.');
+  }
+
+  /** Check traversal (not just stat) and return the physical path without changing the session. */
+  async checkDirectory(raw: string): Promise<string> {
+    const dir = await this.resolvePath(raw);
+    if (/[\x00-\x1f\x7f]/.test(dir)) throw new Error('目录名不能包含控制字符');
+    // exec quotes the cwd separately. Keep the command constant so it cannot
+    // trigger the shell tool's cd tracking or execute user-supplied text.
+    const result = await this.exec('pwd -P', {
+      cwd: posix.isAbsolute(dir) ? dir : `./${dir}`,
+      timeoutMs: 10_000,
+    });
+    if (result.timedOut) throw new Error(`检查远程目录超时: ${dir}`);
+    const canonical = result.stdout.replace(/\r?\n$/, '');
+    if (result.code !== 0 || !posix.isAbsolute(canonical) || /[\x00-\x1f\x7f]/.test(canonical)) {
+      throw new Error(`目录不存在、不是目录或无权进入: ${dir}`);
+    }
+    return canonical;
   }
 
   /** Ensures the connection is up; concurrent callers share one handshake. */

@@ -1,4 +1,6 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { getRemoteManager, resetRemoteManager } from '../remote/manager.js';
+import { SshConnection } from '../remote/ssh.js';
 import React from 'react';
 import { render } from 'ink-testing-library';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -371,5 +373,138 @@ describe('/cd', () => {
     await settle(150);
 
     expect(existsSync(file)).toBe(false);
+  });
+});
+
+// Stub the transport only: exercise the actual connection's path resolution,
+// manager notifications, input routing and SFTP completion without a server.
+describe('/cd over SSH', () => {
+  const manager = getRemoteManager();
+  const directory = (name: string) => ({ name, isDirectory: true, isFile: false });
+
+  async function connect(id: string) {
+    const handshake = spyOn(SshConnection.prototype, 'ensureConnected').mockResolvedValue(undefined);
+    try {
+      const conn = await manager.connect({ id, host: 'test.invalid', username: 'u', cwd: '/srv/app', permission: 'read-only' });
+      conn.readdir = async () => [];
+      conn.exec = async (command, opts) => {
+        const result = { code: 0, stdout: '', stderr: '', signal: null, timedOut: false };
+        if (command === 'printf %s "$HOME"' && opts?.cwd === null) return { ...result, stdout: `/home/${id}` };
+        if (command !== 'pwd -P' || !opts?.cwd) throw new Error(`Unexpected SSH command: ${command}`);
+        if (opts.cwd === target) return { ...result, code: 1, stderr: 'Permission denied' };
+        const canonical = opts.cwd === '/alias' ? '/opt/real' : opts.cwd.replace(/\/$/, '') || '/';
+        return { ...result, stdout: `${canonical}\n` };
+      };
+      return conn;
+    } finally {
+      handshake.mockRestore();
+    }
+  }
+
+  afterEach(() => resetRemoteManager());
+
+  turnTest('主目标独立切换，状态栏、相对路径和 HOME 随会话走，断开后回到本地', async () => {
+    const other = await connect('other');
+    const main = await connect('main');
+    const instance = await mount();
+    const local = process.cwd();
+    await submit(instance, '/cd');
+    await until(() => frame(instance).includes('当前远程工作目录'));
+    expect(frame(instance)).toContain('[main] 当前远程工作目录: /srv/app');
+    for (const [arg, dir] of [['/alias', '/opt/real'], ['..', '/opt'], ['a b', '/opt/a b'], ['~', '/home/main'], ['~/src', '/home/main/src']]) {
+      await submit(instance, `/cd ${arg}`);
+      await until(() => manager.status().cwd === dir);
+      expect(main.workingDirectory).toBe(dir);
+      expect(process.cwd()).toBe(local);
+    }
+    await until(() => frame(instance).includes('u@test.invalid:22 · /home/main/src'));
+    expect(frame(instance)).toContain('u@test.invalid:22 · /home/main/src');
+    expect(await main.resolvePath('notes.txt')).toBe('/home/main/src/notes.txt');
+    expect(await main.resolvePath('~/notes.txt')).toBe('/home/main/notes.txt');
+    expect(manager.currentConfig?.cwd).toBe('/srv/app');
+    expect(other.workingDirectory).toBe('/srv/app');
+    manager.switchTo('other');
+    await submit(instance, '/cd /');
+    await until(() => other.workingDirectory === '/');
+    expect(other.workingDirectory).toBe('/');
+    manager.switchTo('main');
+    expect(manager.status().cwd).toBe('/home/main/src');
+    await submit(instance, `/cd ${target}`); // present locally, denied on the remote
+    await until(() => frame(instance).includes('切换远程目录失败'));
+    expect(frame(instance)).toContain('切换远程目录失败');
+    expect(manager.status().cwd).toBe('/home/main/src');
+    expect(process.cwd()).toBe(local);
+    manager.disconnectAll();
+    await submit(instance, `/cd ${target}`);
+    await until(() => process.cwd() === realpathSync(target));
+    expect(process.cwd()).toBe(realpathSync(target));
+    expect(seen).toHaveLength(0);
+  });
+
+  turnTest('远程 Tab 只列目录，等待 SFTP 时按 Tab 仍能补全，回车不会误入子目录', async () => {
+    const conn = await connect('web');
+    mkdirSync(path.join(root, 'remote-local'));
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    conn.readdir = async dir => {
+      if (dir === '/srv/app') {
+        await gate;
+        return [directory('remote project'), directory('.hidden'), { name: 'remote-file', isFile: true, isDirectory: false }];
+      }
+      return [directory('nested')];
+    };
+    const instance = await mount();
+    for (const ch of '/cd rem') instance.stdin.write(ch);
+    await settle();
+    expect(frame(instance)).not.toContain('remote-local/');
+    instance.stdin.write('\t');
+    await settle(40);
+    release();
+    await until(() => frame(instance).includes('nested/'));
+    expect(frame(instance)).toContain('/cd remote project/▎');
+    expect(frame(instance)).toContain('nested/');
+    instance.stdin.write('\r');
+    await until(() => conn.workingDirectory === '/srv/app/remote project');
+    expect(conn.workingDirectory).toBe('/srv/app/remote project');
+    expect(seen).toHaveLength(0);
+  });
+
+  turnTest('切换同目录的服务器时丢弃旧列表，~ 按当前远端 HOME 补全', async () => {
+    const next = await connect('next');
+    const old = await connect('old');
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    old.readdir = async () => { await gate; return [directory('stale')]; };
+    next.readdir = async dir => dir === '/home/next/' ? [directory('src'), directory('.secret')] : [];
+    const instance = await mount();
+    for (const ch of '/cd ~/') instance.stdin.write(ch);
+    await settle();
+    manager.switchTo('next');
+    await until(() => frame(instance).includes('src/'));
+    release();
+    await settle();
+    expect(frame(instance)).toContain('src/');
+    expect(frame(instance)).not.toContain('stale/');
+    expect(frame(instance)).not.toContain('.secret/');
+    instance.stdin.write('\t');
+    await settle();
+    expect(frame(instance)).toContain('/cd ~/src/▎');
+  });
+
+  turnTest('Esc 取消后晚到的验证结果不能改变目录或清除新输入', async () => {
+    const conn = await connect('web');
+    let finish!: (dir: string) => void;
+    conn.checkDirectory = () => new Promise(resolve => { finish = resolve; });
+    const instance = await mount();
+    await submit(instance, '/cd /slow');
+    await until(() => frame(instance).includes('正在切换'));
+    instance.stdin.write('\x1b');
+    await until(() => frame(instance).includes('已取消切换目录'));
+    expect(frame(instance)).toContain('已取消切换目录');
+    instance.stdin.write('draft');
+    finish('/slow');
+    await settle();
+    expect(conn.workingDirectory).toBe('/srv/app');
+    expect(frame(instance)).toContain('draft');
   });
 });

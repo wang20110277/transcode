@@ -37,7 +37,7 @@ class RemoteManager {
   /** The primary target: tool calls without `target` land here. */
   private primaryId: string | null = null;
   /** Monotonic version bumped on every session change (connect/disconnect/
-   * switch): the REPL subscribes via useSyncExternalStore and re-renders
+   * switch/cd): the REPL subscribes via useSyncExternalStore and re-renders
    * the remote indicator from it. */
   private version = 0;
   private listeners = new Set<() => void>();
@@ -148,6 +148,33 @@ class RemoteManager {
     this.primaryId = config.id;
     this.bump();
     return connection;
+  }
+
+  /** Only update the live primary, never the saved default or another session. */
+  async changeDirectory(raw: string, signal?: AbortSignal): Promise<string> {
+    const connection = this.current;
+    if (!connection) throw new Error('没有活跃的远程会话。');
+    const version = this.version;
+    const from = connection.workingDirectory;
+    // The probe is read-only. Esc can stop waiting without closing the SSH
+    // connection; a late result cannot change the directory on its own.
+    const cancelled = new Error('已取消切换目录。');
+    if (signal?.aborted) throw cancelled;
+    const check = connection.checkDirectory(raw);
+    const dir = signal ? await new Promise<string>((resolve, reject) => {
+      const cancel = () => reject(cancelled);
+      signal.addEventListener('abort', cancel, { once: true });
+      check.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
+    }) : await check;
+    if (signal?.aborted) throw cancelled;
+    if (version !== this.version || connection !== this.current || from !== connection.workingDirectory) {
+      throw new Error('远程会话或工作目录已变化，请重新执行 /cd。');
+    }
+    if (dir !== from) {
+      connection.setWorkingDirectory(dir);
+      this.bump();
+    }
+    return dir;
   }
 
   /** Makes an already-connected session the primary target. */
