@@ -1961,6 +1961,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       if (phase === 'vendor_apikey') {
         const apiKey = value.trim();
         const vendor = pendingModel!;
+        const generation = ++vendorVerifyGenRef.current;
         setVendorKeyDraft(apiKey);
         setPhase('model_pick');
         setPickOptions(vendorModels(vendor));
@@ -1969,11 +1970,15 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         setPickLoading(true);
         commitInput('');
         const live = await listEndpointModels(vendor, { apiKey });
-        if (pendingModelRef.current === vendor) {
+        if (pendingModelRef.current === vendor && vendorVerifyGenRef.current === generation) {
           if (live.length > 0) {
             setPickOptions(live);
             setPickCursor(0);
             setPickLive(true);
+          } else if (vendor === 'gpt' && phaseRef.current === 'model_pick') {
+            setVendorApiKeyNotice('无法获取 OpenAI 模型列表，请检查代理、网络或 API Key');
+            setPhase('vendor_apikey');
+            commitInput('');
           }
           setPickLoading(false);
         }
@@ -2948,7 +2953,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           return;
         }
         if (endpointUrl(selected.id) === undefined) {
-          // Direct-connect (env key, no BASE_URL — gpt/opus 的常见形态):
+          // Direct-connect vendor without a discovery endpoint:
           // resolveModel 产不出端点,验证无从谈起——空 ≠ 坏 key。走既有
           // 路径:curated 列表 + 选完 beginKeyStep 的回车沿用(model_check
           // 提交时经客户端默认端点验证)。
@@ -2963,7 +2968,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         const vendor = selected.id;
         // Only a VERIFIED (non-empty live) list is cached; an empty result
         // re-verifies on the next entry (a bad key must not stick around).
-        const cached = vendorModelCache.current.get(vendor);
+        const cached = vendor === 'gpt' ? undefined : vendorModelCache.current.get(vendor);
         if (cached && cached.length > 0) {
           setPickOptions(cached);
           setPickLive(true);
@@ -2980,7 +2985,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             if (vendorVerifyGenRef.current !== generation) return;
             if (phaseRef.current !== 'model_pick') return;
             if (live.length > 0) {
-              vendorModelCache.current.set(vendor, live);
+              if (vendor !== 'gpt') vendorModelCache.current.set(vendor, live);
               setPickOptions(live);
               setPickCursor(0);
               setPickLive(true);
@@ -2990,7 +2995,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             } else {
               // Verification failed (401/timeout — typically a stale saved
               // key): back to the key phase, key first again.
-              setVendorApiKeyNotice('已存 key 验证失败，请重新输入（留空则以无 key 模式继续）');
+              setVendorApiKeyNotice(vendor === 'gpt'
+                ? '无法获取 OpenAI 模型列表，请检查代理、网络或 API Key'
+                : '已存 key 验证失败，请重新输入（留空则以无 key 模式继续）');
               setPhase('vendor_apikey');
               commitInput('');
             }

@@ -35,8 +35,7 @@ bun link
 **1. 环境变量**（注册表 id 或 `provider:model`）：
 
 ```bash
-# 注册表 id: opus | gpt | deepseek | glm | glmc | minimax | kimi | custom
-export ANTHROPIC_API_KEY=...
+# 注册表 id: gpt | deepseek | glm | glmc | minimax | kimi | custom
 export DEEPSEEK_API_KEY=...
 export TRANSCODE_MODEL=deepseek
 
@@ -196,7 +195,7 @@ transcode run "提示词" [--format text|json] [--mode plan|auto] [--model <spec
 - **stdout 保持纯净**：text 模式只输出最终回复全文；`--format json` 输出单个 JSON 对象（`ok`、`stopReason`、`reply`、`sessionId`、`usage`、`toolCalls`、`model`、`mode`、`cwd`，失败时另有 `error` 给出 stderr 引导/错误原文）。`ok` 是脚本判断成败的字段（等价于退出码 0/1）。每个工具调用一行 `⚙ <工具> <对象> ✓/✗`、引导与报错都走 stderr，重定向不会混入诊断
 - **结束铃**：跑完（或跑挂）时终端响一声（同 REPL 的回合完成通知，stderr）——挂计划任务夜里跑、人在旁边干别的，结束了会被叫回来；被中断的运行不响。阈值与开关同 `notifications` 配置；开启 `notifications.voice` 后，run 结束还会用系统语音念一句简短的小结（输出打印完再念，不挡 stdout，小结失败不影响运行结果）
 - **退出码**：0 = 正常结束（含模型答复“做不到”——那是回复，不是失败）；1 = 用法错误 / 运行错误（模型连接失败重试耗尽、轮次停滞或达到上限、被中断）/ 权限拦截无果而终，CI 直接据此判成败
-- **会话与统计照常落盘**：`--model` 缺省取配置里保存的模型，同 REPL（否则 `opus`），工作目录取当前目录；json 里的 `sessionId` 可在 REPL 里 `/resume <id>` 接着聊
+- **会话与统计照常落盘**：`--model` 缺省取配置里保存的模型，同 REPL（否则 `gpt`），工作目录取当前目录；json 里的 `sessionId` 可在 REPL 里 `/resume <id>` 接着聊
 - v1 的 run 不接 MCP：配置了 MCP 服务器时忽略，stderr 提示一行
 
 ```bash

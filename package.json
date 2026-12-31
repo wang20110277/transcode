@@ -1,6 +1,6 @@
 {
   "name": "@trans-ai/trans-code",
-  "version": "0.47.1",
+  "version": "0.48.0",
   "description": "AI-powered multi-model coding CLI",
   "type": "module",
   "license": "Apache-2.0",
@@ -47,6 +47,7 @@
     "ink": "^5.1.0",
     "react": "^18.3.1",
     "ssh2": "^2.0.0",
+    "undici": "^7.30.5",
     "zod": "^4.6.6"
   },
   "devDependencies": {

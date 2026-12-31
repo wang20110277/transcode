@@ -61,7 +61,7 @@ bun bin/transcode.ts acp
 }
 ```
 
-`model` 可省略，省略时使用 `TRANSCODE_MODEL` 或默认 `opus`。`mcpServers` 数组（stdio：`{name, command, args?, env?}`；HTTP：`{name, url, headers?}`）与 `~/.transcode.json`、`.transcode/mcp.json` 合并（同名 ACP 覆盖文件配置），并行连接（每服务器 5 秒超时），失败或结构错误跳过并在 stderr 出一行 `[transcode] mcp: ...`，不影响会话。工具以 `mcp__<server>__<tool>` 进入会话工具表，权限按模式把关（`ask` 时走 `session/request_permission`）。`session/load` 同样接受 `mcpServers`；不带时仅用文件配置。
+`model` 可省略，省略时使用 `TRANSCODE_MODEL`、已保存的模型或环境配置，最终回退到 `gpt`。`mcpServers` 数组（stdio：`{name, command, args?, env?}`；HTTP：`{name, url, headers?}`）与 `~/.transcode.json`、`.transcode/mcp.json` 合并（同名 ACP 覆盖文件配置），并行连接（每服务器 5 秒超时），失败或结构错误跳过并在 stderr 出一行 `[transcode] mcp: ...`，不影响会话。工具以 `mcp__<server>__<tool>` 进入会话工具表，权限按模式把关（`ask` 时走 `session/request_permission`）。`session/load` 同样接受 `mcpServers`；不带时仅用文件配置。
 
 返回：
 
@@ -70,8 +70,7 @@ bun bin/transcode.ts acp
   "sessionId": "ses_...",
   "models": {
     "availableModels": [
-      { "modelId": "opus", "name": "Claude Opus" },
-      { "modelId": "gpt", "name": "GPT-4o" }
+      { "modelId": "openai:gpt-4o", "name": "OpenAI gpt-4o" }
     ],
     "currentModelId": "deepseek"
   }
@@ -212,10 +211,10 @@ bun bin/transcode.ts acp
 
 `session/new` / `session/set_model` / `TRANSCODE_MODEL` 使用同一套解析：
 
-1. 注册表 id：`opus`、`gpt`、`deepseek`、`glm`、`minimax`、`kimi`
+1. 注册表 id：`gpt`、`deepseek`、`glm`、`minimax`、`kimi`
 2. `provider:model`：`openai:gpt-4o`、`anthropic:claude-sonnet-4-20250514`、`deepseek:deepseek-chat`、`kimi:kimi-k3.1-pro` 等
 3. 裸模型名：按名字推断 provider（`claude*` / `deepseek*` / `glm*` / `kimi*` / `minimax*`），否则走 `TRANSCODE_DEFAULT_PROVIDER`（默认 `openai`）
-4. 空值：`TRANSCODE_MODEL` → `ANTHROPIC_DEFAULT_FABLE_MODEL_NAME` / `ANTHROPIC_DEFAULT_FABLE_MODEL` / `ANTHROPIC_MODEL`（当配置了 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_BASE_URL`）→ `opus`
+4. 空值：`TRANSCODE_MODEL` → 已保存的模型 → `ANTHROPIC_DEFAULT_FABLE_MODEL_NAME` / `ANTHROPIC_DEFAULT_FABLE_MODEL` / `ANTHROPIC_MODEL`（当配置了 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_BASE_URL`）→ `gpt`
 
 Anthropic 适配器会：
 

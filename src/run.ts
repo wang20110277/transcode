@@ -24,7 +24,7 @@ export interface RunResult extends RunOutcome {
   usage: RunUsage; toolCalls: RunToolCall[];
 }
 
-const DEFAULT_RUN_MODEL = () => preferredModelId() ?? 'opus';
+const DEFAULT_RUN_MODEL = () => preferredModelId() ?? 'gpt';
 
 function replyText(messages: BaseMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {

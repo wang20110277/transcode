@@ -7,7 +7,7 @@ import { BANNER_TITLE, bannerLines } from './screens/banner.js';
 import { createKeyedStdin } from './tui/keyed-stdin.js';
 import { onAutoUpdateMessage } from './upgrade.js';
 import { VERSION } from './version.js';
-const DEFAULT_MODEL: string = preferredModelId() ?? 'opus';
+const DEFAULT_MODEL: string = preferredModelId() ?? 'gpt';
 
 /** Startup banner data; printed once as the first Static entry (styled). */
 function bannerData(modelId: string, cwd: string, envLabel?: string) {

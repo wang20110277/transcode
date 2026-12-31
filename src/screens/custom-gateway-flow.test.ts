@@ -230,7 +230,7 @@ describe('custom gateways in /models', () => {
     await settle(1000); // 死端口连接拒绝是瞬时的;留余量给探测回落
 
     const frame = plain(instance.lastFrame() ?? '');
-    expect(frame).toContain('已存 key 验证失败'); // 回弹 key 相位 + 失败提示(key 先行恢复)
+    expect(frame).toContain('无法获取 OpenAI 模型列表'); // 回弹 key 相位 + 失败提示(key 先行恢复)
     expect(frame).not.toContain('回车沿用'); // 不再走"选完模型后的 key 提示"
     expect(frame).not.toContain('gpt-4o'); // curated 未垫底——列表在验证通过前不出现
   }, 20_000);
@@ -245,16 +245,15 @@ describe('custom gateways in /models', () => {
     await settle(300);
     await submit(instance, ''); // 留空 = 无 key 继续
     await settle(500);
-    await press(instance, '\r'); // 选第一个模型 → finalize('') → verify 必败
 
-    await settle(6000);
     const failed = plain(instance.lastFrame() ?? '');
-    expect(failed).toContain('请重新输入 key'); // 失败引导可见(而非崩溃/冻结)
+    expect(failed).toContain('无法获取 OpenAI 模型列表');
 
     await submit(instance, 'sk-second-attempt'); // 重输 key → 应再次走 verify
-    await settle(6000);
+    await settle(500);
     const frame = plain(instance.lastFrame() ?? '');
-    expect((frame.match(/连通失败/g) ?? []).length).toBeGreaterThanOrEqual(2); // 第二次 verify 真跑了
+    expect(frame).toContain('无法获取 OpenAI 模型列表');
+    expect(frame).not.toContain('sk-second-attempt');
   }, 20_000);
 
   test('a saved gateway is listed with its address instead of jumping straight to the key prompt', async () => {

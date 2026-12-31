@@ -1,3 +1,4 @@
+import { providerFetch } from './openai-fetch.js';
 import { ChatOpenAI } from '@langchain/openai';
 import { ChatAnthropic } from '@langchain/anthropic';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
@@ -5,7 +6,6 @@ import { loadConfig, saveConfig } from '../config.js';
 import { resolveMaxTokens, toolCallArgsSafeFetch } from './openai-compat.js';
 
 export type ModelId =
-  | 'opus'
   | 'gpt'
   | 'deepseek'
   | 'glm'
@@ -25,16 +25,10 @@ export interface ModelConfig {
 }
 
 const MODEL_REGISTRY: Record<ModelId, ModelConfig> = {
-  opus: {
-    name: 'Claude Opus',
-    provider: 'anthropic',
-    model: 'claude-opus-4-20250514',
-    envKey: 'ANTHROPIC_API_KEY',
-  },
   gpt: {
-    name: 'GPT-4o',
+    name: 'OpenAI',
     provider: 'openai',
-    model: 'gpt-4o',
+    model: '', // Live-only: the user picks a concrete openai:<id> in /models.
     envKey: 'OPENAI_API_KEY',
   },
   deepseek: {
@@ -90,8 +84,6 @@ const MODEL_REGISTRY: Record<ModelId, ModelConfig> = {
 
 /** Curated model lists behind each vendor in the /models flow. */
 const VENDOR_MODELS: Partial<Record<ModelId, string[]>> = {
-  opus: ['claude-opus-4-20250514', 'claude-sonnet-4-20250514'],
-  gpt: ['gpt-4o', 'gpt-4o-mini'],
   deepseek: ['deepseek-v4-pro', 'deepseek-flash'],
   glm: ['glm-5.3', 'glm-5.3-flash', 'glm-5.2', 'glm-5.1', 'glm-4.6', 'glm-4.5', 'glm-4.5-air'],
   glmc: ['glm-5.3', 'glm-5.3-flash', 'glm-5.2', 'glm-4.6', 'glm-4.5'],
@@ -102,24 +94,12 @@ const VENDOR_MODELS: Partial<Record<ModelId, string[]>> = {
 
 /** Registry id → spec prefix understood by resolveModel. */
 const SPEC_PREFIX: Record<string, string> = {
-  opus: 'anthropic',
   gpt: 'openai',
 };
 
 export function vendorModels(id: ModelId): string[] {
   if (id === 'custom') return [loadConfig().custom?.model ?? ''].filter(Boolean);
   return VENDOR_MODELS[id] ?? [MODEL_REGISTRY[id]?.model ?? ''].filter(Boolean);
-}
-
-/**
- * Neutral channel label for catalog names: registry names that assert a
- * model family ("Claude Opus" also serving sonnet) would mislabel rows —
- * those channels display their vendor instead.
- */
-function channelLabel(id: ModelId): string {
-  if (id === 'opus') return 'Anthropic';
-  if (id === 'gpt') return 'OpenAI';
-  return MODEL_REGISTRY[id]?.name ?? id;
 }
 
 /**
@@ -137,7 +117,7 @@ export function getSelectableModels(): { modelId: string; name: string }[] {
     if (id === 'custom') continue;
     // Channels without a configured key never appear — in any path.
     if (!lookupApiKey(id)) continue;
-    const registryName = channelLabel(id);
+    const registryName = MODEL_REGISTRY[id].name;
     for (const model of vendorModels(id)) {
       const modelId = vendorModelSpec(id, model);
       if (!byId.has(modelId)) {
@@ -264,8 +244,8 @@ export function validateModelSpec(spec: string): string | null {
 }
 
 /**
- * The header's "Model:" line: a registry id reads as its name (opus →
- * "Claude Opus"); a vendor:model spec or a saved gateway's name is shown as is.
+ * The header's "Model:" line: a registry id reads as its name (gpt →
+ * "OpenAI"); a vendor:model spec or a saved gateway's name is shown as is.
  */
 export function modelLabel(id: string): string {
   return getAvailableModels().find(m => m.id === id)?.name ?? id;
@@ -358,7 +338,7 @@ function defaultModelSpec(): string {
   const anthropicModel = process.env.ANTHROPIC_MODEL?.trim();
   if (anthropicModel) return `anthropic:${anthropicModel}`;
 
-  return 'opus';
+  return 'gpt';
 }
 
 function apiKeyFor(envKey: string): string {
@@ -381,16 +361,14 @@ function maxTokens(): number | undefined {
  * Resolve a model spec into a concrete model configuration.
  *
  * Accepted forms:
- *   - a registry id (opus, gpt, deepseek, glm, minimax, kimi)
+ *   - a registry id (gpt, deepseek, glm, glmc, minimax, kimi)
  *   - provider:model (openai:gpt-4o, anthropic:claude-sonnet-4, deepseek:deepseek-v4-pro, ...)
  *   - a bare model name, routed by its name / TRANSCODE_DEFAULT_PROVIDER
  *   - an empty string, falling back to TRANSCODE_MODEL, the Fable/Anthropic
- *     gateway settings, then "opus"
+ *     gateway settings, then "gpt"
  */
 export function resolveModel(spec?: string): ResolvedModel {
   const raw = (spec?.trim() || defaultModelSpec()).trim();
-
-  if (!raw) return resolveModel('opus');
 
   // User profiles win over built-in registry ids (same name = override).
   // #31 (record-only): a HAND-EDITED profile whose name contains ':' can
@@ -545,20 +523,14 @@ function baseUrlFor(resolved: ResolvedModel): string | undefined {
     return resolved.baseUrl ?? anthropicGatewayUrl();
   }
   return (
-    resolved.baseUrl ??
-    process.env.OPENAI_BASE_URL ??
-    process.env.OPENAI_API_BASE
+    resolved.baseUrl ||
+    process.env.OPENAI_BASE_URL ||
+    process.env.OPENAI_API_BASE ||
+    (resolved.envKey === 'OPENAI_API_KEY' ? 'https://api.openai.com/v1' : undefined)
   );
 }
 
-/**
- * The endpoint URL resolveModel can produce for a channel, if any —
- * gpt/opus without a BASE_URL override resolve NONE (direct-connect
- * env-key setups), so their live model list is UNFETCHABLE. The /models
- * key-first gate must skip such channels: an empty live fetch there
- * means "no endpoint", never "key failed" (bouncing would falsely blame
- * a perfectly good env key).
- */
+/** Effective endpoint for live model discovery, including environment overrides. */
 export function endpointUrl(specOrId: string): string | undefined {
   return baseUrlFor(resolveModel(specOrId));
 }
@@ -624,6 +596,9 @@ function buildChatModel(
       invocationKwargs: { top_k: undefined, top_p: undefined },
       maxRetries: 2, // transport instability (429/5xx) with SDK backoff
     });
+  }
+  if (resolved.id.toLowerCase() === 'gpt' && !resolved.model) {
+    throw new Error('请先在 /models → OpenAI 选择模型，或指定 openai:<模型 ID>。');
   }
   if (!baseUrl && /custom/.test(resolved.id)) {
     throw new Error('Custom gateway is not configured yet — set a base URL and model first.');
@@ -859,7 +834,7 @@ export async function fetchSelectableModelsLive(
     const key = lookupApiKey(id);
     if (!key) continue;
     const baseUrl = baseUrlFor(resolveModel(id))?.replace(/\/$/, '');
-    const registryName = channelLabel(id);
+    const registryName = MODEL_REGISTRY[id].name;
     jobs.push((async () => {
       let live: string[] = [];
       try {
@@ -1091,14 +1066,18 @@ function newestFirst(a: string, b: string): number {
 /** GET {baseUrl}/models on an OpenAI-compatible gateway: the served ids, or [] when it is not one. */
 async function fetchEndpointModels(baseUrl: string, apiKey?: string): Promise<string[]> {
   try {
+    const official = new URL(baseUrl).origin === 'https://api.openai.com';
     const response = await Promise.race([
-      fetch(`${baseUrl}/models`, {
-        headers: authHeaders(apiKey),
+      providerFetch(`${baseUrl}/models`, {
+        redirect: 'error',
+        headers: official
+          ? (apiKey ? { Authorization: `Bearer ${apiKey}` } : {})
+          : authHeaders(apiKey),
       }),
       new Promise<Response>((_, reject) => {
         // unref: the losing timer must not keep the CLI process alive for
-        // 5s after its output is already printed (verifyModel precedent).
-        const timer = setTimeout(() => reject(new Error('timeout')), 5_000);
+        // Allow time for direct connect plus one proxy attempt on OpenAI.
+        const timer = setTimeout(() => reject(new Error('timeout')), official ? 10_000 : 5_000);
         timer.unref?.();
       }),
     ]);
@@ -1258,8 +1237,11 @@ export async function askRole(
 
 /** Model chosen in the REPL on a previous run, if any. */
 export function preferredModelId(): string | undefined {
-  const saved = loadConfig().model;
-  return saved?.trim() || undefined;
+  const cfg = loadConfig();
+  const saved = cfg.model?.trim();
+  // Ignore the retired built-in, but keep a user-defined profile of the same name.
+  if (saved?.toLowerCase() === 'opus' && !cfg.profiles?.[saved]?.model) return undefined;
+  return saved || undefined;
 }
 
 /** Local cycle only: a channel key alone never opts in its catalog. */
@@ -1269,6 +1251,7 @@ export function configuredModelIds(): string[] {
   const ordered = new Set(ids);
   const choices = Array.isArray(cfg.configuredModels) ? cfg.configuredModels : [];
   for (const spec of [...choices, cfg.model]) {
+    if (typeof spec === 'string' && spec.trim().toLowerCase() === 'gpt' && !isCustomModelSpec(spec)) continue;
     if (typeof spec === 'string' && spec.trim() && !validateModelSpec(spec) &&
         (!isCustomModelSpec(spec) || cfg.custom?.baseUrl)) ids.add(spec);
   }
@@ -1281,7 +1264,7 @@ export function configuredModelIds(): string[] {
     const selected = [...ids].filter(spec => spec === id || spec.startsWith(`${prefix}:`));
     if (selected.length) {
       for (const spec of selected) ordered.add(spec);
-    } else if (cfg.apiKeys?.[id]?.trim() || cfg.apiKeys?.[prefix]?.trim()) {
+    } else if (MODEL_REGISTRY[id].model && (cfg.apiKeys?.[id]?.trim() || cfg.apiKeys?.[prefix]?.trim())) {
       ordered.add(vendorModelSpec(id, MODEL_REGISTRY[id].model));
     }
   }

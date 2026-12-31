@@ -45,6 +45,11 @@ const realFetch = globalThis.fetch;
 beforeAll(() => {
   globalThis.fetch = (async (input: unknown, init?: unknown) => {
     const url = String(input);
+    if (url === 'https://api.openai.com/v1/models') {
+      const headers = new Headers((init as RequestInit)?.headers);
+      if (headers.get('authorization') !== 'Bearer sk-direct-123') return new Response(null, { status: 401 });
+      return Response.json({ data: [{ id: 'gpt-live-new' }] });
+    }
     if (url.startsWith('https://api.deepseek.com/v1/models')) {
       if (deepseekDelayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, deepseekDelayMs));
@@ -206,20 +211,17 @@ describe('vendor key-first gate in /models', () => {
     expect(frame).toContain('deepseek-v9-new');
   });
 
-  test('直连无端点(无 BASE_URL):跳过验证门走既有回车沿用路径', async () => {
+  test('OpenAI 无 BASE_URL 时使用官方 /v1/models 和已存 key', async () => {
     registerApiKey('gpt', 'sk-direct-123');   // 已存 key 但 OPENAI_BASE_URL 已被隔离删掉
     const instance = mount();
     await settle();
 
     await submit(instance, '/models');
-    await pickVendor(instance, 'gpt');   // 端点不可解析 → 门控必须跳过(空 ≠ 坏 key)
+    await pickVendor(instance, 'gpt');
     await settle(300);
     const frame = plain(instance.lastFrame() ?? '');
-    expect(frame).toContain('gpt-4o');            // curated 直出(不进验证门、无空列表)
-    await press(instance, '\r');                  // 选第一个模型
-    await settle(300);
-    // 既有契约回归钉:beginKeyStep 的"回车沿用"提示可见(model_check 走客户端默认端点)
-    expect(plain(instance.lastFrame() ?? '')).toContain('回车沿用');
+    expect(frame).toContain('gpt-live-new');
+    expect(frame).not.toContain('gpt-4o');
   });
 
   test('验证窗口期进入后续相位:迟到的空结果不拽回 key 相位', async () => {

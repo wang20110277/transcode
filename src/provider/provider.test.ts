@@ -59,9 +59,10 @@ describe('GLM Coding Plan preset', () => {
 });
 
 describe('vendor model lists', () => {
-  test('every vendor exposes at least one curated model', () => {
+  test('OpenAI is live-only; other built-ins have curated models', () => {
+    expect(vendorModels('gpt')).toEqual([]);
     for (const model of getAvailableModels()) {
-      if (model.id === 'custom') continue; // empty until the gateway is set up
+      if (model.id === 'custom' || model.id === 'gpt') continue;
       expect(vendorModels(model.id).length).toBeGreaterThan(0);
     }
   });
@@ -101,7 +102,6 @@ describe('vendor model lists', () => {
 
   test('spec mapping routes registry ids to provider prefixes', () => {
     expect(vendorModelSpec('deepseek', 'deepseek-reasoner')).toBe('deepseek:deepseek-reasoner');
-    expect(vendorModelSpec('opus', 'claude-sonnet-4')).toBe('anthropic:claude-sonnet-4');
     expect(vendorModelSpec('gpt', 'gpt-4o-mini')).toBe('openai:gpt-4o-mini');
     expect(vendorModelSpec('glmc', 'glm-4.5')).toBe('glmc:glm-4.5');
   });
@@ -255,7 +255,7 @@ describe('validateModelSpec', () => {
     const { validateModelSpec } = await import('./provider.js');
     expect(validateModelSpec('glmc')).toBeNull();
     expect(validateModelSpec('glmc:glm-5.3-flash')).toBeNull();
-    expect(validateModelSpec('opus')).toBeNull();
+    expect(validateModelSpec('opus')).not.toBeNull();
     expect(validateModelSpec('openai:gpt-4o')).toBeNull();
     expect(validateModelSpec('  ')).toBeNull();
   });
@@ -544,34 +544,31 @@ describe('fetchSelectableModelsLive', () => {
 });
 
 describe('目录通道显示名(中性标签)', () => {
-  test('opus 通道的 sonnet 条目显示 Anthropic 前缀,不误标 Opus', async () => {
+  test('旧 opus 配置不再启用内置通道，默认使用 gpt', async () => {
     const { writeFileSync } = await import('node:fs');
     writeFileSync(
       process.env.TRANSCODE_CONFIG_PATH!,
-      JSON.stringify({ apiKeys: { opus: 'test-key' } }),
+      JSON.stringify({ model: 'opus', apiKeys: { opus: 'test-key' } }),
     );
     const { getSelectableModels } = await import('./provider.js');
-    const sonnet = getSelectableModels().find((m) => m.modelId === 'anthropic:claude-sonnet-4-20250514');
-    expect(sonnet).toBeDefined();
-    expect(sonnet!.name).toBe('Anthropic claude-sonnet-4-20250514');
-    const opusEntry = getSelectableModels().find((m) => m.modelId === 'anthropic:claude-opus-4-20250514');
-    expect(opusEntry!.name).toBe('Anthropic claude-opus-4-20250514');
+    expect(getAvailableModels().map(m => m.id)).not.toContain('opus');
+    expect(getAvailableModels()).toContainEqual({ id: 'gpt', name: 'OpenAI' });
+    expect(resolveModel().id).toBe('gpt');
+    expect(getSelectableModels().some(m => m.modelId.startsWith('anthropic:'))).toBe(false);
   });
 
   test('glmc 标签不受影响;线上路径同规则', async () => {
     const { writeFileSync } = await import('node:fs');
     writeFileSync(
       process.env.TRANSCODE_CONFIG_PATH!,
-      JSON.stringify({ apiKeys: { glmc: 'k', opus: 'k' } }),
+      JSON.stringify({ apiKeys: { glmc: 'k', gpt: 'k' } }),
     );
     const { getSelectableModels, fetchSelectableModelsLive } = await import('./provider.js');
     expect(
       getSelectableModels().find((m) => m.modelId === 'glmc:glm-5.3-flash')?.name,
     ).toBe('GLM Coding Plan glm-5.3-flash');
-    const live = await fetchSelectableModelsLive(async () => ['claude-sonnet-4-20250514', 'claude-opus-4-20250514']);
-    expect(live.find((m) => m.modelId === 'anthropic:claude-sonnet-4-20250514')?.name).toBe(
-      'Anthropic claude-sonnet-4-20250514',
-    );
+    const live = await fetchSelectableModelsLive(async () => ['gpt-4o']);
+    expect(live.find(m => m.modelId === 'openai:gpt-4o')?.name).toBe('OpenAI gpt-4o');
   });
 });
 

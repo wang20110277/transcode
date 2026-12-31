@@ -286,12 +286,14 @@ export function ensureAssistantRoleInSSE(body: ReadableStream<Uint8Array>): Read
   );
 }
 
+import { providerFetch } from './openai-fetch.js';
+
 export async function toolCallArgsSafeFetch(
   input: string | URL | Request,
   init?: RequestInit,
 ): Promise<Response> {
   const body = typeof init?.body === 'string' ? applyRequestBodyFixes(init.body, input) : init?.body;
-  const res = await globalThis.fetch(input, body === init?.body ? init : { ...init, body });
+  const res = await providerFetch(input, body === init?.body ? init : { ...init, body });
   // SSE role 注入只对事件流生效;注入会改变字节长度,必须剔掉陈旧的
   // content-length,否则消费端可能按旧长度截断。其他响应类型原样返回。
   const contentType = res.headers.get('content-type') ?? '';
