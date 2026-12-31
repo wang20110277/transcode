@@ -262,7 +262,7 @@ transcode stats [--days N]
 
 安全设计:
 
-- **认证**:默认 ssh-agent(`ssh-add` 加载密钥),支持 `--key <私钥路径>`;密码认证经 `TRANSCODE_SSH_PASSWORD` 环境变量会话内临时提供,永不写入配置或会话记录。
+- **认证**:默认 ssh-agent(`ssh-add` 加载密钥),支持 `--key <私钥路径>`;`/remote connect <id> --password` 仅本次使用密码，`/remote edit <id> auth password` 设为默认。请在隐藏输入框内输入密码，不要写进命令。非交互模式可用 `TRANSCODE_SSH_PASSWORD`。
 - **权限策略**(每台服务器独立,工具层强制执行):`read-only` 拒绝一切修改操作;`confirm-write`(默认)走正常权限门控;`auto` 不额外设卡。
 - **生产警示**:`--env production` 的服务器在提示符、状态栏、banner 三处红色 `⚠` 标识,防止操作错服务器。
 - **可视化**:连接后提示符变为 `<服务器id>`,状态栏常驻 `remote:` 行,工具标题统一 `remote[<id>] <动作>` 格式。

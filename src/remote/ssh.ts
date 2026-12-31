@@ -38,7 +38,10 @@ export class SshConnection {
   /** Cached remote $HOME (resolved lazily once per connection). */
   private home: string | undefined;
 
-  constructor(private readonly config: RemoteServerConfig) {
+  #password?: string;
+
+  constructor(private readonly config: RemoteServerConfig, password?: string) {
+    this.#password = password;
     this.cwd = config.cwd;
   }
 
@@ -108,7 +111,7 @@ export class SshConnection {
 
     switch (this.config.auth.type) {
       case 'password': {
-        const password = process.env.TRANSCODE_SSH_PASSWORD;
+        const password = this.#password ?? process.env.TRANSCODE_SSH_PASSWORD;
         if (!password) {
           throw new Error(
             '密码认证需要 TRANSCODE_SSH_PASSWORD 环境变量(会话内临时提供,不落盘)。' +
@@ -418,6 +421,7 @@ export class SshConnection {
 
   /** Graceful shutdown: closes sftp and the socket. */
   disconnect(): void {
+    this.#password = undefined;
     try {
       this.sftp?.end();
     } catch {

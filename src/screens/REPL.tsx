@@ -408,6 +408,16 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   const turnEchoRef = useRef('');
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [savedInput, setSavedInput] = useState('');
+  // Never put SSH secrets into the chat editor, paste tokens or history.
+  const sshEntry = useRef<{ value: string; resolve: (value: string | null) => void } | null>(null);
+  const [sshLabel, setSshLabel] = useState('');
+  const [sshLength, setSshLength] = useState(0);
+  const appendSsh = useCallback((text: string) => {
+    const entry = sshEntry.current;
+    if (!entry) return;
+    entry.value += text.replace(/[\r\n]/g, '');
+    setSshLength(Array.from(entry.value).length);
+  }, []);
   const [phase, setPhaseState] = useState<PromptPhase>('idle');
   // Synchronous mirror: queued-command chaining must read the CURRENT
   // phase right after a command opened a picker — React state alone lags
@@ -2468,7 +2478,16 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       if (skillCmds.some((candidate) => candidate.name === cmdName)) {
         addHistory({ input: '', output: `(同名技能 /${cmdName} 被内置命令遮蔽,重命名技能目录可直调)` });
       }
-      const result = await executeCommand(cmd, args, ctx);
+      const result = await executeCommand(cmd, args, {
+        ...ctx,
+        promptSshPassword: label => new Promise(resolve => {
+          commitInput('');
+          sshEntry.current = { value: '', resolve };
+          setSshLength(0);
+          setSshLabel(label);
+          dragFlush();
+        }),
+      });
 
       if (result.exit) {
         flushSessionStats();
@@ -2538,6 +2557,24 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   type KeyHandler = Parameters<typeof useInput>[0];
   const keyHandlerRef = useRef<KeyHandler>(() => {});
   keyHandlerRef.current = async (ch, key) => {
+    const entry = sshEntry.current;
+    if (entry) {
+      const cancel = key.escape || (key.ctrl && ch === 'c');
+      if (cancel || key.return) {
+        if (!cancel && !entry.value) return;
+        sshEntry.current = null;
+        setSshLabel('');
+        setSshLength(0);
+        entry.resolve(cancel ? null : entry.value);
+      } else if (key.backspace || key.delete) {
+        entry.value = Array.from(entry.value).slice(0, -1).join('');
+        setSshLength(Array.from(entry.value).length);
+      } else if (!key.ctrl && !key.meta && !key.tab) {
+        appendSsh(ch);
+      }
+      dragFlush();
+      return;
+    }
     if (process.env.TRANSCODE_DEBUG_KEYS === '1') {
       // eslint-disable-next-line no-console
       console.error(`CB ${JSON.stringify(ch)} ret=${key.return} esc=${key.escape}`);
@@ -3366,6 +3403,11 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       | undefined;
     if (!emitter || typeof emitter.on !== 'function') return;
     const onPaste = (text: string) => {
+      if (sshEntry.current) {
+        appendSsh(text);
+        dragFlush();
+        return;
+      }
       // Paste inserts ONLY where typing inserts: pickers and the permission
       // prompt swallow plain keys (their branches end in unconditional
       // returns), so paste must be dropped there too, not written into a
@@ -3386,7 +3428,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     return () => {
       emitter.off?.('paste', onPaste);
     };
-  }, [stdin, commitInput, dragFlush]);
+  }, [stdin, commitInput, dragFlush, appendSsh]);
 
   // Live-region tail window: keep the interactive frame shorter than the
   // terminal or Ink falls back to clearing + repainting everything.
@@ -3798,7 +3840,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             </Box>
           )}
           <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
-          <Box>
+          {sshLabel ? (
+            <Text color="yellow">SSH 密码 {sshLabel}（Enter 连接 · Esc 取消）: {'*'.repeat(sshLength)}▌</Text>
+          ) : <Box>
             <Text
               color={phase === 'idle' ? (remoteStatus.active ? (remoteStatus.environment === 'production' ? 'red' : 'green') : 'green') : 'yellow'}
               bold={remoteStatus.active}
@@ -3806,7 +3850,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
               {promptLabel}
             </Text>
             <InputEchoWithCursor phase={phase} input={input} cursor={inputCursor} />
-          </Box>
+          </Box>}
           <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
           {/* Mode indicator: its own line, bottom-left of the input box. */}
           <Text>

@@ -37,6 +37,7 @@ export interface CommandContext {
   /** Registry id (deepseek) or provider:model spec (deepseek:deepseek-reasoner). */
   modelId: string;
   setModelId: (id: string) => void;
+  promptSshPassword?: (label: string) => Promise<string | null>;
 }
 
 export interface CommandResult {
@@ -400,7 +401,7 @@ const commands: Command[] = [
   {
     name: 'remote',
     description: '远程服务器管理:/remote list|add|connect|disconnect|status|remove|edit',
-    execute: async (args) => {
+    execute: async (args, ctx) => {
       const manager = getRemoteManager();
       const sub = args[0]?.toLowerCase();
 
@@ -420,7 +421,7 @@ const commands: Command[] = [
           '',
           '多服务器:连接多台后,工具调用传 target:"<id>" 指定服务器;省略则作用于主目标。',
           '认证:默认走 ssh-agent(ssh-add 加载密钥);也支持 key(指定私钥路径)。',
-          '密码认证不落盘:连接时通过 TRANSCODE_SSH_PASSWORD 环境变量临时提供。',
+          'add 或 connect 可加 --password 选择密码认证（connect 仅本次）。连接时隐藏输入，不保存密码；非交互模式使用 TRANSCODE_SSH_PASSWORD。',
           '权限策略(read-only/confirm-write/auto)在工具层强制执行,不依赖模型自觉。',
         ].join('\n'),
       });
@@ -469,6 +470,8 @@ const commands: Command[] = [
           return index >= 0 ? args[index + 1] : undefined;
         };
         const keyPath = getFlag('--key');
+        const passwordAuth = args.includes('--password') || getFlag('--auth') === 'password';
+        if (passwordAuth && keyPath) return { output: '密码认证与 --key 不能同时使用。' };
         const cwd = getFlag('--cwd');
         const env = getFlag('--env');
         const permission = getFlag('--permission');
@@ -477,7 +480,7 @@ const commands: Command[] = [
           host: parsed.host,
           port: parsed.port,
           username: parsed.username ?? process.env.USER ?? 'root',
-          auth: keyPath ? { type: 'key', keyPath } : { type: 'agent' },
+          auth: keyPath ? { type: 'key', keyPath } : { type: passwordAuth ? 'password' : 'agent' },
           ...(cwd ? { cwd } : {}),
           ...(env ? { environment: env as RemoteServerConfig['environment'] } : {}),
           ...(permission ? { permission: permission as RemotePermission } : {}),
@@ -503,7 +506,10 @@ const commands: Command[] = [
         const cwdIndex = args.indexOf('--cwd');
         const cwdOverride = cwdIndex >= 0 ? args[cwdIndex + 1] : undefined;
         try {
-          const conn = await manager.connectById(id, cwdOverride ? { cwd: cwdOverride } : undefined);
+          const conn = await manager.connectById(id, {
+            ...(cwdOverride ? { cwd: cwdOverride } : {}),
+            ...(args.includes('--password') ? { auth: { type: 'password' as const } } : {}),
+          }, ctx.promptSshPassword);
           const others = manager.sessionIds.filter((sid) => sid !== id);
           return {
             output:
@@ -518,7 +524,15 @@ const commands: Command[] = [
               '/remote disconnect 回到本地,/remote switch <id> 切换主目标。',
           };
         } catch (error) {
-          return { output: `✗ 连接失败: ${(error as Error).message}` };
+          const message = (error as Error).message;
+          if (message === '已取消 SSH 连接') return { output: message };
+          if (message.includes('All configured authentication methods failed')) {
+            const auth = args.includes('--password') ? 'password' : listRemotes().find(r => r.id === id)?.auth.type;
+            return { output: `✗ SSH 认证失败 (${auth})。` + (auth === 'password'
+              ? '请检查用户名、密码及服务器是否允许密码登录。'
+              : `如需密码登录，请用 /remote connect ${id} --password`) };
+          }
+          return { output: `✗ 连接失败: ${message}` };
         }
       }
 

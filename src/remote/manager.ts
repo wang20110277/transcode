@@ -109,25 +109,32 @@ class RemoteManager {
   }
 
   /** Connects to a stored server config by id (adds a session; becomes primary). */
-  async connectById(id: string, overrides?: Partial<RemoteServerConfig>): Promise<SshConnection> {
+  async connectById(id: string, overrides?: Partial<RemoteServerConfig>,
+    promptPassword?: (label: string) => Promise<string | null>): Promise<SshConnection> {
     const stored = findRemote(id);
     if (!stored) {
       throw new Error(`未找到远程服务器配置: ${id} — 先用 /remote add 添加。`);
     }
-    return this.connect({ ...stored, ...overrides });
+    const config = { ...stored, ...overrides };
+    if (config.auth.type === 'password' && promptPassword) {
+      const password = await promptPassword(`${config.username}@${config.host}:${config.port}`);
+      if (!password) throw new Error('已取消 SSH 连接');
+      return this.connect(config, password);
+    }
+    return this.connect(config);
   }
 
   /** Connects with a full (normalized) config; adds a session and makes it primary. */
-  async connect(raw: Partial<RemoteServerConfig> & { id: string; host: string; username: string }): Promise<SshConnection> {
+  async connect(raw: Partial<RemoteServerConfig> & { id: string; host: string; username: string }, password?: string): Promise<SshConnection> {
     const config = normalizeRemote(raw);
-    // Re-connecting an already-connected id replaces that session only.
+    const connection = new SshConnection(config, password);
+    await connection.ensureConnected();
+    // Keep an existing session alive if the replacement fails authentication.
     const existing = this.sessions.get(config.id);
     if (existing) {
       existing.connection.disconnect();
       this.sessions.delete(config.id);
     }
-    const connection = new SshConnection(config);
-    await connection.ensureConnected();
     // Resolve the default cwd eagerly so the status bar and tools have it.
     if (!connection.workingDirectory) {
       try {

@@ -98,6 +98,25 @@ describe('remote manager', () => {
     expect(getRemoteManager().status()).toEqual({ active: false });
   });
 
+  test('password prompt can be cancelled before connecting, with or without a saved password mode', async () => {
+    const { findCommand } = await import('../commands.js');
+    const remote = findCommand('remote')!;
+    const prompts: string[] = [];
+    const ctx = { modelId: 'test', setModelId: () => {}, promptSshPassword: async (label: string) => {
+      prompts.push(label);
+      return null;
+    } };
+    await remote.execute(['add', 'tmp', 'user@localhost:2222'], ctx);
+    await remote.execute(['add', 'saved', 'user@localhost', '--password'], ctx);
+    for (const args of [['connect', 'tmp', '--password'], ['connect', 'saved']]) {
+      expect((await remote.execute(args, ctx)).output).toContain('已取消');
+    }
+    expect(prompts).toEqual(['user@localhost:2222', 'user@localhost:22']);
+    expect(findRemote('tmp')?.auth.type).toBe('agent');
+    expect(findRemote('saved')?.auth.type).toBe('password');
+    expect(getRemoteManager().active).toBe(false);
+  });
+
   test('connect fails for unknown id', async () => {
     await expect(getRemoteManager().connectById('nope')).rejects.toThrow(/未找到/);
   });
