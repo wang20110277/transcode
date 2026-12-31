@@ -22,6 +22,16 @@ import {
   saveMemory,
   userMemoryRoot,
 } from './agent/memory.js';
+import {
+  listRemotes,
+  normalizeRemote,
+  parseTargetSpec,
+  removeRemote,
+  upsertRemote,
+  type RemotePermission,
+  type RemoteServerConfig,
+} from './remote/config.js';
+import { getRemoteManager } from './remote/manager.js';
 
 export interface CommandContext {
   /** Registry id (deepseek) or provider:model spec (deepseek:deepseek-reasoner). */
@@ -385,6 +395,250 @@ const commands: Command[] = [
       } catch (error) {
         return { output: (error as Error).message };
       }
+    },
+  },
+  {
+    name: 'remote',
+    description: '远程服务器管理:/remote list|add|connect|disconnect|status|remove|edit',
+    execute: async (args) => {
+      const manager = getRemoteManager();
+      const sub = args[0]?.toLowerCase();
+
+      const usage = () => ({
+        output: [
+          '远程服务器管理(V1.5: SSH 直连,多服务器并发,远程零安装):',
+          '  /remote                          — 显示本帮助',
+          '  /remote list                     — 列出已配置的服务器',
+          '  /remote add <id> user@host[:port] — 添加服务器',
+          '  /remote connect <id>             — 连接(成为主目标;可多台同时连接)',
+          '  /remote connect <id> --cwd /opt  — 连接并指定远程工作目录',
+          '  /remote switch <id>              — 切换主目标(不带 target 的工具调用落点)',
+          '  /remote disconnect [id]          — 断开指定/主目标连接',
+          '  /remote status                   — 查看所有连接与主目标',
+          '  /remote remove <id>              — 删除服务器配置',
+          '  /remote edit <id> <字段> <值>     — 修改配置(字段: cwd|permission|environment|keyPath|auth)',
+          '',
+          '多服务器:连接多台后,工具调用传 target:"<id>" 指定服务器;省略则作用于主目标。',
+          '认证:默认走 ssh-agent(ssh-add 加载密钥);也支持 key(指定私钥路径)。',
+          '密码认证不落盘:连接时通过 TRANSCODE_SSH_PASSWORD 环境变量临时提供。',
+          '权限策略(read-only/confirm-write/auto)在工具层强制执行,不依赖模型自觉。',
+        ].join('\n'),
+      });
+
+      if (!sub || sub === 'help') return usage();
+
+      if (sub === 'list') {
+        const remotes = listRemotes();
+        if (remotes.length === 0) {
+          return {
+            output:
+              '暂无远程服务器配置。添加:/remote add <id> user@host[:port]\n' +
+              '示例:/remote add aliyun root@182.92.151.228',
+          };
+        }
+        const current = manager.currentConfig?.id;
+        const lines = remotes.map((r) => {
+          const flags = [
+            r.id === current ? '● 当前' : '',
+            r.environment ?? '',
+            `auth=${r.auth.type}`,
+            `permission=${r.permission ?? 'confirm-write'}`,
+          ].filter(Boolean);
+          return `  ${r.id.padEnd(12)} ${r.username}@${r.host}:${r.port}  ${flags.join(' · ')}`;
+        });
+        return { output: `远程服务器 (${remotes.length}):\n${lines.join('\n')}` };
+      }
+
+      if (sub === 'add') {
+        // /remote add <id> user@host[:port] [--key ~/.ssh/id_rsa] [--cwd /opt] [--env production] [--permission confirm-write]
+        const id = args[1];
+        const target = args[2];
+        if (!id || !target) {
+          return {
+            output:
+              '用法:/remote add <id> <user@host[:port]> [--key <私钥路径>] [--cwd <目录>] [--env production|staging|development] [--permission read-only|confirm-write|auto]\n' +
+              '示例:/remote add aliyun root@182.92.151.228',
+          };
+        }
+        if (listRemotes().some((r) => r.id === id)) {
+          return { output: `已存在同名配置 "${id}",换一个 id 或先 /remote remove ${id}。` };
+        }
+        const parsed = parseTargetSpec(target);
+        const getFlag = (name: string): string | undefined => {
+          const index = args.indexOf(name);
+          return index >= 0 ? args[index + 1] : undefined;
+        };
+        const keyPath = getFlag('--key');
+        const cwd = getFlag('--cwd');
+        const env = getFlag('--env');
+        const permission = getFlag('--permission');
+        const config = normalizeRemote({
+          id,
+          host: parsed.host,
+          port: parsed.port,
+          username: parsed.username ?? process.env.USER ?? 'root',
+          auth: keyPath ? { type: 'key', keyPath } : { type: 'agent' },
+          ...(cwd ? { cwd } : {}),
+          ...(env ? { environment: env as RemoteServerConfig['environment'] } : {}),
+          ...(permission ? { permission: permission as RemotePermission } : {}),
+        });
+        upsertRemote(config);
+        return {
+          output:
+            `已保存 ${config.id} → ${config.username}@${config.host}:${config.port} (auth=${config.auth.type}, permission=${config.permission})\n` +
+            `连接:/remote connect ${config.id}`,
+        };
+      }
+
+      if (sub === 'connect') {
+        const id = args[1];
+        if (!id) {
+          const remotes = listRemotes();
+          if (remotes.length === 0) return { output: '暂无配置。先 /remote add <id> user@host[:port]' };
+          return {
+            output:
+              `用法:/remote connect <id>\n可选: ${remotes.map((r) => r.id).join(', ')}`,
+          };
+        }
+        const cwdIndex = args.indexOf('--cwd');
+        const cwdOverride = cwdIndex >= 0 ? args[cwdIndex + 1] : undefined;
+        try {
+          const conn = await manager.connectById(id, cwdOverride ? { cwd: cwdOverride } : undefined);
+          const others = manager.sessionIds.filter((sid) => sid !== id);
+          return {
+            output:
+              `✓ 已连接 ${conn.label} (主目标)\n` +
+              `  环境: ${conn.environment ?? 'unspecified'}\n` +
+              `  权限: ${conn.permission}\n` +
+              `  工作目录: ${conn.workingDirectory}\n` +
+              (others.length > 0
+                ? `  其他已连接: ${others.join(', ')} — 工具传 target:"<id>" 可跨服务器操作\n`
+                : '') +
+              'bash/read_file/write_file/edit_file/glob/grep 现在都作用于远程服务器;' +
+              '/remote disconnect 回到本地,/remote switch <id> 切换主目标。',
+          };
+        } catch (error) {
+          return { output: `✗ 连接失败: ${(error as Error).message}` };
+        }
+      }
+
+      if (sub === 'disconnect') {
+        const id = args[1];
+        if (!manager.active) return { output: '当前没有活跃的远程连接。' };
+        if (id && !manager.session(id)) return { output: `未连接 "${id}"。已连接: ${manager.sessionIds.join(', ')}` };
+        const targetId = id ?? manager.sessionIds[0]!;
+        const label = manager.session(targetId)!.label;
+        manager.disconnect(targetId);
+        const remaining = manager.sessionIds;
+        return {
+          output:
+            `✓ 已断开 ${label}\n` +
+            (remaining.length > 0
+              ? `剩余连接: ${remaining.join(', ')}(主目标: ${remaining[0]})`
+              : '已回到本地执行环境。'),
+        };
+      }
+
+      if (sub === 'switch') {
+        const id = args[1];
+        if (!manager.active) return { output: '当前没有活跃的远程连接。' };
+        if (!id) {
+          return {
+            output:
+              `用法:/remote switch <id>\n已连接: ${manager.sessionIds.join(', ')}\n` +
+              `当前主目标: ${manager.sessionIds[0]}`,
+          };
+        }
+        try {
+          manager.switchTo(id);
+          const conn = manager.session(id)!;
+          return {
+            output:
+              `✓ 主目标切换为 ${id} (${conn.label})\n` +
+              `  工作目录: ${conn.workingDirectory}\n` +
+              '不带 target 的工具调用现在作用于该服务器。',
+          };
+        } catch (error) {
+          return { output: (error as Error).message };
+        }
+      }
+
+      if (sub === 'status') {
+        const status = manager.status();
+        if (!status.active) {
+          return { output: '当前环境: LOCAL(本地)。用 /remote list 查看可连接的服务器。' };
+        }
+        const lines: string[] = [`当前环境: REMOTE(已连接 ${status.ids!.length} 台)`];
+        for (const sid of status.ids!) {
+          const conn = manager.session(sid)!;
+          const config = manager.configOf(sid);
+          const isPrimary = sid === status.id;
+          lines.push(
+            `  ${isPrimary ? '●' : '○'} ${sid} — ${conn.label}` +
+              `${isPrimary ? ' (主目标)' : ''}\n` +
+              `    环境: ${config?.environment ?? 'unspecified'} · 权限: ${conn.permission} · 目录: ${conn.workingDirectory}`,
+          );
+        }
+        lines.push('不带 target 的工具调用作用于主目标;跨服务器操作传 target:"<id>"。');
+        return { output: lines.join('\n') };
+      }
+
+      if (sub === 'remove') {
+        const id = args[1];
+        if (!id) return { output: '用法:/remote remove <id>' };
+        if (manager.session(id)) manager.disconnect(id);
+        const removed = removeRemote(id);
+        return removed
+          ? { output: `已删除 ${id}。` }
+          : { output: `未找到配置 "${id}"。` };
+      }
+
+      if (sub === 'edit') {
+        const id = args[1];
+        const field = args[2]?.toLowerCase();
+        const value = args.slice(3).join(' ').trim();
+        if (!id || !field) {
+          return { output: '用法:/remote edit <id> <cwd|permission|environment|keyPath|auth> <值>' };
+        }
+        const existing = listRemotes().find((r) => r.id === id);
+        if (!existing) return { output: `未找到配置 "${id}"。` };
+        const updated: RemoteServerConfig = { ...existing };
+        switch (field) {
+          case 'cwd':
+            updated.cwd = value || undefined;
+            break;
+          case 'permission':
+            if (!['read-only', 'confirm-write', 'auto'].includes(value)) {
+              return { output: 'permission 取值: read-only | confirm-write | auto' };
+            }
+            updated.permission = value as RemotePermission;
+            break;
+          case 'environment':
+            if (!['production', 'staging', 'development'].includes(value)) {
+              return { output: 'environment 取值: production | staging | development' };
+            }
+            updated.environment = value as RemoteServerConfig['environment'];
+            break;
+          case 'keypath':
+            if (!value) return { output: 'keyPath 不能为空。' };
+            updated.auth = { type: 'key', keyPath: value };
+            break;
+          case 'auth':
+            if (!['key', 'agent', 'password'].includes(value)) {
+              return { output: 'auth 取值: key | agent | password' };
+            }
+            updated.auth = { type: value as 'key' | 'agent' | 'password', ...(existing.auth.keyPath ? { keyPath: existing.auth.keyPath } : {}) };
+            break;
+          default:
+            return { output: `未知字段 "${field}"。支持: cwd | permission | environment | keyPath | auth` };
+        }
+        upsertRemote(updated);
+        // Live session picks up the new policy immediately.
+        if (manager.session(id)) manager.disconnect(id);
+        return { output: `已更新 ${id}.${field} = ${value || '(清除)'}。若已连接,请重新 /remote connect ${id}。` };
+      }
+
+      return usage();
     },
   },
   {

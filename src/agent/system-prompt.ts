@@ -12,6 +12,7 @@ import { normalizeWebSearchConfig } from '../provider/web-search.js';
 import { loadHierarchyContext } from './context-files.js';
 import { discoverSkills } from '../skills/skills.js';
 import { discoverAgentFiles } from '../custom/agents.js';
+import { getRemoteManager } from '../remote/manager.js';
 
 /** Prompt behind /init: agent analyzes the project and writes TRANS.md. */
 export const INIT_PROMPT = `Analyze this project and create a TRANS.md file at the workspace root that records the project background and working rules (the CLAUDE.md convention used by agent CLIs).
@@ -184,6 +185,9 @@ export function buildSystemPrompt(
   options?: { modelName?: string },
 ): string {
   const poweredBy = options?.modelName ? `, powered by the ${options.modelName} model` : '';
+  const remote = getRemoteManager();
+  const remoteActive = remote.active;
+  const remoteStatus = remote.status();
   const sections: string[] = [
     `You are transcode${poweredBy}, a coding agent running as a local CLI agent in a terminal.`,
     'You work directly in the user-provided workspace and can read, search, edit and execute code.',
@@ -194,10 +198,31 @@ export function buildSystemPrompt(
       : []),
     '',
     '## Environment',
-    `- Workspace: ${context.cwd}`,
-    `- Platform: ${process.platform}`,
+    ...(remoteActive
+      ? [
+          `- Execution target: REMOTE SSH sessions (${remoteStatus.ids!.length} connected)`,
+          ...remoteStatus.ids!.map((sid) => {
+            const conn = remote.session(sid)!;
+            const config = remote.configOf(sid);
+            const isPrimary = sid === remoteStatus.id;
+            return `  ${isPrimary ? '● PRIMARY' : '○'} ${sid}: ${conn.label}` +
+              ` — cwd ${conn.workingDirectory}` +
+              ` · env ${config?.environment ?? 'unspecified'}` +
+              ` · permission ${conn.permission}`;
+          }),
+          '- bash, read_file, write_file, edit_file, glob and grep ALL execute on the remote ' +
+            'server(s) right now — paths are remote paths. The local machine is only the control plane.',
+          '- Multi-server: without `target`, tools run on the PRIMARY session. Pass ' +
+            '`target: "<id>"` to address another connected server (cross-server workflows: ' +
+            'compare configs, deploy from one to another, check both).',
+          `- Local workspace (for reference): ${context.cwd}`,
+        ]
+      : [
+          `- Workspace: ${context.cwd}`,
+        ]),
+    `- Platform: ${remoteActive ? 'remote linux (SSH)' : process.platform}`,
     `- Date: ${new Date().toISOString().slice(0, 10)}`,
-    ...(context.gitBranch ? [`- Git branch: ${context.gitBranch}`] : []),
+    ...(context.gitBranch && !remoteActive ? [`- Git branch: ${context.gitBranch}`] : []),
     '',
     '## How to work',
     '- Inspect the repository before changing it. Read the relevant files first.',

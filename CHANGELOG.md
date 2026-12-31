@@ -2,6 +2,17 @@
 
 从 0.18.0 起记录每个用户可见的变更,更早版本见 git log。遵循语义化版本;行为变化以 **变更** 标注。
 
+## [0.46.0] - 2026-12-31
+
+### 新增
+
+- **远程服务器操作(Remote SSH)**:`/remote` 命令体系,本地 Transcode 直连远程服务器执行任务,远程零安装。`/remote add <id> user@host[:port]` 添加服务器,`/remote connect <id>` 连接后 `bash`、`read_file`、`write_file`、`edit_file`、`glob`、`grep` 自动路由到远程执行,模型与工具名无感知,`/remote disconnect` 回到本地。
+- **多服务器并发**:可同时连接多台服务器,一台为主目标(不带参数的工具调用落点),跨服务器操作在工具调用里传 `target:"<id>"`。`/remote switch <id>` 切换主目标,`/remote status` 查看全部连接,`/remote disconnect [id]` 支持指定断开。
+- **每服务器权限策略**:`read-only`(拒绝一切修改操作)/`confirm-write`(默认,走正常权限门控)/`auto`,在工具层强制执行,不依赖模型自觉。生产环境(`--env production`)在 REPL 提示符、状态栏、banner 三处红色 `⚠` 警示。
+- **远程状态可视化**:连接后输入提示符变为 `<服务器id>`,状态栏常驻 `remote:` 行(主目标、地址、工作目录、其他连接),工具标题统一 `remote[<id>] <动作>` 格式,每次调用可辨目标服务器。
+- **认证方式**:默认 ssh-agent,支持私钥(`--key <路径>`);密码认证经 `TRANSCODE_SSH_PASSWORD` 环境变量会话内临时提供,永不落盘。配置存 `~/.transcode/remotes.json`。
+- `scripts/remote-smoke.ts`(连通性冒烟)与 `scripts/remote-e2e.ts`(端到端,scripted mock model,无需 API Key)两个验证脚本。
+
 ## [0.45.2] - 2026-12-30
 
 ### 修复

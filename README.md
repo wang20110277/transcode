@@ -242,8 +242,32 @@ transcode stats [--days N]
 | `/mcp` | 列出 MCP 服务器的来源、状态、工具数与错误(见「MCP 服务器」) |
 | `/skills` | 列出可用技能(名称/来源/描述;`/<技能名>` 直接调用);`/skills install <src> [--project]` 安装外部技能(见「技能」) |
 | `/commands` | 列出自定义命令(名称/来源/遮蔽关系;`/<命令名>` 直接调用,见「自定义命令与子 Agent」) |
+| `/remote` | 远程服务器管理(见「远程服务器」) |
 | `/clear` | 清屏：屏幕清空，重新显示启动横幅；之前的输出进入终端的滚动记录，向上滚动还能看。对话本身继续，模型仍然记得之前的内容 |
 | `/exit` | 退出 |
+
+## 远程服务器
+
+本地 Transcode 通过 SSH 直连远程服务器执行任务,远程零安装、不需要在服务器配置模型 Key、不额外开放端口。AI 的思考、上下文、权限体系全部留在本地,服务器只是执行环境。
+
+```bash
+/remote add aliyun root@182.92.151.228   # 添加服务器(--key 指定私钥,--env production 标记生产)
+/remote connect aliyun                    # 连接(可同时连接多台,后连的成为主目标)
+/remote switch staging                    # 切换主目标
+/remote status                            # 查看全部连接
+/remote disconnect [id]                   # 断开
+```
+
+连接后 `bash`、`read_file`、`write_file`、`edit_file`、`glob`、`grep` 自动路由到远程执行——工具名与用法不变,路径变成远程路径,远程 `cd` 与本地一样跨调用持久。跨服务器操作在对话里直接说(「对比 aliyun 和 staging 的 nginx 配置」),模型会在工具调用里传 `target`。
+
+安全设计:
+
+- **认证**:默认 ssh-agent(`ssh-add` 加载密钥),支持 `--key <私钥路径>`;密码认证经 `TRANSCODE_SSH_PASSWORD` 环境变量会话内临时提供,永不写入配置或会话记录。
+- **权限策略**(每台服务器独立,工具层强制执行):`read-only` 拒绝一切修改操作;`confirm-write`(默认)走正常权限门控;`auto` 不额外设卡。
+- **生产警示**:`--env production` 的服务器在提示符、状态栏、banner 三处红色 `⚠` 标识,防止操作错服务器。
+- **可视化**:连接后提示符变为 `<服务器id>`,状态栏常驻 `remote:` 行,工具标题统一 `remote[<id>] <动作>` 格式。
+
+配置存 `~/.transcode/remotes.json`。验证脚本:`bun scripts/remote-smoke.ts <host> <user>`(连通性)与 `bun scripts/remote-e2e.ts <host> <user>`(端到端,无需 API Key)。
 
 ## 接入 multica
 

@@ -28,6 +28,7 @@ import {
   type PermissionVerdict,
 } from './permission-rules.js';
 import type { PermissionMode } from './permission.js';
+import { routeTool } from '../remote/tools.js';
 
 export type AgentEvent =
   | { type: 'text'; text: string }
@@ -488,9 +489,14 @@ async function runAgentLoopInner(
 
   // Per-turn gating: disabled tools (e.g. unconfigured web_search) never
   // reach the model, so it cannot waste turns calling them.
-  const tools = (options.tools ?? AGENT_TOOLS).filter(
+  const baseTools = (options.tools ?? AGENT_TOOLS).filter(
     (tool) => !tool.isEnabled || tool.isEnabled(),
   );
+  // Remote routing: when a remote session is active, core tools swap to their
+  // remote variants (same names, remote execution, extra `target` field).
+  // The EFFECTIVE list is what gets bound to the model — otherwise it could
+  // not see the multi-server target parameter.
+  const tools = baseTools.map((tool) => routeTool(tool.name, baseTools) ?? tool);
   // Generous default cap (mainstream agent CLIs use 200 for subagents),
   // overridable via TRANSCODE_MAX_TURNS. Hitting it is loud, never silent.
   const envTurns = Number(process.env.TRANSCODE_MAX_TURNS);
@@ -727,6 +733,8 @@ async function runAgentLoopInner(
 
       const input = (call.args ?? {}) as Record<string, unknown>;
       const callStartedAt = Date.now();
+      // `tools` already holds the effective (remote-routed) variants — the
+      // swap happened once at loop setup, so lookup stays a plain find.
       const tool = tools.find((item) => item.name === call.name);
       const toolCallId = call.id ?? `call_${turn}_${call.name}`;
       const title = tool ? tool.title(input) : call.name;

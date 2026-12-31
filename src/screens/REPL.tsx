@@ -86,6 +86,7 @@ import { withPlanMode } from '../agent/system-prompt.js';
 import { AGENT_TOOL_NAMES, AGENT_TOOLS, createToolSession } from '../agent/tools/index.js';
 import { createReplBgExitHandler } from '../agent/tools/monitor.js';
 import { getPermissionMode, nextPermissionMode, setPermissionMode, subscribePermissionMode, type PermissionMode } from '../agent/permission.js';
+import { getRemoteManager } from '../remote/manager.js';
 import { loadMcpSources, mergeMcpSources } from '../mcp/config.js';
 import { McpManager, setMcpManager } from '../mcp/manager.js';
 import { invalidRulesWarning, loadPermissionRules, rememberAlways } from '../agent/permission-rules.js';
@@ -151,6 +152,9 @@ interface BannerData {
   logo: string;
   model: string;
   dir: string;
+  /** Remote session line (V1.5): shown when a remote session is active —
+   * re-printed banners (model switch, /cd) carry the CURRENT remote state. */
+  remote?: string;
 }
 
 interface HistoryEntry {
@@ -364,8 +368,31 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       }
     };
   }, [startupDir]);
+  // Remote sessions live in the remote/manager.ts module store: subscribing
+  // keeps the remote indicator current for every path (/remote connect,
+  // disconnect, switch). The version number is the snapshot; the derived
+  // status is read fresh on each render that the version change triggers.
+  // Declared BEFORE bannerEntry, which embeds the remote line.
+  const remoteVersion = useSyncExternalStore(getRemoteManager().subscribe, getRemoteManager().getVersion);
+  const remoteStatus = useMemo(
+    () => getRemoteManager().status(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [remoteVersion],
+  );
   const bannerEntry = banner
-    ? { input: '', output: '', banner: { ...banner, dir: workspaceDir } }
+    ? {
+        input: '',
+        output: '',
+        banner: {
+          ...banner,
+          dir: workspaceDir,
+          // The CURRENT remote state rides every (re)printed banner: a banner
+          // printed while a remote session is active must say so.
+          ...(remoteStatus.active && remoteStatus.id
+            ? { remote: `${remoteStatus.id} (${remoteStatus.label} · ${remoteStatus.cwd})` }
+            : {}),
+        },
+      }
     : null;
   const [chat, setChat] = useState<ChatView>(() => ({
     // Banner prints once as the first static item (spec ruling #3).
@@ -3401,7 +3428,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
               ? 'search apikey> '
             : phase === 'permission'
               ? 'allow?> '
-              : '> ';
+              : remoteStatus.active
+                ? `${remoteStatus.id}> `
+                : '> ';
 
   // ctrl+o panel. An index counts only while it still points at a folded
   // entry, so a history that was replaced underneath it leaves it closed.
@@ -3465,6 +3494,13 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
                   <Text color="yellow">Dir: </Text>
                   <Text>{entry.banner.dir}</Text>
                 </Box>
+                {entry.banner.remote && (
+                  <Box>
+                    <Text color={remoteStatus.environment === 'production' ? 'red' : 'green'} bold>
+                      Remote: ⚠ {entry.banner.remote}
+                    </Text>
+                  </Box>
+                )}
                 <Box marginTop={1}>
                   <Text dimColor>Type "help" for available commands, "exit" to quit.</Text>
                 </Box>
@@ -3763,7 +3799,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
           )}
           <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
           <Box>
-            <Text color={phase === 'idle' ? 'green' : 'yellow'}>{promptLabel}</Text>
+            <Text
+              color={phase === 'idle' ? (remoteStatus.active ? (remoteStatus.environment === 'production' ? 'red' : 'green') : 'green') : 'yellow'}
+              bold={remoteStatus.active}
+            >
+              {promptLabel}
+            </Text>
             <InputEchoWithCursor phase={phase} input={input} cursor={inputCursor} />
           </Box>
           <Text color="gray" dimColor>{historyRule(stdout?.columns ?? 80)}</Text>
@@ -3781,6 +3822,31 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
               </>
             )}
           </Text>
+          {/* Remote indicator: only when a remote session is active. Production
+              environments get the loud warning color — operating the wrong
+              server is the mistake this line exists to prevent. */}
+          {remoteStatus.active && (
+            <Text>
+              <Text color="gray" dimColor>remote: </Text>
+              <Text
+                color={remoteStatus.environment === 'production' ? 'red' : 'green'}
+                bold
+              >
+                {remoteStatus.environment === 'production' ? '⚠ ' : '● '}
+                {remoteStatus.id}
+              </Text>
+              <Text color="gray" dimColor>
+                {' '}({remoteStatus.label} · {remoteStatus.cwd})
+              </Text>
+              {remoteStatus.ids && remoteStatus.ids.length > 1 && (
+                <>
+                  <Text color="gray" dimColor> · others: </Text>
+                  <Text color="gray">{remoteStatus.ids.filter(id => id !== remoteStatus.id).join(', ')}</Text>
+                </>
+              )}
+              <Text color="gray" dimColor> · /remote disconnect to exit</Text>
+            </Text>
+          )}
         </Box>
       )}
 

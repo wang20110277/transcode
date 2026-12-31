@@ -3,3 +3,5 @@ dist/
 .DS_Store
 *.log
 .gstack/
+logo.png
+trans.jpg
