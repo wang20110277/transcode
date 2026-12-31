@@ -611,7 +611,7 @@ function buildChatModel(
     modelName: resolved.model,
     useResponsesApi: resolved.useResponsesApi,
     apiKey: effectiveKey,
-    temperature: 0,
+    ...(resolved.useResponsesApi ? {} : { temperature: 0 }),
     // undefined = 不设上限(思考模型的 reasoning 计入 max_tokens,固定
     // 8192 会在长思考轮把正文截没 → 空响应)。TRANSCODE_MAX_TOKENS 可显式限制。
     ...(tokens !== undefined ? { maxTokens: tokens } : {}),
