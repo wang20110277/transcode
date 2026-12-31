@@ -88,7 +88,7 @@ import { createReplBgExitHandler } from '../agent/tools/monitor.js';
 import { getPermissionMode, nextPermissionMode, setPermissionMode, subscribePermissionMode, type PermissionMode } from '../agent/permission.js';
 import { getRemoteManager } from '../remote/manager.js';
 import { listRemotes } from '../remote/config.js';
-import { remoteCompletion } from './remote-completion.js';
+import { keyPathMenu, loadKeyNames, remoteCompletion } from './remote-completion.js';
 import { loadMcpSources, mergeMcpSources } from '../mcp/config.js';
 import { McpManager, setMcpManager } from '../mcp/manager.js';
 import { invalidRulesWarning, loadPermissionRules, rememberAlways } from '../agent/permission-rules.js';
@@ -999,9 +999,36 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // Read saved ids once per command, not on each keystroke. The live session
   // list (primary first) is independent of saved configurations.
   const savedRemotes = useMemo(() => remoteInput ? listRemotes() : [], [remoteInput]);
-  const remoteMenu = useMemo(() => remoteInput && inputCursor === input.length
+  const remoteArgs = useMemo(() => remoteInput && inputCursor === input.length
     ? remoteCompletion(input, savedRemotes, remoteManager.sessionIds)
     : null, [remoteInput, inputCursor, input, savedRemotes, remoteManager, remoteVersion]);
+  // Private keys are always local. Read once per parent, then filter as the basename changes.
+  const keyQuery = remoteArgs?.keyQuery;
+  const keyDir = keyQuery?.dirPrefix;
+  const [keyList, setKeyList] = useState<{ dir: string; names: string[] } | null>(null);
+  const pendingKeyTab = useRef<string | null>(null);
+  useEffect(() => {
+    if (keyDir === undefined) {
+      setKeyList(null);
+      return;
+    }
+    let cancelled = false;
+    void loadKeyNames(keyDir).then(names => {
+      if (!cancelled) setKeyList({ dir: keyDir, names });
+    });
+    return () => { cancelled = true; };
+  }, [keyDir]);
+  const remoteMenu = useMemo(() => keyQuery && keyList?.dir === keyQuery.dirPrefix
+    ? keyPathMenu(keyQuery, keyList.names) : remoteArgs, [remoteArgs, keyQuery, keyList]);
+  useEffect(() => {
+    // Tab can arrive before readdir finishes. Never apply it to a later draft.
+    const pending = pendingKeyTab.current;
+    if (pending === null || (pending === input && remoteMenu?.keyQuery && !slashDismissed)) return;
+    pendingKeyTab.current = null;
+    if (pending !== input || inputRef.current !== pending || slashDismissed || !keyQuery) return;
+    const line = remoteMenu?.tabLine ?? remoteMenu?.candidates[0]?.line;
+    if (line) commitInput(line);
+  }, [input, keyQuery, remoteMenu, slashDismissed, commitInput]);
   const slashCandidates = useMemo(() => {
     if (slashPrefix === null || slashDismissed) return [];
     return remoteMenu?.candidates ?? filterSlashCommands(input, [...getCommands(), ...customCmds]);
@@ -3292,9 +3319,15 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     const deferPicker = (update: (prev: PickerState) => PickerState): void => {
       setTimeout(() => setSlashPicker(update), 0);
     };
-    if (key.tab && remoteMenu?.tabLine && !slashDismissed && inputRef.current === input) {
-      commitInput(remoteMenu.tabLine);
-      return;
+    if (key.tab && !slashDismissed && inputRef.current === input) {
+      if (remoteMenu?.keyQuery) {
+        pendingKeyTab.current = input;
+        return;
+      }
+      if (remoteMenu?.tabLine) {
+        commitInput(remoteMenu.tabLine);
+        return;
+      }
     }
     if (phase === 'idle' && slashCandidates.length > 0) {
       if (key.upArrow) {

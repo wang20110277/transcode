@@ -10,7 +10,13 @@
 
 /** Split a command line into [name, ...args] with quote grouping. */
 export function splitCommandArgs(line: string): string[] {
+  return parseCommandInput(line).parts;
+}
+
+/** Completion also needs the raw start and open quote of the last argument. */
+export function parseCommandInput(line: string) {
   const parts: string[] = [];
+  let tokenStart = 0;
   let current = '';
   let quote: '"' | "'" | null = null;
   let tokenStarted = false;
@@ -23,7 +29,8 @@ export function splitCommandArgs(line: string): string[] {
     }
   };
 
-  for (const ch of line) {
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
     if (quote) {
       if (ch === quote) {
         quote = null;
@@ -45,6 +52,7 @@ export function splitCommandArgs(line: string): string[] {
     }
     if (/\s/.test(ch)) {
       push();
+      tokenStart = i + 1;
       continue;
     }
     current += ch;
@@ -52,5 +60,5 @@ export function splitCommandArgs(line: string): string[] {
   }
   // Unterminated quote: the rest of the line is one argument (lenient).
   push();
-  return parts;
+  return { parts, tokenStart, quote };
 }

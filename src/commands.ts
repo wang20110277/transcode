@@ -28,6 +28,7 @@ import {
   normalizeRemote,
   parseTargetSpec,
   removeRemote,
+  resolveLocalKeyPath,
   upsertRemote,
   type RemotePermission,
   type RemoteServerConfig,
@@ -423,6 +424,7 @@ const commands: Command[] = [
           '',
           '多服务器:连接多台后,工具调用传 target:"<id>" 指定服务器;省略则作用于主目标。',
           '认证:新增默认使用密码，已有配置不变。add / connect 可选 --password、--key <本地私钥路径> 或 --agent（connect 仅本次）。',
+          '--key 后可用 Tab 逐级补全本地目录和文件，例如 ~/.ssh/id_ed25519。',
           '也可用 --auth password|key|agent（key 需配合 --key）。连接时隐藏输入，不保存密码；非交互模式使用 TRANSCODE_SSH_PASSWORD。',
           '权限策略(read-only/confirm-write/auto)在工具层强制执行,不依赖模型自觉。',
         ].join('\n'),
@@ -477,7 +479,7 @@ const commands: Command[] = [
         if (type === 'key') {
           const keyPath = options.get('--key');
           if (!keyPath) return { output: '私钥认证需要 --key <本地私钥路径>。' };
-          auth = { type, keyPath };
+          auth = { type, keyPath: resolveLocalKeyPath(keyPath) };
         } else if (type) {
           auth = { type };
         }
@@ -665,7 +667,7 @@ const commands: Command[] = [
             break;
           case 'keypath':
             if (!value) return { output: 'keyPath 不能为空。' };
-            updated.auth = { type: 'key', keyPath: value };
+            updated.auth = { type: 'key', keyPath: resolveLocalKeyPath(value) };
             break;
           case 'auth':
             if (!REMOTE_AUTH.some(name => name === value)) {

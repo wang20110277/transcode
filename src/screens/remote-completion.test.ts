@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import React from 'react';
 import { render } from 'ink-testing-library';
-import { findRemote, normalizeRemote, saveRemotes } from '../remote/config.js';
-import { remoteCompletion } from './remote-completion.js';
+import { findRemote, normalizeRemote, resolveLocalKeyPath, saveRemotes } from '../remote/config.js';
+import { splitCommandArgs } from './arg-split.js';
+import { keyPathMenu, loadKeyNames, remoteCompletion } from './remote-completion.js';
 import REPL from './REPL.js';
 
 const saved = ['dev', 'dev-2', 'qa box'].map(id => normalizeRemote({ id, host: 'test.invalid', username: 'user' }));
@@ -53,7 +54,50 @@ describe('/remote completion', () => {
     const line = '/remote add d u@h --key "/my keys/test" ';
     expect(names(line)).toEqual(['--cwd', '--env', '--permission']);
     expect(menu(`${line}--env st`)?.candidates[0]?.line).toBe(`${line}--env staging`);
-    expect(menu('/remote add d u@h --key "/my ')).toBeNull();
+    expect(menu('/remote add d u@h --key "/my ')?.keyQuery?.frag).toBe('my ');
+    expect(menu('/remote add d u@h --cwd "/my ')).toBeNull();
+  });
+
+  test('local paths only for key arguments, including during a remote session', () => {
+    for (const prefix of [
+      '/remote add demo u@host --key ', '/remote connect dev --auth key --key ',
+      '/remote edit "qa box" keyPath ', '/remote add "qa box" u@host --cwd "/srv a"  --key  ',
+    ]) {
+      const complete = (path: string, names: string[]) => keyPathMenu(menu(prefix + path)!.keyQuery!, names);
+      expect(complete('', ['keys/', 'other']).candidates[0]?.line).toBe(`${prefix}keys/`);
+      expect(complete('~', []).candidates[0]?.line).toBe(`${prefix}~/`);
+      expect(complete('~/.s', ['.ssh/', '.other/']).candidates[0]?.line).toBe(`${prefix}~/.ssh/`);
+      expect(complete('~/.ssh/id_', ['id_demo', 'config']).candidates[0]?.line).toBe(`${prefix}~/.ssh/id_demo`);
+      expect(complete('../id_demo', ['id_demo', 'id_demo.pub']).candidates).toEqual([]);
+      expect(complete('./id_demo', ['id_demo']).tabLine).toBe(`${prefix}./id_demo `);
+      expect(complete("'dir with space/a", ['a key']).candidates[0]?.line).toBe(`${prefix}'dir with space/a key'`);
+    }
+    expect(menu('/remote connect dev --cwd ~/')?.keyQuery).toBeUndefined();
+    expect(menu('/remote add demo u@host --key ./id --env ')?.keyQuery).toBeUndefined();
+    expect(resolveLocalKeyPath('~/.ssh/id_demo')).toBe(join(homedir(), '.ssh', 'id_demo'));
+    expect(resolveLocalKeyPath('./keys/id_demo')).toBe(resolve('keys/id_demo'));
+  });
+
+  test('single-level local lookup, automatic quoting across directories, and missing paths', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'remote-key-'));
+    try {
+      mkdirSync(join(dir, 'my keys'));
+      writeFileSync(join(dir, 'my keys', 'test key'), '');
+      writeFileSync(join(dir, 'another'), '');
+      const entries = await loadKeyNames(`${dir}/`);
+      expect(entries).toEqual(['my keys/', 'another']);
+      expect(await loadKeyNames(join(dir, 'missing'))).toEqual([]);
+      const prefix = '/remote add demo u@host --key ';
+      const parent = keyPathMenu(menu(`${prefix}${dir}/my`)!.keyQuery!, entries).candidates[0]!.line;
+      expect(parent).toBe(`${prefix}"${dir}/my keys/`);
+      const query = menu(parent)!.keyQuery!;
+      const file = keyPathMenu(query, await loadKeyNames(query.dirPrefix)).candidates[0]!.line;
+      expect(splitCommandArgs(file).at(-1)).toBe(`${dir}/my keys/test key`);
+      expect(menu(file)?.candidates).toEqual([]);
+      expect(names(`${file} `)).toEqual(['--cwd', '--env', '--permission']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -105,6 +149,28 @@ describe('/remote REPL', () => {
     await type('\x1b');
     expect(frame()).toContain('已取消 SSH 连接');
     expect(frame()).not.toContain('mock-input');
+  });
+
+  test('Tab enters a local directory, selects a file, then Enter saves the full key path', async () => {
+    const folder = join(dir, 'my keys');
+    mkdirSync(folder);
+    writeFileSync(join(folder, 'id_test'), '');
+    writeFileSync(join(folder, 'id_test.pub'), '');
+    await type('/remote add demo user@test.invalid --key');
+    await type('\t');
+    expect(frame()).toContain('--key ▎');
+    // Paste the long parent path as one input event, then narrow the candidates.
+    instance.stdin.emit('paste', `${dir}/`);
+    await settle();
+    await type('my');
+    expect(frame()).toContain('my keys/');
+    await type('\t');
+    expect(frame()).toContain('id_test');
+    await type('\t');
+    expect(frame()).not.toContain('本地文件');
+    expect(findRemote('demo')).toBeUndefined();
+    await type('\r');
+    expect(findRemote('demo')?.auth).toEqual({ type: 'key', keyPath: join(folder, 'id_test') });
   });
 
   test('Esc closes suggestions; picking a server for removal does not delete it', async () => {

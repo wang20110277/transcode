@@ -1,9 +1,20 @@
-import { REMOTE_AUTH, type RemoteServerConfig } from '../remote/config.js';
-import { splitCommandArgs } from './arg-split.js';
+import { readdir, stat } from 'node:fs/promises';
+import { join, sep } from 'node:path';
+import { REMOTE_AUTH, resolveLocalKeyPath, type RemoteServerConfig } from '../remote/config.js';
+import { parseCommandInput } from './arg-split.js';
 import type { SlashCommand } from './slash-completion.js';
+
+interface KeyQuery {
+  prefix: string;
+  dirPrefix: string;
+  frag: string;
+  quote: string;
+}
 
 interface RemoteMenu {
   candidates: (SlashCommand & { line: string })[];
+  /** Only set while the menu needs a local directory listing. */
+  keyQuery?: KeyQuery;
   hint?: string;
   /** Tab can advance past an already typed argument without intercepting Enter. */
   tabLine?: string;
@@ -31,21 +42,72 @@ const permissions: Choice[] = [
   ['read-only', '只读 · 禁用远程 bash'], ['confirm-write', '遵循会话权限（默认）'], ['auto', '不额外拦截'],
 ];
 const authLabels = { password: '密码', key: '私钥', agent: 'SSH Agent' };
-const keyHint = '输入本地私钥路径，含空格时请加引号';
+const keyHint = '本地私钥路径 · Tab 补全目录或文件，例如 ~/.ssh/id_ed25519';
 const cwdHint = '输入远程工作目录，例如 /srv/app';
+
+/** List just one local directory. Only symlinks need a stat; never read file contents. */
+export async function loadKeyNames(dirPrefix: string): Promise<string[]> {
+  const names: string[] = [];
+  try {
+    const base = resolveLocalKeyPath(dirPrefix);
+    const entries = await readdir(base, { withFileTypes: true });
+    for (const entry of entries) {
+      if (/[\x00-\x1f\x7f]/.test(entry.name)) continue;
+      const info = entry.isSymbolicLink() ? await stat(join(base, entry.name)).catch(() => null) : entry;
+      if (info?.isDirectory()) names.push(`${entry.name}/`);
+      else if (info?.isFile()) names.push(entry.name);
+    }
+    names.sort((a, b) => Number(b.endsWith('/')) - Number(a.endsWith('/')) || a.localeCompare(b));
+    if (!dirPrefix && (await stat(resolveLocalKeyPath('~/.ssh')).catch(() => null))?.isDirectory()) {
+      names.unshift('~/.ssh/');
+    }
+  } catch { /* Missing or unreadable parent: keep manual entry available. */ }
+  return names;
+}
+
+/** Keep directories open for the next Tab. A complete file leaves Enter free to submit. */
+export function keyPathMenu(query: KeyQuery, names: readonly string[]): RemoteMenu {
+  const { prefix, dirPrefix, frag, quote } = query;
+  const candidates: RemoteMenu['candidates'] = [];
+  if (!dirPrefix && frag === '~') names = ['~/'];
+  if (frag === '..') names = ['../'];
+  for (const name of names) {
+    if (!name.startsWith(frag) || (name.startsWith('.') && !frag.startsWith('.') && name !== '.ssh/')) continue;
+    const dir = name.endsWith('/');
+    let value = dirPrefix + name;
+    if (value.startsWith('--')) value = `./${value}`;
+    let delimiter = quote;
+    if (!delimiter && (/\s/.test(value) || /^["']/.test(value))) delimiter = '"';
+    if (delimiter && value.includes(delimiter)) delimiter = delimiter === '"' ? "'" : '"';
+    if (delimiter && value.includes(delimiter)) continue; // Not representable by splitCommandArgs.
+    const line = prefix + delimiter + value + (dir ? '' : delimiter);
+    if (!dir && name === frag && !quote) return { candidates: [], tabLine: `${line} ` };
+    candidates.push({ name, description: dir ? '本地目录' : '本地文件', line });
+  }
+  return { candidates, hint: candidates.length ? undefined : keyHint };
+}
 
 /** Only complete the trailing token. The prefix, including quoted paths, stays verbatim. */
 export function remoteCompletion(
   input: string, saved: readonly RemoteServerConfig[], connected: readonly string[],
 ): RemoteMenu | null {
   if (!/^\/remote[ \t]/.test(input) || /[\r\n]/.test(input)) return null;
-  const args = splitCommandArgs(input).slice(1);
-  const trailingSpace = /[ \t]$/.test(input);
-  // A space inside an unfinished quoted value is not the start of a flag.
-  if (trailingSpace && /\s$/.test(args.at(-1) ?? '')) return null;
-  const frag = trailingSpace ? '' : args.pop() ?? '';
-  const prefix = input.slice(0, input.length - frag.length);
-  if (!/[ \t]$/.test(prefix) || !input.endsWith(frag)) return null;
+  const { parts, tokenStart, quote } = parseCommandInput(input);
+  const args = parts.slice(1);
+  const frag = tokenStart === input.length ? '' : args.pop() ?? '';
+  const prefix = input.slice(0, tokenStart);
+  const sub = args[0]?.toLowerCase();
+  const field = args[2]?.toLowerCase();
+  const keyFlag = args.at(-1) === '--key' && (
+    (sub === 'add' && args.length >= 4) || (sub === 'connect' && args.length >= 3)
+  );
+  if (keyFlag || (sub === 'edit' && args.length === 3 && field === 'keypath')) {
+    if (!quote && input.slice(tokenStart) !== frag) return { candidates: [], tabLine: `${input} ` };
+    const cut = Math.max(frag.lastIndexOf('/'), frag.lastIndexOf(sep)) + 1;
+    const keyQuery = { prefix, dirPrefix: frag.slice(0, cut), frag: frag.slice(cut), quote: quote ?? '' };
+    return { candidates: [], keyQuery, hint: keyHint };
+  }
+  if (input.slice(tokenStart) !== frag) return null;
   const hint = (text: string): RemoteMenu => ({ candidates: [], hint: text });
   function menu(choices: Choice[]): RemoteMenu {
     const exact = choices.find(([name]) => name === frag);
@@ -58,10 +120,8 @@ export function remoteCompletion(
     };
   }
 
-  if (!args.length) return menu(commands);
-  const sub = args[0]!.toLowerCase();
+  if (!sub) return menu(commands);
   const id = args[1];
-  const field = args[2]?.toLowerCase();
   if (sub === 'add') {
     if (args.length === 1) return hint('输入新服务器的 id，例如 dev，然后按空格');
     if (args.length === 2) return {
@@ -103,7 +163,6 @@ export function remoteCompletion(
     }
     if (field === 'permission') return menu(permissions);
     if (field === 'environment') return menu(environments);
-    if (field === 'keypath') return hint(keyHint);
     if (field === 'cwd') return hint(`${cwdHint} · 留空清除默认目录`);
     return null;
   }
@@ -111,7 +170,6 @@ export function remoteCompletion(
   const options = args.slice(sub === 'add' ? 3 : 2);
   switch (options.at(-1)) {
     case '--auth': return menu(REMOTE_AUTH.map(name => [name, authLabels[name], name === 'key' ? 'key --key ' : name]));
-    case '--key': return hint(keyHint);
     case '--cwd': return hint(cwdHint);
     case '--env': return menu(environments);
     case '--permission': return menu(permissions);

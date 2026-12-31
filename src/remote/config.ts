@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 
 /**
  * Remote server configuration (V1: Remote SSH).
@@ -142,6 +142,14 @@ export function normalizeRemote(raw: Partial<RemoteServerConfig>): RemoteServerC
     permission: raw.permission ?? 'confirm-write',
     ...(raw.sshOptions && typeof raw.sshOptions === 'object' ? { sshOptions: raw.sshOptions } : {}),
   };
+}
+
+/** Key paths always refer to the local machine, even during a remote session. */
+export function resolveLocalKeyPath(value: string): string {
+  if (value === '~' || value.startsWith('~/') || value.startsWith(`~${sep}`)) {
+    return join(homedir(), value.slice(1));
+  }
+  return resolve(value);
 }
 
 /** Parses "user@host:port" into parts; port optional. */
