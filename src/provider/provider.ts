@@ -191,6 +191,8 @@ export interface TransProvider {
 }
 
 export interface ResolvedModel {
+  /** Built-in OpenAI only; compatible gateways keep the SDK default. */
+  useResponsesApi?: boolean;
   /** Stable id shown in the UI / accepted by `session/set_model`. */
   id: string;
   name: string;
@@ -462,6 +464,7 @@ export function resolveModel(spec?: string): ResolvedModel {
           custom?.baseUrl ??
           (defaults.provider === 'anthropic' ? anthropicGatewayUrl() : defaults.baseUrl),
         envKey: defaults.envKey,
+        ...(prefix === 'openai' ? { useResponsesApi: true } : {}),
       };
     }
   }
@@ -501,6 +504,7 @@ export function resolveModel(spec?: string): ResolvedModel {
     model: raw,
     baseUrl: fallback.baseUrl,
     envKey: fallback.envKey,
+    ...(fallback === PROVIDER_DEFAULTS.openai ? { useResponsesApi: true } : {}),
   };
 }
 
@@ -605,6 +609,7 @@ function buildChatModel(
   }
   return new ChatOpenAI({
     modelName: resolved.model,
+    useResponsesApi: resolved.useResponsesApi,
     apiKey: effectiveKey,
     temperature: 0,
     // undefined = 不设上限(思考模型的 reasoning 计入 max_tokens,固定
@@ -645,7 +650,7 @@ export async function verifyModel(
   staged?: { baseUrl: string; model: string },
 ): Promise<{ ok: boolean; message: string; served?: string; baseUrl?: string }> {
   const resolved = staged
-    ? { ...resolveModel(spec), baseUrl: staged.baseUrl, model: staged.model }
+    ? { ...resolveModel(spec), baseUrl: staged.baseUrl, model: staged.model, useResponsesApi: undefined }
     : resolveModel(spec);
   // An empty key is allowed — local no-auth endpoints verify fine without
   // one; an endpoint that demands auth answers 401 and the failure path
