@@ -127,6 +127,12 @@ export type AutoUpdatePlan =
   | { action: 'skip'; reason: 'env-skip' | 'disabled' | 'throttled' | 'up-to-date' | 'unknown-latest' }
   | { action: 'install'; spec: string; from: string; to: string };
 
+import { gt, valid } from 'semver';
+
+function isNewer(candidate: string, current: string): boolean {
+  return !!valid(candidate) && !!valid(current) && gt(candidate, current);
+}
+
 /**
  * Pure decision for the background auto-update: whether to skip (and why)
  * or which package spec to install. Order matters — envSkip and the
@@ -154,8 +160,8 @@ export function planAutoUpdate(input: {
   }
   if (input.target === 'latest') {
     if (input.latest === null) return { action: 'skip', reason: 'unknown-latest' };
-    if (input.latest === input.current) return { action: 'skip', reason: 'up-to-date' };
-    return { action: 'install', spec: `${PKG}@latest`, from: input.current, to: input.latest };
+    if (!isNewer(input.latest, input.current)) return { action: 'skip', reason: 'up-to-date' };
+    return { action: 'install', spec: `${PKG}@${input.latest}`, from: input.current, to: input.latest };
   }
   // Pinned target: stay at it exactly, downgrades included.
   if (input.target === input.current) return { action: 'skip', reason: 'up-to-date' };
@@ -398,7 +404,7 @@ export function startAutoUpdate(): void {
       // Cheap gates first — no subprocess before we know we might install.
       const early = planAutoUpdate({
         current: VERSION,
-        latest: 'x', // placeholder: gates below never read it
+        latest: null, // Registry has not been queried yet.
         target: auto.target,
         enabled: auto.enabled,
         lastCheck: auto.lastCheck,
@@ -468,6 +474,8 @@ export function startAutoUpdate(): void {
         return;
       }
       try {
+        const existing = verifyInstallUnder(root);
+        if (auto.target === 'latest' && existing && !isNewer(plan.to, existing)) return;
         emitUpdateMessage(`⟳ 正在后台更新 v${VERSION} → v${plan.to}…（期间请勿手动升级）`);
         // Install, verify, and — because npm can exit 0 over a broken tree
         // (or lose a race against a foreign npm -g) — repair once. A
@@ -630,6 +638,7 @@ export async function runUpgrade(target?: string): Promise<void> {
   }
   const registry = registryRes.registry;
 
+  if (target === 'latest') target = undefined;
   if (target) {
     process.stdout.write(`transcode v${VERSION} — upgrading to ${target}…\n`);
   } else {
@@ -668,7 +677,7 @@ export async function runUpgrade(target?: string): Promise<void> {
       process.exitCode = 1;
       return;
     }
-    if (latest === VERSION) {
+    if (!isNewer(latest, VERSION)) {
       process.stdout.write(`Already up to date (v${VERSION}).\n`);
       return;
     }
@@ -695,6 +704,10 @@ export async function runUpgrade(target?: string): Promise<void> {
     const already = verifyInstallUnder(root);
     if (already === to) {
       process.stdout.write(`Upgraded to v${already}. Restart transcode if it is running.\n`);
+      return;
+    }
+    if (!target && already && !isNewer(to, already)) {
+      process.stdout.write(`Already up to date (v${already}).\n`);
       return;
     }
     await installInteractiveVerified(root, `${PKG}@${to}`, registry, to);

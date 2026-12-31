@@ -141,7 +141,7 @@ describe('npm through a shell', () => {
         const built = await Bun.build({
           entrypoints: [path.join(import.meta.dir, 'upgrade.ts')],
           target: 'node',
-          packages: 'external',
+          packages: 'bundle', // The temporary runner has no node_modules.
         });
         expect(built.success).toBe(true);
         expect(built.outputs).toHaveLength(1);
@@ -237,7 +237,7 @@ describe('planAutoUpdate', () => {
     // launch); a throttle window is opt-in via TRANSCODE_UPDATE_INTERVAL_HOURS.
     expect(
       planAutoUpdate(defaults({ lastCheck: NOW })),
-    ).toEqual({ action: 'install', spec: '@trans-ai/trans-code@latest', from: '0.4.0', to: '0.5.0' });
+    ).toEqual({ action: 'install', spec: '@trans-ai/trans-code@0.5.0', from: '0.4.0', to: '0.5.0' });
   });
 
   test('throttled while the interval has not fully elapsed (even by 1ms)', () => {
@@ -248,13 +248,13 @@ describe('planAutoUpdate', () => {
 
   test('the boundary elapses exactly at now - lastCheck === interval', () => {
     const plan = planAutoUpdate(defaults({ lastCheck: NOW - 24 * HOUR, intervalHours: 24 }));
-    expect(plan).toEqual({ action: 'install', spec: '@trans-ai/trans-code@latest', from: '0.4.0', to: '0.5.0' });
+    expect(plan).toEqual({ action: 'install', spec: '@trans-ai/trans-code@0.5.0', from: '0.4.0', to: '0.5.0' });
   });
 
   test('intervalHours overrides the default 24h window', () => {
     expect(
       planAutoUpdate(defaults({ lastCheck: NOW - 2 * HOUR, intervalHours: 1 })),
-    ).toEqual({ action: 'install', spec: '@trans-ai/trans-code@latest', from: '0.4.0', to: '0.5.0' });
+    ).toEqual({ action: 'install', spec: '@trans-ai/trans-code@0.5.0', from: '0.4.0', to: '0.5.0' });
   });
 
   test('latest mode: unreachable registry skips silently (unknown-latest)', () => {
@@ -271,10 +271,16 @@ describe('planAutoUpdate', () => {
     });
   });
 
+  test('latest never downgrades when the registry lags behind', () => {
+    expect(planAutoUpdate(defaults({ current: '0.48.2', latest: '0.48.1' }))).toEqual({ action: 'skip', reason: 'up-to-date' });
+    expect(planAutoUpdate(defaults({ current: '0.48.9', latest: '0.48.10' })).action).toBe('install');
+    expect(planAutoUpdate(defaults({ current: '0.48.2', latest: '0.48.2-rc.1' })).action).toBe('skip');
+  });
+
   test('latest mode: newer version installs the full package spec', () => {
     expect(planAutoUpdate(defaults({ latest: '0.5.0' }))).toEqual({
       action: 'install',
-      spec: '@trans-ai/trans-code@latest',
+      spec: '@trans-ai/trans-code@0.5.0',
       from: '0.4.0',
       to: '0.5.0',
     });
