@@ -1,4 +1,4 @@
-import { describe, expect, test, beforeEach, afterEach } from 'bun:test';
+import { describe, expect, test, beforeEach, afterEach, spyOn } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -63,9 +63,9 @@ describe('remote config', () => {
     expect(() => normalizeRemote({ id: 'a', host: 'h' })).toThrow(/username/);
   });
 
-  test('normalizeRemote defaults auth to agent', () => {
+  test('normalizeRemote defaults auth to password', () => {
     const config = normalizeRemote({ id: 'a', host: 'h', username: 'u' });
-    expect(config.auth.type).toBe('agent');
+    expect(config.auth.type).toBe('password');
     expect(config.permission).toBe('confirm-write');
   });
 
@@ -106,8 +106,8 @@ describe('remote manager', () => {
       prompts.push(label);
       return null;
     } };
-    await remote.execute(['add', 'tmp', 'user@localhost:2222'], ctx);
-    await remote.execute(['add', 'saved', 'user@localhost', '--password'], ctx);
+    await remote.execute(['add', 'tmp', 'user@localhost:2222', '--agent'], ctx);
+    await remote.execute(['add', 'saved', 'user@localhost'], ctx);
     for (const args of [['connect', 'tmp', '--password'], ['connect', 'saved']]) {
       expect((await remote.execute(args, ctx)).output).toContain('已取消');
     }
@@ -115,6 +115,47 @@ describe('remote manager', () => {
     expect(findRemote('tmp')?.auth.type).toBe('agent');
     expect(findRemote('saved')?.auth.type).toBe('password');
     expect(getRemoteManager().active).toBe(false);
+  });
+
+  test('add/edit: explicit authentication, missing paths and conflicting options', async () => {
+    const { findCommand } = await import('../commands.js');
+    const run = (...args: string[]) => findCommand('remote')!.execute(args, { modelId: 'test', setModelId: () => {} });
+    await run('add', 'p', 'user@host', '--password');
+    await run('add', 'k', 'user@host', '--key', '/keys/my key', '--env', 'staging');
+    await run('add', 'a', 'user@host', '--auth', 'agent');
+    expect(findRemote('p')?.auth).toEqual({ type: 'password' });
+    expect(findRemote('k')?.auth).toEqual({ type: 'key', keyPath: '/keys/my key' });
+    expect(findRemote('a')?.auth).toEqual({ type: 'agent' });
+    for (const flags of [['--key'], ['--auth', 'key'], ['--auth', 'other'], ['--agent', '--password'],
+      ['--password', '--key', '/keys/key'], ['--key', '--cwd', '/srv'], ['--permission', 'read-onl']]) {
+      await run('add', 'bad', 'user@host', ...flags);
+      expect(findRemote('bad')).toBeUndefined();
+    }
+    expect((await run('edit', 'p', 'auth', 'key')).output).toContain('keyPath');
+    expect(findRemote('p')?.auth.type).toBe('password');
+    await run('edit', 'k', 'auth', 'password');
+    await run('edit', 'k', 'auth', 'key');
+    expect(findRemote('k')?.auth).toEqual({ type: 'key', keyPath: '/keys/my key' });
+  });
+
+  test('connect reuses saved auth or overrides it for one connection only', async () => {
+    const { findCommand } = await import('../commands.js');
+    const ctx = { modelId: 'test', setModelId: () => {} };
+    const remote = findCommand('remote')!;
+    await remote.execute(['add', 'dev', 'user@host', '--key', '/saved'], ctx);
+    const dial = spyOn(getRemoteManager(), 'connect').mockRejectedValue(new Error('test: no network'));
+    try {
+      for (const flags of [[], ['--agent'], ['--key', '/temporary'], ['--auth', 'password']]) {
+        await remote.execute(['connect', 'dev', ...flags], ctx);
+      }
+      expect(dial.mock.calls.map(([config]) => config.auth)).toEqual([
+        { type: 'key', keyPath: '/saved' }, { type: 'agent' },
+        { type: 'key', keyPath: '/temporary' }, { type: 'password' },
+      ]);
+      expect(findRemote('dev')?.auth).toEqual({ type: 'key', keyPath: '/saved' });
+    } finally {
+      dial.mockRestore();
+    }
   });
 
   test('connect fails for unknown id', async () => {

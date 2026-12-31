@@ -24,6 +24,7 @@ import {
 } from './agent/memory.js';
 import {
   listRemotes,
+  REMOTE_AUTH,
   normalizeRemote,
   parseTargetSpec,
   removeRemote,
@@ -400,7 +401,7 @@ const commands: Command[] = [
   },
   {
     name: 'remote',
-    description: '远程服务器管理:/remote list|add|connect|disconnect|status|remove|edit',
+    description: '远程服务器管理：输入 /remote 加空格逐步补全',
     execute: async (args, ctx) => {
       const manager = getRemoteManager();
       const sub = args[0]?.toLowerCase();
@@ -408,9 +409,9 @@ const commands: Command[] = [
       const usage = () => ({
         output: [
           '远程服务器管理(V1.5: SSH 直连,多服务器并发,远程零安装):',
-          '  /remote                          — 显示本帮助',
+          '  /remote 或 /remote help          — 显示本帮助；输入 /remote 加空格，↑↓ 选择，Tab/Enter 补全',
           '  /remote list                     — 列出已配置的服务器',
-          '  /remote add <id> user@host[:port] — 添加服务器',
+          '  /remote add <id> user@host[:port] — 添加服务器（可选 --cwd、--env、--permission）',
           '  /remote connect <id>             — 连接(成为主目标;可多台同时连接)',
           '  /remote connect <id> --cwd /opt  — 连接并指定远程工作目录',
           '  /cd [路径]                       — 查看或切换主目标的当前目录，Tab 补全，不修改默认目录',
@@ -421,8 +422,8 @@ const commands: Command[] = [
           '  /remote edit <id> <字段> <值>     — 修改配置(字段: cwd|permission|environment|keyPath|auth)',
           '',
           '多服务器:连接多台后,工具调用传 target:"<id>" 指定服务器;省略则作用于主目标。',
-          '认证:默认走 ssh-agent(ssh-add 加载密钥);也支持 key(指定私钥路径)。',
-          'add 或 connect 可加 --password 选择密码认证（connect 仅本次）。连接时隐藏输入，不保存密码；非交互模式使用 TRANSCODE_SSH_PASSWORD。',
+          '认证:新增默认使用密码，已有配置不变。add / connect 可选 --password、--key <本地私钥路径> 或 --agent（connect 仅本次）。',
+          '也可用 --auth password|key|agent（key 需配合 --key）。连接时隐藏输入，不保存密码；非交互模式使用 TRANSCODE_SSH_PASSWORD。',
           '权限策略(read-only/confirm-write/auto)在工具层强制执行,不依赖模型自觉。',
         ].join('\n'),
       });
@@ -451,14 +452,44 @@ const commands: Command[] = [
         return { output: `远程服务器 (${remotes.length}):\n${lines.join('\n')}` };
       }
 
+      // A missing method means password on add, but must NOT override a saved
+      // key/agent on connect. Never treat a missing flag value as a new method.
+      let auth: RemoteServerConfig['auth'] | undefined;
+      const options = new Map<string, string>();
+      if (sub === 'add' || sub === 'connect') {
+        const allowed = ['--password', '--key', '--agent', '--auth', '--cwd'];
+        if (sub === 'add') allowed.push('--env', '--permission');
+        for (let i = sub === 'add' ? 3 : 2; i < args.length; i++) {
+          const flag = args[i]!;
+          if (!allowed.includes(flag)) return { output: `可用选项: ${allowed.join(' ')}。密码请在连接时输入。` };
+          if (options.has(flag)) return { output: `重复选项: ${flag}` };
+          const value = flag === '--password' || flag === '--agent' ? 'true' : args[++i];
+          if (!value || value.startsWith('--')) return { output: `请在 ${flag} 后指定${flag === '--key' ? '本地私钥路径' : '参数值'}。` };
+          options.set(flag, value);
+        }
+        const method = options.get('--auth');
+        if (method && !REMOTE_AUTH.some(name => name === method)) {
+          return { output: `--auth 取值: ${REMOTE_AUTH.join(' | ')}` };
+        }
+        const methods = REMOTE_AUTH.filter(name => method === name || options.has(`--${name}`));
+        if (methods.length > 1) return { output: '密码、私钥和 SSH Agent 只能选择一种认证方式。' };
+        const type = methods[0];
+        if (type === 'key') {
+          const keyPath = options.get('--key');
+          if (!keyPath) return { output: '私钥认证需要 --key <本地私钥路径>。' };
+          auth = { type, keyPath };
+        } else if (type) {
+          auth = { type };
+        }
+      }
+
       if (sub === 'add') {
-        // /remote add <id> user@host[:port] [--key ~/.ssh/id_rsa] [--cwd /opt] [--env production] [--permission confirm-write]
         const id = args[1];
         const target = args[2];
         if (!id || !target) {
           return {
             output:
-              '用法:/remote add <id> <user@host[:port]> [--key <私钥路径>] [--cwd <目录>] [--env production|staging|development] [--permission read-only|confirm-write|auto]\n' +
+              '用法:/remote add <id> <user@host[:port]> [--password | --key <私钥路径> | --agent] [--cwd <目录>] [--env production|staging|development] [--permission read-only|confirm-write|auto]\n' +
               '示例:/remote add aliyun root@182.92.151.228',
           };
         }
@@ -466,22 +497,21 @@ const commands: Command[] = [
           return { output: `已存在同名配置 "${id}",换一个 id 或先 /remote remove ${id}。` };
         }
         const parsed = parseTargetSpec(target);
-        const getFlag = (name: string): string | undefined => {
-          const index = args.indexOf(name);
-          return index >= 0 ? args[index + 1] : undefined;
-        };
-        const keyPath = getFlag('--key');
-        const passwordAuth = args.includes('--password') || getFlag('--auth') === 'password';
-        if (passwordAuth && keyPath) return { output: '密码认证与 --key 不能同时使用。' };
-        const cwd = getFlag('--cwd');
-        const env = getFlag('--env');
-        const permission = getFlag('--permission');
+        const cwd = options.get('--cwd');
+        const env = options.get('--env');
+        const permission = options.get('--permission');
+        if (env && !['development', 'staging', 'production'].includes(env)) {
+          return { output: '--env 取值: development | staging | production' };
+        }
+        if (permission && !['read-only', 'confirm-write', 'auto'].includes(permission)) {
+          return { output: '--permission 取值: read-only | confirm-write | auto' };
+        }
         const config = normalizeRemote({
           id,
           host: parsed.host,
           port: parsed.port,
           username: parsed.username ?? process.env.USER ?? 'root',
-          auth: keyPath ? { type: 'key', keyPath } : { type: passwordAuth ? 'password' : 'agent' },
+          auth,
           ...(cwd ? { cwd } : {}),
           ...(env ? { environment: env as RemoteServerConfig['environment'] } : {}),
           ...(permission ? { permission: permission as RemotePermission } : {}),
@@ -501,15 +531,14 @@ const commands: Command[] = [
           if (remotes.length === 0) return { output: '暂无配置。先 /remote add <id> user@host[:port]' };
           return {
             output:
-              `用法:/remote connect <id>\n可选: ${remotes.map((r) => r.id).join(', ')}`,
+              `用法:/remote connect <id> [--password | --key <私钥路径> | --agent] [--cwd <目录>]\n可选: ${remotes.map((r) => r.id).join(', ')}`,
           };
         }
-        const cwdIndex = args.indexOf('--cwd');
-        const cwdOverride = cwdIndex >= 0 ? args[cwdIndex + 1] : undefined;
+        const cwdOverride = options.get('--cwd');
         try {
           const conn = await manager.connectById(id, {
             ...(cwdOverride ? { cwd: cwdOverride } : {}),
-            ...(args.includes('--password') ? { auth: { type: 'password' as const } } : {}),
+            ...(auth ? { auth } : {}),
           }, ctx.promptSshPassword);
           const others = manager.sessionIds.filter((sid) => sid !== id);
           return {
@@ -528,8 +557,8 @@ const commands: Command[] = [
           const message = (error as Error).message;
           if (message === '已取消 SSH 连接') return { output: message };
           if (message.includes('All configured authentication methods failed')) {
-            const auth = args.includes('--password') ? 'password' : listRemotes().find(r => r.id === id)?.auth.type;
-            return { output: `✗ SSH 认证失败 (${auth})。` + (auth === 'password'
+            const method = auth?.type ?? listRemotes().find(r => r.id === id)?.auth.type;
+            return { output: `✗ SSH 认证失败 (${method})。` + (method === 'password'
               ? '请检查用户名、密码及服务器是否允许密码登录。'
               : `如需密码登录，请用 /remote connect ${id} --password`) };
           }
@@ -639,10 +668,13 @@ const commands: Command[] = [
             updated.auth = { type: 'key', keyPath: value };
             break;
           case 'auth':
-            if (!['key', 'agent', 'password'].includes(value)) {
-              return { output: 'auth 取值: key | agent | password' };
+            if (!REMOTE_AUTH.some(name => name === value)) {
+              return { output: `auth 取值: ${REMOTE_AUTH.join(' | ')}` };
             }
-            updated.auth = { type: value as 'key' | 'agent' | 'password', ...(existing.auth.keyPath ? { keyPath: existing.auth.keyPath } : {}) };
+            if (value === 'key' && !existing.auth.keyPath) {
+              return { output: `请先指定私钥：/remote edit ${id} keyPath <本地私钥路径>（同时切换到 key）` };
+            }
+            updated.auth = { ...existing.auth, type: value as typeof REMOTE_AUTH[number] };
             break;
           default:
             return { output: `未知字段 "${field}"。支持: cwd | permission | environment | keyPath | auth` };

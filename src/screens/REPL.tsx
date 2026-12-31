@@ -87,6 +87,8 @@ import { AGENT_TOOL_NAMES, AGENT_TOOLS, createToolSession } from '../agent/tools
 import { createReplBgExitHandler } from '../agent/tools/monitor.js';
 import { getPermissionMode, nextPermissionMode, setPermissionMode, subscribePermissionMode, type PermissionMode } from '../agent/permission.js';
 import { getRemoteManager } from '../remote/manager.js';
+import { listRemotes } from '../remote/config.js';
+import { remoteCompletion } from './remote-completion.js';
 import { loadMcpSources, mergeMcpSources } from '../mcp/config.js';
 import { McpManager, setMcpManager } from '../mcp/manager.js';
 import { invalidRulesWarning, loadPermissionRules, rememberAlways } from '../agent/permission-rules.js';
@@ -372,6 +374,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   // keeps the remote indicator current for every path (/remote connect,
   // disconnect, switch, /cd). Also pick up shell cwd changes after a tool turn.
   const remoteManager = getRemoteManager();
+  // Ink unmounts on exit, but live SSH sockets would keep Node running.
+  useEffect(() => () => remoteManager.disconnectAll(), [remoteManager]);
   const remoteVersion = useSyncExternalStore(remoteManager.subscribe, remoteManager.getVersion);
   const remoteStatus = remoteManager.status();
   const bannerEntry = banner
@@ -784,7 +788,8 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
   const [mentionPicker, setMentionPicker] = useState<PickerState>({ cursor: 0, page: 0 });
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const cdArg = phase === 'idle' && !busy ? cdArgQuery(input, remoteStatus.active) : null;
-  const mention = phase === 'idle' && !busy && !cdArg ? mentionQuery(input) : null;
+  const remoteInput = phase === 'idle' && !busy && !sshLabel && /^\/remote[ \t]/.test(input);
+  const mention = phase === 'idle' && !busy && !cdArg && !remoteInput ? mentionQuery(input) : null;
   const mentionActive = mention !== null && !mentionDismissed;
 
   useEffect(() => {
@@ -991,17 +996,20 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     };
   }, [slashPrefix]);
 
-  const slashCandidates = useMemo(
-    () =>
-      slashPrefix !== null && !slashDismissed
-        ? filterSlashCommands(input, [...getCommands(), ...customCmds])
-        : [],
-    [slashPrefix, slashDismissed, input, customCmds],
-  );
+  // Read saved ids once per command, not on each keystroke. The live session
+  // list (primary first) is independent of saved configurations.
+  const savedRemotes = useMemo(() => remoteInput ? listRemotes() : [], [remoteInput]);
+  const remoteMenu = useMemo(() => remoteInput && inputCursor === input.length
+    ? remoteCompletion(input, savedRemotes, remoteManager.sessionIds)
+    : null, [remoteInput, inputCursor, input, savedRemotes, remoteManager, remoteVersion]);
+  const slashCandidates = useMemo(() => {
+    if (slashPrefix === null || slashDismissed) return [];
+    return remoteMenu?.candidates ?? filterSlashCommands(input, [...getCommands(), ...customCmds]);
+  }, [slashPrefix, slashDismissed, remoteMenu, input, customCmds]);
   useEffect(() => {
     setSlashPicker({ cursor: 0, page: 0 });
-    if (slashPrefix === null) setSlashDismissed(false);
-  }, [slashPrefix]);
+    if (slashPrefix === null || remoteInput) setSlashDismissed(false);
+  }, [slashPrefix, remoteInput]);
 
   // Hint line mirrors the @/cd popups: page info only while more than one
   // page exists — a single page keeps the pre-paging text exactly.
@@ -2691,7 +2699,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       expansionIndex >= 0 &&
       (key.upArrow || key.downArrow) &&
       !(mentionActive && mentionCandidates.length > 0) &&
-      !dirActive
+      !dirActive && slashCandidates.length === 0
     ) {
       const next = stepFoldedIndex(chat.history, expansionIndex, key.upArrow ? -1 : 1);
       if (next !== expansionIndex) {
@@ -2717,7 +2725,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
       return;
     }
     // Slash-command popup: same — Esc dismisses instead of exiting.
-    if (key.escape && slashCandidates.length > 0) {
+    if (key.escape && (slashCandidates.length > 0 || (!slashDismissed && remoteMenu?.hint))) {
       setSlashDismissed(true);
       return;
     }
@@ -3284,6 +3292,10 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
     const deferPicker = (update: (prev: PickerState) => PickerState): void => {
       setTimeout(() => setSlashPicker(update), 0);
     };
+    if (key.tab && remoteMenu?.tabLine && !slashDismissed && inputRef.current === input) {
+      commitInput(remoteMenu.tabLine);
+      return;
+    }
     if (phase === 'idle' && slashCandidates.length > 0) {
       if (key.upArrow) {
         deferPicker(prev => moveCursor(prev, -1, slashCandidates.length, PICKER_PAGE_SIZE));
@@ -3306,9 +3318,12 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         // picker reset, leaving cursor past a since-shrunken candidate list.
         // Guard instead of crash — the next navigation key re-heals the
         // cursor (moveCursor wraps out-of-range cursors back into range).
-        const picked = slashCandidates[slashPicker.cursor]?.name;
-        if (picked === undefined) return;
-        setTimeout(() => commitInput(applySlashCompletion(inputRef.current, picked)), 0);
+        const picked = slashCandidates[slashPicker.cursor];
+        if (!picked) return;
+        const line = remoteMenu?.candidates[slashPicker.cursor]?.line ?? applySlashCompletion(input, picked.name);
+        setTimeout(() => {
+          if (inputRef.current === input && !sshEntry.current) commitInput(line);
+        }, 0);
         return;
       }
     }
@@ -3945,6 +3960,9 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
         </Box>
       )}
 
+      {remoteMenu?.hint && !slashDismissed && (
+        <Box marginLeft={2}><Text color="gray" dimColor>{remoteMenu.hint}</Text></Box>
+      )}
       {phase === 'idle' && slashCandidates.length > 0 && (
         <Box flexDirection="column" marginLeft={2}>
           {pageSlice(slashCandidates, slashPicker, PICKER_PAGE_SIZE).map(({ item, index }) => (
@@ -3956,7 +3974,7 @@ export default function REPL({ ctx, banner, onUpdateNotice }: REPLProps) {
             <Box key={`${item.name}#${index}`}>
               <Text color={index === slashPicker.cursor ? 'cyan' : 'gray'}>
                 {index === slashPicker.cursor ? '❯ ' : '  '}
-                /{item.name.padEnd(10)} {item.description}
+                {remoteMenu ? '' : '/'}{item.name.padEnd(remoteMenu ? 14 : 10)} {item.description}
               </Text>
             </Box>
           ))}

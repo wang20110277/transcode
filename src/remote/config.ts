@@ -7,11 +7,11 @@ import { join } from 'node:path';
  *
  * Stored at ~/.transcode/remotes.json — separate from ~/.transcode.json so a
  * corrupt remotes file can never break model/provider startup. Passwords are
- * NEVER persisted: password auth is interactive-only per session (the user
- * types it at connect time); key-based auth is the recommended default.
+ * NEVER persisted: new servers default to prompting at connect time.
  */
 
-export type RemoteAuthType = 'key' | 'agent' | 'password' | 'ssh-config';
+export const REMOTE_AUTH = ['password', 'key', 'agent'] as const;
+export type RemoteAuthType = typeof REMOTE_AUTH[number] | 'ssh-config';
 
 /** Per-server permission policy (V1: enforced at the tool-routing layer). */
 export type RemotePermission = 'read-only' | 'confirm-write' | 'auto';
@@ -122,10 +122,10 @@ export function normalizeRemote(raw: Partial<RemoteServerConfig>): RemoteServerC
   const username = String(raw.username ?? '').trim();
   if (!username) throw new Error(`远程服务器 ${id} 缺少 username`);
   const authType: RemoteAuthType = (
-    ['key', 'agent', 'password', 'ssh-config'] as const
+    [...REMOTE_AUTH, 'ssh-config'] as const
   ).includes(raw.auth?.type as RemoteAuthType)
     ? (raw.auth?.type as RemoteAuthType)
-    : 'agent';
+    : 'password';
   return {
     id,
     ...(raw.name ? { name: String(raw.name) } : {}),

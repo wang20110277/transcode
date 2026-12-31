@@ -252,7 +252,11 @@ transcode stats [--days N]
 
 ### 第一次连接
 
-把用户名和主机名换成自己的，逐行输入。下面假设本地 `ssh-agent` 已用 `ssh-add` 加载密钥，先以只读方式查看远程文件：
+输入 `/remote` 后按**空格**，即可逐步选择子命令、服务器、选项和参数值。输入前几个字母可筛选，`↑↓` 选择，`←→` 翻页，`Tab` 或 `Enter` 填入候选，`Esc` 收起菜单。补全不会执行命令，确认整行后再按 `Enter`。
+
+例如输入 `/remote co`，按 `Tab` 补成 `/remote connect `，从列表选中服务器，再按 `Tab` 填入名称、`Enter` 连接。`connect`、`edit`、`remove` 列出已保存的服务器，`switch` 和 `disconnect` 只列出已连接的服务器。
+
+第一次使用时，把下面的用户名和主机名换成自己的，逐行输入。**新服务器默认使用密码**，执行 `connect` 时在隐藏输入框里输入密码即可，不需要先配置 SSH Agent：
 
 ```text
 /remote add dev deploy@dev.example.com --env development --permission read-only
@@ -274,7 +278,7 @@ transcode stats [--days N]
 | `/remote` 或 `/remote help` | 显示内置帮助 |
 | `/remote list` | 列出所有已保存的服务器，包括未连接的服务器；显示地址、环境、认证方式和权限 |
 | `/remote add <id> [user@]host[:port] [选项]` | 新增配置，不覆盖同名条目。端口默认 `22`；省略用户名时取本地 `USER`，未设置则用 `root`，建议显式填写 |
-| `/remote connect <id> [--cwd <目录>] [--password]` | 连接并设为主目标，保留其他连接。两个选项只覆盖本次连接的起始目录和认证方式 |
+| `/remote connect <id> [--cwd <目录>] [认证选项]` | 连接并设为主目标，保留其他连接。默认沿用已保存的认证方式；指定目录或认证选项只对本次连接生效 |
 | `/remote status` | 查看当前是 `LOCAL` 还是 `REMOTE`，以及每台已连接服务器的环境、权限和当前目录；`●` 标记主目标 |
 | `/remote switch <id>` | 在已连接的服务器之间切换主目标，不重新登录 |
 | `/remote disconnect [id]` | 断开指定服务器；省略 `id` 只断开主目标，不删除配置 |
@@ -285,25 +289,26 @@ transcode stats [--days N]
 
 ### 添加服务器与认证
 
-`/remote add` 的选项放在地址之后：
+`/remote add` 在地址后按空格查看选项，`/remote connect` 在服务器名称后按空格查看本次可用的选项。认证方式按**密码 → 私钥 → SSH Agent** 排列，三选一，不会自动轮流尝试。已有配置保持不变。
 
 | 选项 | 说明 |
 | --- | --- |
-| `--key <私钥路径>` | 使用本地私钥文件，建议填写绝对路径。省略私钥和密码选项时默认使用 `ssh-agent` |
-| `--password` 或 `--auth password` | 将密码认证设为默认方式，不能与 `--key` 同用。只保存认证方式，不保存密码 |
+| `--password` 或 `--auth password` | 密码认证（新增时默认，可省略）。只保存认证方式，不保存密码 |
+| `--key <私钥路径>` | 使用本地私钥文件，建议填写绝对路径。也可写 `--auth key --key <私钥路径>` |
+| `--agent` 或 `--auth agent` | 使用 SSH Agent，先在本地用 `ssh-add` 加载密钥 |
 | `--cwd <目录>` | 设置默认远程工作目录，未指定时从远程用户主目录开始 |
 | `--env <环境>` | `development`、`staging` 或 `production`。生产环境显示红色 `⚠` 警示，不会自动改为只读 |
 | `--permission <策略>` | `read-only`、`confirm-write`（默认）或 `auto`，每台服务器独立设置 |
 
-例如，给测试机指定私钥和非默认端口，给另一台服务器设置密码认证：
+例如，分别用密码、私钥和 SSH Agent 添加服务器：
 
 ```text
+/remote add lab user@lab.example.com
 /remote add staging deploy@staging.example.com:2222 --key /home/me/.ssh/id_ed25519 --cwd /srv/app --env staging
-/remote add lab user@lab.example.com --password
-/remote connect lab
+/remote add build deploy@build.example.com --agent
 ```
 
-如果只想这次用密码登录并从指定目录开始，用 `/remote connect dev --password --cwd /srv/app`。**`--password` 后不填密码**，连接时在隐藏输入框中输入。非交互场景可通过 `TRANSCODE_SSH_PASSWORD` 临时提供密码。
+如果只想这次改用密码登录并从指定目录开始，用 `/remote connect staging --password --cwd /srv/app`。**`--password` 后不填密码**，连接时在隐藏输入框中输入。非交互场景可通过 `TRANSCODE_SSH_PASSWORD` 临时提供密码。
 
 ### 修改配置与权限
 
@@ -313,7 +318,7 @@ transcode stats [--days N]
 | `permission` | `/remote edit dev permission confirm-write` | 设置该服务器的工具权限，取值见下方 |
 | `environment` | `/remote edit dev environment staging` | 设置环境标签，取值与 `--env` 相同 |
 | `keyPath` | `/remote edit dev keyPath /home/me/.ssh/id_ed25519` | 设置本地私钥路径，同时切换到 `key` 认证 |
-| `auth` | `/remote edit dev auth password` | 在 `agent`、`key`、`password` 之间切换。使用 `key` 需要已设置 `keyPath` |
+| `auth` | `/remote edit dev auth password` | 在 `password`、`key`、`agent` 之间切换。未设置私钥时，在补全菜单里选择 `key` 会引导填写 `keyPath` |
 
 修改后用 `/remote connect dev` 重连。`edit` 不支持修改用户名、主机或端口；要沿用同一 `id`，先 `/remote remove dev`，再用新地址和所需选项重新 `add`。
 

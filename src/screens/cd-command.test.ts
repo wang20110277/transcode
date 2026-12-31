@@ -403,6 +403,20 @@ describe('/cd over SSH', () => {
 
   afterEach(() => resetRemoteManager());
 
+  for (const command of ['exit', '/exit']) {
+    turnTest(`${command} 退出时关闭所有 SSH 连接，不只关闭主目标`, async () => {
+      const other = spyOn(await connect('other'), 'disconnect');
+      const main = spyOn(await connect('main'), 'disconnect');
+      const instance = await mount();
+      await submit(instance, command);
+      await until(() => !manager.active, 1500);
+      expect(manager.sessionIds).toEqual([]);
+      expect(other).toHaveBeenCalledTimes(1);
+      expect(main).toHaveBeenCalledTimes(1);
+      expect(seen).toHaveLength(0);
+    });
+  }
+
   turnTest('主目标独立切换，状态栏、相对路径和 HOME 随会话走，断开后回到本地', async () => {
     const other = await connect('other');
     const main = await connect('main');
