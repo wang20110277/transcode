@@ -763,10 +763,17 @@ export function clearRegisteredApiKeys(): void {
  * vendor sharing the same env credential family (glmc reuses the glm key),
  * then the environment.
  */
+function keyCandidates(trimmed: string): string[] {
+  // The picker opens gpt, but commits the prefix of openai:<model>.
+  if (trimmed.toLowerCase() === 'gpt' && !isCustomModelSpec(trimmed) && !isCustomModelSpec('openai')) {
+    return ['openai', 'gpt'];
+  }
+  return [trimmed, trimmed.split(':')[0]!];
+}
+
 export function lookupApiKey(specOrId: string): string | undefined {
   const trimmed = specOrId.trim();
-  const prefix = trimmed.split(':')[0]!;
-  const candidates = [trimmed, prefix];
+  const candidates = keyCandidates(trimmed);
   const resolved = resolveModel(trimmed);
   for (const [id, config] of Object.entries(MODEL_REGISTRY)) {
     if (config.envKey === resolved.envKey) candidates.push(id);
@@ -797,7 +804,7 @@ export function lookupApiKey(specOrId: string): string | undefined {
 export function channelConfiguredKey(specOrId: string): string | undefined {
   const trimmed = specOrId.trim();
   const resolved = resolveModel(trimmed);
-  const candidates = [trimmed, trimmed.split(':')[0]!];
+  const candidates = keyCandidates(trimmed);
   for (const [id, config] of Object.entries(MODEL_REGISTRY)) {
     if (config.envKey === resolved.envKey) candidates.push(id);
   }

@@ -58,6 +58,16 @@ describe('GLM Coding Plan preset', () => {
   });
 });
 
+describe('OpenAI key persistence', () => {
+  test('the gpt picker and requests reuse the openai key after restart', () => {
+    registerApiKey('openai', 'test-saved');
+    clearRegisteredApiKeys();
+    expect(channelConfiguredKey('gpt')).toBe('test-saved');
+    expect(lookupApiKey('gpt')).toBe('test-saved');
+    expect(lookupApiKey('openai:demo')).toBe('test-saved');
+  });
+});
+
 describe('vendor model lists', () => {
   test('OpenAI is live-only; other built-ins have curated models', () => {
     expect(vendorModels('gpt')).toEqual([]);
