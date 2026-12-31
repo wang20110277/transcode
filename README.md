@@ -242,34 +242,106 @@ transcode stats [--days N]
 | `/mcp` | 列出 MCP 服务器的来源、状态、工具数与错误(见「MCP 服务器」) |
 | `/skills` | 列出可用技能(名称/来源/描述;`/<技能名>` 直接调用);`/skills install <src> [--project]` 安装外部技能(见「技能」) |
 | `/commands` | 列出自定义命令(名称/来源/遮蔽关系;`/<命令名>` 直接调用,见「自定义命令与子 Agent」) |
-| `/remote` | 远程服务器管理(见「远程服务器」) |
+| `/remote [子命令]` | 通过 SSH 管理远程服务器，查看[完整命令与示例](#远程服务器) |
 | `/clear` | 清屏：屏幕清空，重新显示启动横幅；之前的输出进入终端的滚动记录，向上滚动还能看。对话本身继续，模型仍然记得之前的内容 |
 | `/exit` | 退出 |
 
 ## 远程服务器
 
-本地 Transcode 通过 SSH 直连远程服务器执行任务,远程零安装、不需要在服务器配置模型 Key、不额外开放端口。AI 的思考、上下文、权限体系全部留在本地,服务器只是执行环境。
+在本地启动 `transcode`，在 REPL 中输入 `/remote` 命令。Transcode 通过 SSH 直连服务器，远端无需安装 Transcode、配置模型 API Key 或额外开放端口。
 
-```bash
-/remote add aliyun root@182.92.151.228   # 添加服务器(--key 指定私钥,--env production 标记生产)
-/remote connect aliyun                    # 连接(可同时连接多台,后连的成为主目标)
-/remote switch staging                    # 切换主目标
-/remote status                            # 查看全部连接
-/remote disconnect [id]                   # 断开
+### 第一次连接
+
+把用户名和主机名换成自己的，逐行输入。下面假设本地 `ssh-agent` 已用 `ssh-add` 加载密钥，先以只读方式查看远程文件：
+
+```text
+/remote add dev deploy@dev.example.com --env development --permission read-only
+/remote connect dev
+/remote status
+/cd
+用 glob 列出当前目录下的 Markdown 文件。
+/remote disconnect
 ```
 
-连接后，输入 `/cd` 查看主目标的当前目录，`/cd /var/www`、`/cd ..` 或 `/cd ~` 切换到指定目录、上级目录或远程用户主目录。输入路径时按 Tab 补全远程目录，回车确认。无需调用模型或重新连接。每台服务器分别保留本次会话的目录，切换失败时原目录不变。断开所有远程连接后，`/cd` 恢复操作本地目录。要更改下次连接的默认目录，请用 `/remote edit <id> cwd <路径>`。
+`add` 只保存配置，`connect` 才建立连接。断开后配置仍在，下次直接用 `/remote connect dev`。
 
-连接后 `bash`、`read_file`、`write_file`、`edit_file`、`glob`、`grep` 自动路由到远程执行——工具名与用法不变,路径变成远程路径,远程 `cd` 与本地一样跨调用持久。跨服务器操作在对话里直接说(「对比 aliyun 和 staging 的 nginx 配置」),模型会在工具调用里传 `target`。
+### /remote 命令速查
 
-安全设计:
+`<…>` 表示要替换的参数，`[…]` 表示可选部分。`id` 是自己取的唯一名称，例如 `dev`。
 
-- **认证**:默认 ssh-agent(`ssh-add` 加载密钥),支持 `--key <私钥路径>`;`/remote connect <id> --password` 仅本次使用密码，`/remote edit <id> auth password` 设为默认。请在隐藏输入框内输入密码，不要写进命令。非交互模式可用 `TRANSCODE_SSH_PASSWORD`。
-- **权限策略**(每台服务器独立,工具层强制执行):`read-only` 拒绝一切修改操作;`confirm-write`(默认)走正常权限门控;`auto` 不额外设卡。
-- **生产警示**:`--env production` 的服务器在提示符、状态栏、banner 三处红色 `⚠` 标识,防止操作错服务器。
-- **可视化**:连接后提示符变为 `<服务器id>`,状态栏常驻 `remote:` 行,工具标题统一 `remote[<id>] <动作>` 格式。
+| 命令 | 作用 |
+| --- | --- |
+| `/remote` 或 `/remote help` | 显示内置帮助 |
+| `/remote list` | 列出所有已保存的服务器，包括未连接的服务器；显示地址、环境、认证方式和权限 |
+| `/remote add <id> [user@]host[:port] [选项]` | 新增配置，不覆盖同名条目。端口默认 `22`；省略用户名时取本地 `USER`，未设置则用 `root`，建议显式填写 |
+| `/remote connect <id> [--cwd <目录>] [--password]` | 连接并设为主目标，保留其他连接。两个选项只覆盖本次连接的起始目录和认证方式 |
+| `/remote status` | 查看当前是 `LOCAL` 还是 `REMOTE`，以及每台已连接服务器的环境、权限和当前目录；`●` 标记主目标 |
+| `/remote switch <id>` | 在已连接的服务器之间切换主目标，不重新登录 |
+| `/remote disconnect [id]` | 断开指定服务器；省略 `id` 只断开主目标，不删除配置 |
+| `/remote edit <id> <字段> [值]` | 修改已保存的配置。保存成功会断开该服务器，需要重新连接；只有 `cwd` 可以省略值 |
+| `/remote remove <id>` | 断开该服务器并删除本地配置，不删除远程文件 |
 
-配置存 `~/.transcode/remotes.json`。验证脚本:`bun scripts/remote-smoke.ts <host> <user>`(连通性)与 `bun scripts/remote-e2e.ts <host> <user>`(端到端,无需 API Key)。
+忘了 `id` 时，输入 `/remote connect` 查看可选配置，或输入 `/remote switch` 查看已连接的服务器和主目标。
+
+### 添加服务器与认证
+
+`/remote add` 的选项放在地址之后：
+
+| 选项 | 说明 |
+| --- | --- |
+| `--key <私钥路径>` | 使用本地私钥文件，建议填写绝对路径。省略私钥和密码选项时默认使用 `ssh-agent` |
+| `--password` 或 `--auth password` | 将密码认证设为默认方式，不能与 `--key` 同用。只保存认证方式，不保存密码 |
+| `--cwd <目录>` | 设置默认远程工作目录，未指定时从远程用户主目录开始 |
+| `--env <环境>` | `development`、`staging` 或 `production`。生产环境显示红色 `⚠` 警示，不会自动改为只读 |
+| `--permission <策略>` | `read-only`、`confirm-write`（默认）或 `auto`，每台服务器独立设置 |
+
+例如，给测试机指定私钥和非默认端口，给另一台服务器设置密码认证：
+
+```text
+/remote add staging deploy@staging.example.com:2222 --key /home/me/.ssh/id_ed25519 --cwd /srv/app --env staging
+/remote add lab user@lab.example.com --password
+/remote connect lab
+```
+
+如果只想这次用密码登录并从指定目录开始，用 `/remote connect dev --password --cwd /srv/app`。**`--password` 后不填密码**，连接时在隐藏输入框中输入。非交互场景可通过 `TRANSCODE_SSH_PASSWORD` 临时提供密码。
+
+### 修改配置与权限
+
+| 字段 | 示例 | 效果 |
+| --- | --- | --- |
+| `cwd` | `/remote edit dev cwd /srv/app` | 设置以后连接的默认目录；用 `/remote edit dev cwd` 清除设置 |
+| `permission` | `/remote edit dev permission confirm-write` | 设置该服务器的工具权限，取值见下方 |
+| `environment` | `/remote edit dev environment staging` | 设置环境标签，取值与 `--env` 相同 |
+| `keyPath` | `/remote edit dev keyPath /home/me/.ssh/id_ed25519` | 设置本地私钥路径，同时切换到 `key` 认证 |
+| `auth` | `/remote edit dev auth password` | 在 `agent`、`key`、`password` 之间切换。使用 `key` 需要已设置 `keyPath` |
+
+修改后用 `/remote connect dev` 重连。`edit` 不支持修改用户名、主机或端口；要沿用同一 `id`，先 `/remote remove dev`，再用新地址和所需选项重新 `add`。
+
+- **`read-only`**：允许 `read_file`、`glob`、`grep`，拒绝 `write_file`、`edit_file` 和所有 `bash` 调用，包括只读的 Shell 命令。
+- **`confirm-write`**（默认）：写入和执行命令遵循当前会话的权限模式。REPL 默认是 `auto`，不保证每次写入都询问；需要确认时用 `/mode ask`。
+- **`auto`**：远程工具不额外拦截，仍受会话权限模式和规则约束。
+
+### 多台服务器与工作目录
+
+假设已添加上面的 `dev` 和 `staging`，从本地开始：
+
+```text
+/remote connect dev
+/remote connect staging
+/remote status
+/remote switch dev
+/cd /srv/app
+对比 dev 和 staging 上的 /srv/app/package.json，只列出依赖版本差异。
+/remote disconnect staging
+/remote disconnect
+/remote status
+```
+
+- **确认执行位置**：最后连接的服务器成为主目标。`bash`、`read_file`、`write_file`、`edit_file`、`glob`、`grep` 默认在主目标执行。跨服务器时直接在对话中点名，模型通过工具参数 `target` 指定已连接的 `id`。状态栏的 `remote:` 显示主目标，工具标题 `remote[<id>]` 显示实际目标。远程 `bash` 同步执行，不支持本地后台任务模式。
+- **临时切换目录**：`/cd` 查看主目标的当前目录，`/cd /srv/app`、`/cd ..`、`/cd ~` 分别进入指定目录、上级目录、远程用户主目录。支持 Tab 补全，无需调用模型或重连。每台服务器独立记住本次连接的目录，切换失败时原目录不变，也不会改写默认配置。
+- **回到本地**：断开主目标后，剩余连接中最早建立的一台会成为主目标。**只有最后一个连接断开后，工具和 `/cd` 才恢复本地操作**。用 `/remote status` 确认显示 `LOCAL`。
+
+服务器配置默认保存在本地 `~/.transcode/remotes.json`，可用 `TRANSCODE_REMOTES_PATH` 指定其他文件。仓库内的验证脚本：`bun scripts/remote-smoke.ts <host> <user>`（连通性）和 `bun scripts/remote-e2e.ts <host> <user>`（端到端，无需模型 API Key）。
 
 ## 接入 multica
 
